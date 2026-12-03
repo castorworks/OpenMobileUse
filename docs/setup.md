@@ -1,8 +1,10 @@
-# 安装与设备接入
+# Installation and Device Setup
 
-## 构建并启动服务
+English · [简体中文](zh-CN/setup.md)
 
-在连接手机的 Windows 或 macOS 主机上安装 Node.js（22.x 需 22.13.0 及以上，或使用 24.0.0 及以上版本）和 npm 10 及以上版本。在仓库根目录构建服务和 CLI。
+## Build and start the service
+
+Install Node.js 22.13.0 or later in the 22.x release line, or Node.js 24.0.0 or later, on the Windows or macOS host connected to the phone. Install npm 10 or later. Build the service and CLI from the repository root.
 
 ```sh
 npm ci
@@ -11,22 +13,24 @@ node dist/cli.js auth token create --subject local
 node dist/cli.js serve
 ```
 
-保留签发结果中的访问令牌，供 CLI、外部程序或自定义连接模式的工作台使用。手动启动的服务默认监听 `127.0.0.1:18765`。服务和令牌管理命令使用同一个状态目录，默认在 `~/.openmobileuse/api`，可用 `OMU_API_STATE_DIR` 或 `--state-dir` 指定。CLI 用 `OMU_API_TOKEN` 配置令牌。可用 `OMU_API_URL` 指定连接地址。 [命令行配置](cli.md#准备)
+Keep the access token returned by the token command for the CLI, external clients, or the workbench in custom service mode. A manually started service listens on `127.0.0.1:18765` by default. The service and token management commands use the same state directory, `~/.openmobileuse/api` by default. Set `OMU_API_STATE_DIR` or pass `--state-dir` to use a different directory. The CLI reads the token from `OMU_API_TOKEN` and the service URL from `OMU_API_URL`. [CLI setup](cli.md#setup)
 
-- **托管 Appium**。默认模式，也可显式指定 `serve --appium-mode managed`。服务在 Android 或 iPhone 会话需要时启动本机 Appium，并在关闭时回收其进程。
-- **外置 Appium**。先启动本机 Appium，再执行 `serve --appium-mode external --appium-url http://127.0.0.1:4723`。可在仓库目录用 `npm run appium` 启动 Appium。此模式的默认 Appium 地址为 `http://127.0.0.1:4723`。鸿蒙直接使用 HDC。
+### Appium mode
 
-后台部署可由具备设备权限的宿主登录账户启动，macOS 可使用用户 LaunchAgent，Windows 可使用该用户的后台任务。远程连接需要在宿主指定 `--host`、`--tls-cert`、`--tls-key`，客户端填入证书对应的 HTTPS 地址和授权令牌。 [服务部署与鉴权](api-design.md#访问权限与部署)
+- **Managed Appium** is the default. You can also specify `serve --appium-mode managed` explicitly. The service starts local Appium as needed for Android or iPhone sessions and stops the Appium process when the service shuts down.
+- **External Appium** uses an existing local Appium instance. Start Appium, then run `serve --appium-mode external --appium-url http://127.0.0.1:4723`. From the repository root, you can start Appium with `npm run appium`. The default Appium URL in this mode is `http://127.0.0.1:4723`. HarmonyOS uses HDC directly.
 
-## 打包服务
+Run the service in the background under a host account that has access to the connected devices. On macOS, you can use a per-user LaunchAgent. On Windows, you can run a background task as that user. For remote connections, configure `--host`, `--tls-cert`, and `--tls-key` on the host. In the client, enter the HTTPS address matching the certificate and an authorized access token. [Service deployment and authentication](api-design.md#access-and-deployment)
 
-在仓库根目录运行 `npm run package:service`，生成包含 CLI、HTTP 服务、离线 OCR 数据及接口契约的 npm 压缩包。macOS 打包时编译 Apple Vision 辅助程序，需要 Xcode 命令行工具。
+## Package the service
+
+Run `npm run package:service` from the repository root to create an npm archive containing the CLI, HTTP service, offline OCR data, and API contract. Packaging on macOS builds the Apple Vision helper and requires the Xcode command-line tools.
 
 ```sh
 npm run package:service
 ```
 
-将生成的 `.tgz` 复制到部署主机。安装 Node.js 和 npm 后，使用实际包名安装并执行 `omu`。
+Copy the resulting `.tgz` archive to the deployment host. After installing Node.js and npm, install the archive using its actual filename, then run `omu`.
 
 ```sh
 npm install --global ./open-mobile-use-0.1.0.tgz
@@ -34,9 +38,9 @@ omu auth token create --subject local
 omu serve
 ```
 
-## 启动工作台
+## Launch the workbench
 
-Windows 和 macOS 都可在仓库根目录执行以下命令。
+Run these commands from the repository root on Windows or macOS. The macOS build needs the Xcode command-line tools to build the Apple Vision helper.
 
 ```sh
 npm ci
@@ -44,36 +48,36 @@ npm ci --prefix desktop
 npm run desktop
 ```
 
-首次运行会下载 Electron 运行时，默认从 npmmirror 下载，可以通过 `ELECTRON_MIRROR` 环境变量指定其他下载地址。[默认镜像配置](../desktop/electron.env)
+The first launch downloads the Electron runtime from npmmirror by default. Set the `ELECTRON_MIRROR` environment variable to use another download source. [Default mirror configuration](../desktop/electron.env)
 
-打开工作台时会自动启动或复用本机 `omu serve`，并通过系统凭据存储保存访问令牌。工作台启动新服务时会探测本机已安装的工具链，并读取已有模型配置。未配置模型时，服务会探测本机已运行的 Ollama，使用已安装且支持工具调用的本地模型。退出工作台后，服务及已受理的运行会继续工作。连接手动部署的服务时，在「工作台设置」切换为自定义服务并填写地址和令牌。 [工作台用法](desktop.md)
+The workbench starts or reuses a local `omu serve` process and saves its access token in the system credential store. When launching a new service, it detects installed toolchains and reuses existing model settings. If no model is configured, the service checks for a running local Ollama instance and uses an installed model that supports tool calling. The service and any accepted runs continue after the workbench closes. To connect to a manually deployed service, select **Custom service** under **Workbench settings** and enter its URL and token. [Workbench guide](desktop.md)
 
-macOS 打包出的 `desktop/dist/Open Mobile Use.app` 自带运行时、服务及驱动依赖，可直接启动。首次打包先下载 Electron 运行时。Windows 工作台从源码运行。
+On macOS, the packaged `desktop/dist/Open Mobile Use.app` includes the runtime, service, and driver dependencies. Download the Electron runtime before packaging for the first time. On Windows, run the workbench from source.
 
 ```sh
 node --env-file=desktop/electron.env desktop/node_modules/electron/install.js
 npm run package:desktop
 ```
 
-## 设备接入
+## Device setup
 
-先解锁手机并连接服务所在的主机，再在手机上确认调试或信任提示。启动服务时使用能访问工具链和设备的账户。可在工作台重新扫描，或运行 `node dist/cli.js devices --json` 查看设备，再用 `doctor` 检查连接。
+Unlock the phone, connect it to the service host, and accept the debugging or trust prompt on the phone. Start the service under an account with access to the toolchains and devices. Rescan from the workbench, or run `node dist/cli.js devices --json` to list devices and use `doctor` to check the connection.
 
-### 鸿蒙
+### HarmonyOS
 
-安装 DevEco Studio，在手机上开启开发者模式和 USB 调试，连接主机并完成授权。服务查找默认目录和 `PATH` 中的 HDC。启动服务前也可用 `HDC_PATH` 指定绝对路径。鸿蒙直连 HDC。
+Install DevEco Studio. Enable developer mode and USB debugging on the phone, connect it to the host, and authorize debugging. The service searches default locations and `PATH` for HDC. You can also set `HDC_PATH` to its absolute path before starting the service. HarmonyOS connects directly through HDC.
 
-### iPhone（仅 macOS）
+### iPhone (macOS only)
 
-安装与设备系统兼容的 Xcode，在 Xcode 登录开发者账户并准备签名证书。通过 USB 配对并信任 Mac，开启开发者模式和 UI 自动化，保持手机解锁。
+Install a version of Xcode compatible with the device's iOS version. Sign in to your developer account in Xcode and prepare a signing certificate. Pair the phone with the Mac over USB, trust the Mac on the phone, enable Developer Mode and UI Automation, and keep the phone unlocked.
 
-在启动服务的环境中设置 `OMU_IOS_TEAM_ID`，或用 `OMU_IOS_XCCONFIG` 指向本机签名配置文件。自动签名配置可使用 `DEVELOPMENT_TEAM`、`CODE_SIGN_STYLE = Automatic` 和 `CODE_SIGN_IDENTITY = Apple Development`。WDA 的默认 Bundle ID 为 `com.castorworks.openmobileuse.wda`，可用 `OMU_WDA_BUNDLE_ID` 选择开发团队能签名的标识。在计划长期运行的账户下确认 Xcode、钥匙串和设备授权能访问。
+Set `OMU_IOS_TEAM_ID` in the service environment or point `OMU_IOS_XCCONFIG` to a local signing configuration file. For automatic signing, configure `DEVELOPMENT_TEAM`, `CODE_SIGN_STYLE = Automatic`, and `CODE_SIGN_IDENTITY = Apple Development`. The default WebDriverAgent (WDA) bundle ID is `com.castorworks.openmobileuse.wda`. Set `OMU_WDA_BUNDLE_ID` to an identifier your development team can sign. Check that Xcode, the keychain, and device authorization are accessible to the account that will run the service.
 
 ### Android
 
-宿主需要 Android SDK Platform-Tools、相关 SDK 组件和 Java。在 Windows 或 macOS 上连接真机并开启 USB 调试。本机工作台会探测现有工具。缺少组件时，在「准备 Android 环境」中按提示确认安装。手动启动服务或外置 Appium 时，可通过环境变量指定 SDK 和 JDK 路径。
+The host needs Android SDK Platform-Tools, the relevant SDK components, and Java. On Windows or macOS, connect the phone and enable USB debugging. The local workbench detects installed tools. If it finds missing components, select **Set up Android** and follow the prompts to install them. When starting the service or external Appium manually, specify the SDK and JDK paths with environment variables.
 
-macOS 示例。
+On macOS, set the paths before starting the service.
 
 ```sh
 export ANDROID_HOME="$HOME/Library/Android/sdk"
@@ -81,7 +85,7 @@ export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 node dist/cli.js serve
 ```
 
-Windows PowerShell 示例。
+On Windows, set the paths in PowerShell.
 
 ```powershell
 $env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
@@ -89,11 +93,11 @@ $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
 node dist/cli.js serve
 ```
 
-启动 Android 模拟器：
+To start an Android emulator, use the option for your host.
 
-- macOS 本机工作台：点「启动 Android 模拟器」，工作台会准备 API 35 镜像、创建并启动专用模拟器。
-- Windows：通过 Android Studio 设备管理器启动模拟器，再在工作台重新扫描设备。
-- 设备宿主也可使用 Android Studio 或 SDK 命令行工具创建和启动模拟器。Apple Silicon Mac 上可按下列命令启动 Google APIs API 35 ARM64 镜像，首次创建 AVD 时采用默认硬件配置即可。
+- In the local workbench on macOS, select **Start Android emulator**. The workbench prepares an API 35 system image and creates and launches a dedicated emulator.
+- On Windows, start an emulator in Android Studio's Device Manager and rescan devices in the workbench.
+- On the device host, you can also use Android Studio or the SDK command-line tools to create and start an emulator. On Apple Silicon Macs, the following commands start a Google APIs API 35 ARM64 image. Accept the default hardware configuration when creating the AVD for the first time.
 
 ```sh
 export ANDROID_HOME="$HOME/Library/Android/sdk"

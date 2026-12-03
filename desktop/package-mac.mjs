@@ -35,23 +35,17 @@ try {
   }
   const desktop = join(appDir, 'desktop');
   await mkdir(desktop, { recursive: true });
-  const mark = join(project, 'desktop/brand.png');
-  await copyFile(mark, join(desktop, 'brand.png'));
+  const iconName = 'open-mobile-use-icon.png';
+  const brand = join(project, 'docs', 'brand');
+  const mark = join(brand, iconName);
   const iconset = join(staging, 'OpenMobileUse.iconset');
   await mkdir(iconset);
+  const transparent = { r: 0, g: 0, b: 0, alpha: 0 };
   for (const size of [16, 32, 128, 256, 512]) {
     for (const scale of [1, 2]) {
       const pixels = size * scale;
-      const inset = Math.round(pixels * 0.09);
       await sharp(mark)
-        .resize(pixels - inset * 2)
-        .extend({
-          top: inset,
-          bottom: inset,
-          left: inset,
-          right: inset,
-          background: { r: 0, g: 0, b: 0, alpha: 0 },
-        })
+        .resize(pixels, pixels, { fit: 'contain', background: transparent })
         .png()
         .toFile(join(iconset, 'icon_' + size + 'x' + size + (scale === 2 ? '@2x' : '') + '.png'));
     }
@@ -68,7 +62,10 @@ try {
   await copyFile(join(project, 'package-lock.json'), join(appDir, 'package-lock.json'));
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', appDir]);
   for (const name of ['dist', 'examples']) await cp(join(project, name), join(appDir, name), { recursive: true });
-  await mkdir(join(appDir, 'docs'));
+  const appBrand = join(appDir, 'docs', 'brand');
+  await mkdir(appBrand, { recursive: true });
+  for (const name of [iconName, 'open-mobile-use-wordmark.png'])
+    await copyFile(join(brand, name), join(appBrand, name));
   await copyFile(join(project, 'docs', 'openapi.yaml'), join(appDir, 'docs', 'openapi.yaml'));
   await copyFile(join(project, 'LICENSE'), join(appDir, 'LICENSE'));
   for (const name of await readdir(join(project, 'desktop'))) {

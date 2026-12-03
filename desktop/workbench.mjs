@@ -5,14 +5,15 @@ import { discoverLocalConnection } from '../dist/local-connection.js';
 import { isScreenContainer } from '../dist/steps.js';
 import { androidSetupStatus, androidToolchain } from './android-sdk.mjs';
 import { DesktopEmulator } from './emulator.mjs';
+import { nativeText } from './native-i18n.mjs';
 import { Preferences } from './preferences.mjs';
 import { listItems, ScriptLibrary } from './script-library.mjs';
 
 const devicePath = (id) => '/api/devices/' + encodeURIComponent(id);
 const conversationPath = (id) => '/api/conversations/' + encodeURIComponent(id);
 const runPath = (id) => '/api/runs/' + encodeURIComponent(id);
-const labels = { chat: '对话', script: '脚本重放', agent: 'Agent 任务' };
-const visibleRun = (run) => Object.hasOwn(labels, run.kind);
+const runTitles = { chat: 'runChat', script: 'runScript', agent: 'runAgent' };
+const visibleRun = (run) => Object.hasOwn(runTitles, run.kind);
 const recoverableConnectionErrors = new Set([
   'API_UNREACHABLE', 'API_TIMEOUT', 'UNAUTHORIZED', 'API_TOKEN_REQUIRED', 'SERVICE_DRAINING', 'SERVICE_UNAVAILABLE',
 ]);
@@ -42,7 +43,7 @@ function progressEvent(event) {
   if (event.type === 'step.result') return { kind: 'step', name: data.action, status: data.error || data.status, at };
 }
 
-function runView(run, events = [], display = {}) {
+function runView(language, run, events = [], display = {}) {
   const lastRound = run.result?.rounds?.at(-1);
   const progress = events.map(progressEvent).filter(Boolean);
   const evidence = lastRound?.evidence;
@@ -51,11 +52,14 @@ function runView(run, events = [], display = {}) {
       progress.push({ kind: 'evidence', ...entry, name: entry.page, at: run.finishedAt });
     }
   }
+  const title = display.title || run.title;
+  const titleKey = !title ? runTitles[run.kind] : undefined;
   return {
     id: run.id,
     status: run.status,
     mode: run.kind === 'agent' ? 'script' : run.kind,
-    title: display.title || run.title || labels[run.kind],
+    title: titleKey ? nativeText(language, titleKey) : title,
+    ...(titleKey && { titleKey }),
     user: display.user,
     chatId: run.conversationId || run.result?.conversationId,
     started: run.startedAt || run.createdAt,
@@ -91,11 +95,17 @@ export class Workbench {
       return ensureLocalService(preferences, settings);
     });
     this.localOptions = options.localServiceOptions || {};
-    this.emulator = options.emulator || new DesktopEmulator(options.confirmSetup, (message) =>
-      this.emit({ type: 'setup', message }),
-    );
-    this.preferences = options.preferences || new Preferences(options.secure);
+    this.preferences = options.preferences || new Preferences(options.secure, options.systemLanguage);
     this.secure = options.secure || this.preferences.secure;
+    this.emulator = options.emulator || new DesktopEmulator(
+      options.confirmSetup,
+      (message, messageKey, messageValues) => this.emit({ type: 'setup', message, messageKey, messageValues }),
+      (key, values) => nativeText(this.language, key, values),
+    );
+  }
+
+  get language() {
+    return this.preferences.language ?? 'zh-CN';
   }
 
   context() {
@@ -109,6 +119,11 @@ export class Workbench {
       ...this.preferences.config(), modelProfiles: this.capabilities?.modelProfiles || [],
       connectionStatus: this.connectionStatus, connectionError: this.connectionError,
     };
+  }
+
+  async setLanguage(language) {
+    await this.preferences.saveLanguage(language);
+    return this.config();
   }
 
   automatic() {
@@ -225,11 +240,14 @@ export class Workbench {
   async diagnoseService() {
     const { api, signal: lifecycle } = this.context();
     const signal = AbortSignal.any([lifecycle, AbortSignal.timeout(8000)]);
-    const probes = [['HTTP 服务', '/healthz'], ['运行受理', '/readyz'], ['访问令牌与驱动', '/api/capabilities']];
-    const checks = await Promise.all(probes.map(async ([label, path]) => {
+    const probes = [
+      ['diagnosisHttp', '/healthz'], ['diagnosisReadiness', '/readyz'], ['diagnosisCapabilities', '/api/capabilities'],
+    ];
+    const checks = await Promise.all(probes.map(async ([labelKey, path]) => {
+      const label = nativeText(this.language, labelKey);
       try {
         const result = await api.json(path, { signal });
-        const rows = [{ label, status: result.status || 'ok' }];
+        const rows = [{ label, labelKey, status: result.status || 'ok' }];
         if (path === '/api/capabilities') {
           this.capabilities = result;
           for (const driver of result.drivers) rows.push({
@@ -238,7 +256,7 @@ export class Workbench {
         }
         return rows;
       } catch (error) {
-        return [{ label, status: errorCode(error) }];
+        return [{ label, labelKey, status: errorCode(error) }];
       }
     }));
     return checks.flat();
@@ -272,7 +290,7 @@ export class Workbench {
       devices: rows.map((row) => ({ ...row, model: row.name, available: row.state === 'available' })),
       unavailable: unavailable.map((driver) => driver.platform),
       scanErrors: Object.fromEntries(unavailable.map((driver) => [driver.platform, driver.code || 'TOOL_NOT_FOUND'])),
-      androidSetup: this.preferences.config().local ? androidSetupStatus(androidToolchain()) : null,
+      androidSetup: this.preferences.config().local ? androidSetupStatus(androidToolchain(), this.language) : null,
       modelProfiles: capabilities.modelProfiles,
     };
   }
@@ -307,7 +325,7 @@ export class Workbench {
           const run = turn.runId && await api.getRun(turn.runId, signal);
           if (!run) return;
           const events = await this.events(api, run.id, signal);
-          const view = runView(run, events, { user: turn.user });
+          const view = runView(this.language, run, events, { user: turn.user });
           Object.assign(turn, {
             ...view, runId: run.id,
             assistant: view.result?.answer ?? turn.assistant,
@@ -572,10 +590,10 @@ export class Workbench {
         const [run, events] = await Promise.all([
           api.getRun(summary.id, signal), this.events(api, summary.id, signal),
         ]);
-        return runView(run, events);
+        return runView(this.language, run, events);
       } catch (error) {
         if (error.status !== 404 && error.status !== 410) throw error;
-        return runView(summary);
+        return runView(this.language, summary);
       }
     }));
     return { history, current };
@@ -619,11 +637,11 @@ export class Workbench {
 
   watch(api, signal, run, display) {
     const old = this.watchers.get(run.id);
-    if (old) return runView(old.run, old.events, old.display);
+    if (old) return runView(this.language, old.run, old.events, old.display);
     const entry = { run, events: [], last: 0, display, renderedArtifact: undefined };
     this.watchers.set(run.id, entry);
     const announce = () => {
-      const record = runView(entry.run, entry.events, entry.display);
+      const record = runView(this.language, entry.run, entry.events, entry.display);
       if (!signal.aborted) this.emit({ type: 'run', device: run.deviceId, record });
       return record;
     };

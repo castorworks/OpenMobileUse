@@ -1,10 +1,23 @@
-# 命令行（CLI）
+# Command Line (CLI)
 
-CLI 通过 Open Mobile Use 服务发现设备、执行对话、单步操作、JSON 脚本和 Agent 任务，结果以 JSON 输出。`node dist/cli.js --help` 列出命令和参数。
+English · [简体中文](zh-CN/cli.md)
 
-## 准备
+The CLI connects to the Open Mobile Use service to discover devices, send chat requests, perform single-step actions, replay JSON scripts, and run Agent tasks. Results are returned as JSON. Run `node dist/cli.js --help` for the full command list or `node dist/cli.js <command> --help` for a specific command.
 
-在连接手机的 Windows 或 macOS 主机上安装依赖并构建。设备工具链、手机授权及 iPhone 签名由服务宿主准备。 [安装与设备接入](setup.md)
+## Interface Language
+
+The CLI supports English and Simplified Chinese for help, argument errors, and diagnostic hints. Use `--lang en` or `--lang zh-CN` to select a language for the current command. Without a flag, the CLI checks `OMU_LANG` and the system locale, with English as the fallback.
+
+```sh
+node dist/cli.js --lang zh-CN --help
+node dist/cli.js --lang en --help
+```
+
+Set `$env:OMU_LANG = 'zh-CN'` in PowerShell or `export OMU_LANG=zh-CN` in a macOS shell to choose a language for the current terminal. Programs can read the JSON output, error codes, and script fields in either language. When `doctor` can suggest a fix, it writes the hint in the selected language to standard error. Use `--json` for the JSON report alone.
+
+## Setup
+
+Install the dependencies and build on the Windows or macOS host connected to the phone. Set up the device tools, phone authorization, and iPhone signing on the service host. [Installation and device setup](setup.md)
 
 ```sh
 npm ci
@@ -13,23 +26,23 @@ node dist/cli.js auth token create --subject my-cli
 node dist/cli.js serve
 ```
 
-从 `npm run package:service` 生成的 npm 包安装后，示例中的 `node dist/cli.js` 可写为 `omu`。 [打包与安装](setup.md#打包服务)
+After installing the npm package built by `npm run package:service`, you can use `omu` in place of `node dist/cli.js` in the examples. [Package and install the service](setup.md#package-the-service)
 
-服务默认按需启动本机 Appium。也可在宿主切换到已运行的外置 Appium。 [Appium 模式](setup.md#构建并启动服务)
+By default, the service starts local Appium on demand. You can also configure the host to use an existing Appium instance. [Appium mode](setup.md#appium-mode)
 
-在调用 CLI 的终端设置签发的令牌。CLI 默认发现同一状态目录中的本机服务，包括由工作台启动的服务，其次尝试 `http://127.0.0.1:18765`。从其他主机访问时，通过 `OMU_API_URL` 配置宿主的 HTTPS 地址。 [服务部署和权限](api-design.md#访问权限与部署)
+Set the issued access token in the terminal where you run the CLI. The CLI first looks for a local service in the same state directory, including one started by the workbench. It then tries `http://127.0.0.1:18765`. To connect from another host, set `OMU_API_URL` to the service host's HTTPS address. [Service access and deployment](api-design.md#access-and-deployment)
 
-```sh
+```zsh
 read -rs 'OMU_API_TOKEN?Open Mobile Use token: ' && export OMU_API_TOKEN
 ```
 
-Windows PowerShell 7 中执行 `$env:OMU_API_TOKEN = Read-Host 'Open Mobile Use token' -MaskInput`。下文的 `DEVICE='...'` 在 PowerShell 写作 `$DEVICE = '...'`。管理员可在签发令牌时用 `--permissions` 和 `--devices` 限定访问范围。撤销用 `auth token revoke <tokenId>`。服务发现和令牌管理使用同一状态目录，可通过 `OMU_API_STATE_DIR` 指定。
+In Windows PowerShell 7, use `$env:OMU_API_TOKEN = Read-Host 'Open Mobile Use token' -MaskInput`. For the device examples below, write `$DEVICE = '...'` in PowerShell. Administrators can restrict a token with `--permissions` and `--devices` when issuing it. Revoke a token with `auth token revoke <tokenId>`. Service discovery and token management share the state directory, which you can set with `OMU_API_STATE_DIR`.
 
-宿主可用 `serve --host <地址> --port <端口> --tls-cert <证书> --tls-key <私钥>` 提供 HTTPS。Windows 和 macOS 可在具备设备权限的登录账户下后台启动同一条命令。退出 CLI 或关闭工作台后，后台服务可继续运行。
+Use `serve --host <address> --port <port> --tls-cert <certificate> --tls-key <private-key>` to serve over HTTPS. On Windows and macOS, you can run the same command in the background under a logged-in account with device permissions. The background service can keep running after you exit the CLI or close the workbench.
 
-## 选择设备
+## Select a Device
 
-列出设备后，将 `DEVICE` 替换为输出中的设备 `id`。服务分配该标识，`platform` 字段显示手机平台。
+List devices, then set `DEVICE` to the device `id` from the output. The service assigns this ID. The `platform` field identifies the phone's platform.
 
 ```sh
 node dist/cli.js devices --json
@@ -37,33 +50,33 @@ DEVICE='a8038141-136d-4d60-ad1b-a9cf255e3cc7'
 node dist/cli.js doctor --device "$DEVICE" --json
 ```
 
-`doctor` 检查设备能否控制，见 [诊断与恢复](#诊断与恢复)。
+`doctor` checks whether the device can be controlled. [Diagnostics and recovery](#diagnostics-and-recovery)
 
-## 单步操作
+## Single-Step Commands
 
-单步命令直接操作前台界面，无需配置模型。
+Single-step commands control the foreground app directly and run without a model.
 
-### 启动指定 App
+### Launch an App
 
-用 `launch --app` 打开已安装的应用。`settings` 是三端通用的系统设置别名。其他应用在 Android 上传入包名，在鸿蒙和 iOS 上传入 bundle ID。
+Use `launch --app` to open an installed app. The `settings` alias opens system settings on all three platforms. For other apps, supply the package name on Android or the bundle ID on HarmonyOS and iOS.
 
 ```sh
 node dist/cli.js launch --device "$DEVICE" --app settings --json
-# iPhone 计算器示例
+# iPhone Calculator example
 node dist/cli.js launch --device "$DEVICE" --app com.apple.calculator --json
 ```
 
-鸿蒙应用需要指定入口时，可加 `--ability` 和 `--module`。启动后 CLI 会确认应用已到前台，成功时返回 `foregroundVerified: true`。未安装返回 `APP_NOT_INSTALLED`，找不到可启动的入口返回 `APP_NOT_LAUNCHABLE`，没有切到前台返回 `APP_NOT_FOREGROUND`。
+For a HarmonyOS app that needs an explicit entry point, add `--ability` and `--module`. The CLI confirms the app reaches the foreground and returns `foregroundVerified: true` on success. It returns `APP_NOT_INSTALLED` for an app that needs to be installed, `APP_NOT_LAUNCHABLE` when it cannot find a launchable entry point, or `APP_NOT_FOREGROUND` if the app fails to reach the foreground.
 
-### 查看界面、点击、滑动和输入
+### Inspect the Screen, Tap, Swipe, and Enter Text
 
-将目标 App 停在要操作的页面。先运行 `inspect`，在返回的 `directory` 里查看截图 `screen.png` 和 `controls.json`，后者列出可见控件的标识、名称、类型和位置。有诊断权限时，可用 `--include-layout` 同时下载原始布局。采集文件可能包含输入框内容等页面信息。
+Leave the target app on the page you want to control. Run `inspect` and open `screen.png` and `controls.json` in the returned `directory`. The controls file lists the ID, label, type, and position of visible controls. With diagnostic permissions, you can add `--include-layout` to download the raw layout. Capture files can include on-screen information such as the contents of text fields.
 
 ```sh
 node dist/cli.js inspect --device "$DEVICE" --output "$HOME/omu-captures"
 ```
 
-按名称定位时可加 `--role` 区分同名控件。坐标以当前方向的整张截图为准，左上角为 `(0, 0)`，右下角为 `(1, 1)`。坐标点击和滑动需要传入该次 `inspect` 返回的 `observationId`。画面变化或观察过期时返回 `STALE_OBSERVATION`，重新采集后即可继续。
+Use the labels displayed on the phone. The examples use Simplified Chinese labels. When finding a control by label, add `--role` to distinguish controls with the same label. Coordinates are normalized over the full screenshot in its current orientation, from `(0, 0)` at the top left to `(1, 1)` at the bottom right. For coordinate taps and swipes, pass the `observationId` returned by `inspect`. If the screen changes or the observation expires, the CLI returns `STALE_OBSERVATION`. Capture the screen again before continuing.
 
 ```sh
 node dist/cli.js tap --device "$DEVICE" --id "$CONTROL_ID"
@@ -74,61 +87,61 @@ node dist/cli.js input --device "$DEVICE" --id "$FIELD_ID" --replace --text '手
 printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 ```
 
-`input` 默认追加到原值末尾，省略标识和名称时输入到当前聚焦的普通输入框。`--replace` 替换全文，配合 `--text ''` 可清空。`--stdin` 从标准输入读取文字，适合含引号或首尾空格的文本。
+`input` appends text by default. Omit the ID and label to type into the currently focused ordinary input field. Use `--replace` to replace the entire value or combine it with `--text ''` to clear the field. `--stdin` reads from standard input, which is useful for text with quotes or leading and trailing spaces.
 
-## 脚本和条件等待
+## Scripts and Conditional Waits
 
-`run` 按顺序执行 JSON 脚本，不调用模型。加 `--repeat <次数>` 可连续执行 1 到 100 轮，加 `--output <目录>` 会为每次运行保存一份 JSON 报告。下例使用 [examples/settings-search.json](../examples/settings-search.json)，它在三端的系统设置中搜索并退出，按简体中文界面编写。
+`run` executes JSON script steps in order without calling a model. Add `--repeat <count>` to run the script 1 to 100 times and `--output <directory>` to save a JSON report for each run. The following example uses [examples/settings-search.json](../examples/settings-search.json) to open search and return in system settings on all three platforms. The script targets a phone set to Simplified Chinese.
 
 ```sh
 node dist/cli.js run --device "$DEVICE" --script examples/settings-search.json --output ./results --json
 node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
 ```
 
-手写脚本和新对话录制使用同一种 JSON。CLI 也可以直接重放已有的 V2 录制。顶层包含 `steps`，每一步把 `action` 和参数写在同一个对象里。可在顶层用 `platform` 限定手机平台，或用 `targets` 定义按平台选择的控件，再通过步骤中的 `target` 引用。`platforms` 可限定某一步适用的手机平台。
+Handwritten scripts and new chat recordings use the same JSON format. The CLI can also replay existing V2 recordings. The top-level `steps` array contains an object for each action and its arguments. Use the top-level `platform` to restrict the script to a phone platform, or define platform-specific controls in `targets` and refer to them with each step's `target`. Use `platforms` to limit an individual step to specific phone platforms.
 
-录制中的 `goHome` 会核对安卓默认主屏幕，`pauseVideoCenter` 会核对同一作品的暂停状态，`verifiedSearch` 会核对实际搜索词和请求的结果。
+In recordings, `goHome` verifies the default Android home screen, `pauseVideoCenter` verifies that the same video is paused, and `verifiedSearch` verifies the actual query and the requested result.
 
-常用动作有 `launchApp`、`tap`、`swipe`、`input`、`back` 和 `waitFor`。参数沿用单步命令，JSON 中使用 `fromX`、`durationMs`、`timeoutMs` 等小驼峰字段。可用 `id`、`label` 和 `role` 定位控件。iOS 的 `back` 指定页面上的导航或取消按钮，鸿蒙与 Android 使用系统返回键。软件键盘打开时，第一次返回可能只收起键盘。
+Common actions include `launchApp`, `tap`, `swipe`, `input`, `back`, and `waitFor`. Arguments follow the single-step commands and use lower camel case in JSON, such as `fromX`, `durationMs`, and `timeoutMs`. Select controls by `id`, `label`, or `role`. On iOS, use `back` with the page's navigation or cancel button. On HarmonyOS and Android, `back` presses the system back button. If the software keyboard is open, the first press may dismiss it.
 
-`waitFor` 等待控件出现（`visible`）或消失（`hidden`）。短暂出现多个同名控件时会继续等待，直到出现唯一匹配项或控件全部消失。超时时，同名冲突仍存在会返回 `AMBIGUOUS_ELEMENT`，界面无法读取会返回对应的读取错误，其余情况返回 `WAIT_TIMEOUT`。
+`waitFor` waits for a control to appear (`visible`) or disappear (`hidden`). If several controls briefly share a label, the command keeps waiting until there is a unique match or all matches disappear. On timeout, it returns `AMBIGUOUS_ELEMENT` if multiple matches remain, the corresponding read error if it cannot read the screen, or `WAIT_TIMEOUT` otherwise.
 
-通用脚本按名称或标识操作控件时，遇到定位失败会在原页面重新核对目标，最多尝试三次。已指定 `observation` 的步骤会严格核对该次采集。步骤失败后，报告中的 `failedStep` 指出失败的是第几步（从 1 开始），并附错误码。退出码 0 表示成功，1 表示执行失败，2 表示参数或脚本无效。
+If a script cannot find a control by label or ID, it checks again on the original page and attempts the step up to three times. A step with an explicit `observation` requires that exact capture. If a step fails, the report includes its one-based index in `failedStep` and the error code. Exit code 0 means success, 1 means execution failed, and 2 means invalid arguments or script.
 
-`run --script` 可直接运行工作台导出或 `chat` 保存的对话录制。录制步骤带有 `inApp`，部分步骤还会检查 `reading` 或 `screen`。选择相同手机平台的兼容设备，并先恢复起始界面。涉及画面文字的步骤使用本机识别。 [录制条件](desktop.md#脚本库)
+Use `run --script` to replay a chat recording exported from the workbench or saved by `chat`. Recorded steps include `inApp`. Some also check `reading` or `screen`. Choose a compatible device on the same phone platform and restore the starting screen before replaying. Steps that use on-screen text recognize it locally. [Recording and replay prerequisites](desktop.md#script-library)
 
-## 自由对话
+## Free-Form Chat
 
-`chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 可把已确认的步骤下载为新脚本文件，供 CLI 重放或导入工作台。
+`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. Use `--output` to download the confirmed steps as a new script that you can replay from the CLI or import into the workbench.
 
 ```sh
 node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./recording.json
 node dist/cli.js run --device "$DEVICE" --script ./recording.json
 ```
 
-## Agent 自主导航
+## Agent Navigation
 
-`agent` 按任务文件让模型逐步操作手机。主机只执行任务允许的动作，并根据新的观察独立核对检查点。`--repeat` 和 `--output` 的用法与 `run` 相同。
+`agent` uses the task file to let a model operate the phone step by step. The host executes the actions allowed by the task and independently verifies each checkpoint against a new observation. Use `--repeat` and `--output` as with `run`.
 
-通过 `--model-profile` 选择宿主授权的模型配置。省略时使用宿主默认配置。服务启动时读取 `OMU_MODEL_BASE_URL`、`OMU_MODEL` 和 `OMU_MODEL_KEY_ENV`，模型密钥也在宿主配置。要允许默认模型查看截图，启动服务前设置 `OMU_ALLOW_MODEL_IMAGES=true`。多模型配置可用 `OMU_MODEL_PROFILES` 指定 JSON 数组。
+Use `--model-profile` to select a model configuration authorized by the host. Omit it to use the host's default configuration. On startup, the service reads `OMU_MODEL_BASE_URL`, `OMU_MODEL`, and `OMU_MODEL_KEY_ENV`. Set the model key on the host. To allow the default model to view screenshots, set `OMU_ALLOW_MODEL_IMAGES=true` before starting the service. Use a JSON array in `OMU_MODEL_PROFILES` to configure multiple models.
 
-下例从 Android 简体中文设置首页打开搜索，其他设备换用对应的任务文件：[Android](../examples/agent-open-search-android.json) · [鸿蒙](../examples/agent-open-search-harmony.json) · [iPhone](../examples/agent-open-search-ios.json)。这个任务使用视觉定位，所选模型需要支持图像和函数调用。
+The following example opens search from the Android Settings home page with the phone set to Simplified Chinese. Choose the task file for your device ([Android](../examples/agent-open-search-android.json), [HarmonyOS](../examples/agent-open-search-harmony.json), or [iPhone](../examples/agent-open-search-ios.json)). This task uses visual targeting and requires a model that supports images and function calls.
 
 ```sh
 node dist/cli.js launch --device "$DEVICE" --app settings
 node dist/cli.js agent --device "$DEVICE" --task examples/agent-open-search-android.json --vision --json
 ```
 
-报告中的状态：检查点全部通过为 `succeeded`；需要人工处理时为 `needs_review`，例如出现未授权 App、可识别的敏感输入或阻塞弹窗，或模型请求接管；模型协议、鉴权、设备故障或超出决策次数和时长时为 `failed`。
+The report shows `succeeded` once all checkpoints pass. It shows `needs_review` when a person needs to intervene, such as when an unauthorized app, a detected sensitive input field, or a blocking dialog appears, or when the model asks someone to take over. It shows `failed` for model protocol, authentication, or device failures, or when the decision or time limit is exceeded.
 
-### 任务文件与视觉定位
+### Task Files and Visual Targeting
 
-任务 JSON 包含 `schemaVersion: 1`、`id`、`goal`、允许的前台 `apps`、命名的 `actions`、有序 `checkpoints`，以及可选的 `limits.turns`（默认 20，最多 100）、`limits.ms`（默认 120000，最多 600000）。每个动作指定所在 App 和一个通用脚本步骤。检查点指定所需动作 `afterAction`、目标 App、控件及所需状态。
+The task JSON includes `schemaVersion: 1`, `id`, `goal`, permitted foreground `apps`, named `actions`, and ordered `checkpoints`. Optional limits include `limits.turns` (default 20, maximum 100) and `limits.ms` (default 120000, maximum 600000). Each action specifies its app and one general script step. A checkpoint specifies the required action in `afterAction`, the target app, the control, and the required state.
 
-模型只看到当前 App、允许的动作名称和检查点。需要看图才能定位的控件（例如包含图像的画布），在动作中声明 `visual: true`，并用 `id` 或 `label` 唯一定位该控件。启用 `--vision` 后，模型可以请求查看该控件区域的截图（`request_view`），在截图内选择点击位置（`tap_visual`），由主机换算成设备坐标执行。截图只在内存中保留。
+The model sees the current app, allowed action names, and checkpoints. For a control that needs an image to locate, such as a canvas containing an image, set `visual: true` on the action and use `id` or `label` to select the control uniquely. With `--vision`, the model can request a screenshot of that control's region (`request_view`) and pick a tap location inside it (`tap_visual`). The host converts that location to device coordinates before executing the tap. Screenshots stay in memory.
 
-## 诊断与恢复
+## Diagnostics and Recovery
 
-`doctor` 依次检查连接、工具链、会话和界面读取，报告设备能否控制（`controllable`）和待核对动作（`pendingActions`），失败时给出错误码和处理提示。桌面工作台的「连接诊断」执行同样的检查。
+`doctor` checks the connection, toolchain, session, and screen reading in order. It reports whether the device is controllable (`controllable`) and lists actions pending reconciliation (`pendingActions`). If a check fails, the report includes an error code and the CLI can offer a remediation hint. The workbench's connection diagnostics run the same checks.
 
-按 Ctrl+C 会请求服务取消，并等待运行结束。同一台设备只能有一个活动操作，第二个命令会收到 `DEVICE_BUSY`。动作已发出而回执丢失时，服务返回 `ACTION_OUTCOME_UNKNOWN`。此时用 `doctor` 查看待核对动作，采集新画面并通过 API 确认处理结果，之后才能继续写操作。 [调度、取消与故障恢复](api-design.md#调度取消与故障恢复)
+Press Ctrl+C to ask the service to cancel and wait for the run to end. Each device allows one active operation. A second command receives `DEVICE_BUSY`. If the service issues an action and loses the acknowledgment, it returns `ACTION_OUTCOME_UNKNOWN`. Run `doctor` to see the pending action, capture a fresh screen, and reconcile the outcome through the API before making further changes. [Scheduling, cancellation, and recovery](api-design.md#scheduling-cancellation-and-recovery)

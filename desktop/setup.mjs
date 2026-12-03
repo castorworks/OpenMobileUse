@@ -35,10 +35,10 @@ async function signingTeams() {
     return [];
   }
 }
-export async function configureHost(env = process.env) {
+export async function configureHost(env = process.env, language) {
   const tools = androidToolchain();
   applyAndroidToolchain(tools, env);
-  const androidSetup = androidSetupStatus(tools);
+  const androidSetup = androidSetupStatus(tools, language);
   const developer =
     process.platform === 'darwin' && first(env.DEVELOPER_DIR, installed('Xcode.app/Contents/Developer'));
   if (developer) env.DEVELOPER_DIR = developer;

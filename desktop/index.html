@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
@@ -7,9 +7,10 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
     />
-    <title>Open Mobile Use · 设备工作台</title>
+    <title data-i18n="pageTitle">Open Mobile Use · Device Workbench</title>
     <link rel="stylesheet" href="theme.css" />
     <link rel="stylesheet" href="style.css" />
+    <script src="renderer-i18n.js" defer></script>
     <script src="timeline.js" defer></script>
     <script src="renderer.js" defer></script>
   </head>
@@ -17,204 +18,228 @@
     <div class="shell">
       <aside class="rail">
         <div class="brand">
-          <img class="brand-mark" src="brand.png" width="38" height="38" alt="" />
-          <div class="brand-name">Open Mobile Use<small>设备工作台</small></div>
+          <img class="brand-mark" src="../docs/brand/open-mobile-use-icon.png" width="38" height="38" alt="" />
+          <div class="brand-copy">
+            <img
+              class="brand-wordmark"
+              src="../docs/brand/open-mobile-use-wordmark.png"
+              width="1608"
+              height="216"
+              alt="Open Mobile Use"
+            />
+            <small data-i18n="workbench">Device Workbench</small>
+          </div>
         </div>
-        <nav class="mode-nav" aria-label="运行方式">
+        <nav class="mode-nav" aria-label="Workspace modes" data-i18n-aria-label="workspaceModes">
           <button id="chat-mode" aria-current="page">
-            <span class="nav-icon chat-icon" aria-hidden="true"></span>对话
+            <span class="nav-icon chat-icon" aria-hidden="true"></span><span data-i18n="chat">Chat</span>
           </button>
           <button id="script-mode">
-            <span class="nav-icon scripts-icon" aria-hidden="true"></span>脚本
+            <span class="nav-icon scripts-icon" aria-hidden="true"></span><span data-i18n="scripts">Scripts</span>
           </button>
         </nav>
         <div class="rail-heading">
-          <h2>设备</h2>
-          <button class="icon-button" id="scan" title="重新扫描设备" aria-label="重新扫描设备">↻</button>
+          <h2 data-i18n="devices">Devices</h2>
+          <button
+            class="icon-button"
+            id="scan"
+            title="Rescan devices"
+            data-i18n-title="rescan"
+            aria-label="Rescan devices"
+            data-i18n-aria-label="rescan"
+          >↻</button>
         </div>
-        <nav id="devices" aria-label="目标设备"></nav>
+        <nav id="devices" aria-label="Target devices" data-i18n-aria-label="targetDevices"></nav>
         <p id="scan-status" class="rail-note" role="status"></p>
-        <button id="prepare-android" class="primary rail-android" hidden>准备 Android 环境</button>
+        <button id="prepare-android" class="primary rail-android" hidden>Set up Android</button>
         <button
           id="emulator"
           class="rail-emulator"
-          title="首次使用时会下载缺少的 Android SDK 组件和系统镜像"
+          title="Downloads missing Android SDK components and a system image on first use"
+          data-i18n-title="emulatorDownload"
         >
-          启动 Android 模拟器
+          Start Android emulator
         </button>
         <div class="rail-bottom">
-          <span class="host-dot"></span><span id="service-location">本机服务</span><button id="model-settings" class="rail-link">
-            工作台设置
-          </button>
+          <span class="host-dot"></span>
+          <span id="service-location" data-i18n="localService">Local service</span>
+          <button id="model-settings" class="rail-link" data-i18n="settings">Workbench settings</button>
         </div>
       </aside>
       <main class="workspace">
         <header class="workspace-head">
-          <h1 id="workspace-title">对话</h1>
-          <button id="new-chat" class="outline">＋ 新对话</button>
-          <button id="import-script" class="outline" hidden>＋ 导入脚本</button>
+          <h1 id="workspace-title">Chat</h1>
+          <button id="new-chat" class="outline" data-i18n="newChatButton">＋ New chat</button>
+          <button id="import-script" class="outline" hidden data-i18n="importScriptButton">＋ Import script</button>
           <input id="script-file" type="file" accept=".json,application/json" hidden />
         </header>
-        <section id="chat-panel" aria-label="任务对话">
+        <section id="chat-panel" aria-label="Task chat" data-i18n-aria-label="taskChat">
           <div class="chat-history">
-            <label for="chats">历史对话</label>
-            <select id="chats" aria-label="历史对话"></select>
-            <button class="text-button" id="open-recording" hidden>查看录制</button>
+            <label for="chats" data-i18n="chatHistory">Chat history</label>
+            <select id="chats" aria-label="Chat history" data-i18n-aria-label="chatHistory"></select>
+            <button class="text-button" id="open-recording" hidden>View recording</button>
           </div>
           <div class="chat-stream" id="chat-stream">
             <div class="chat-empty" id="chat-empty">
               <span class="empty-chat-icon" aria-hidden="true"></span>
-              <h2>想让手机做什么？</h2>
-              <p class="muted" id="chat-empty-hint">选择设备后，在下方输入任务。</p>
+              <h2 data-i18n="chatQuestion">What should your phone do?</h2>
+              <p class="muted" id="chat-empty-hint">Select a device, then enter a task below.</p>
             </div>
             <div id="transcript" role="log" aria-live="polite"></div>
           </div>
           <div class="compose-box">
-            <label for="prompt" class="sr-only">发送任务或补充说明</label>
-            <textarea id="prompt" rows="2" maxlength="2000" placeholder="输入任务或补充说明…"></textarea>
+            <label for="prompt" class="sr-only" data-i18n="promptLabel">Send a task or follow-up</label>
+            <textarea id="prompt" rows="2" maxlength="2000" placeholder="Enter a task or follow-up…"></textarea>
             <div class="compose-foot">
               <span class="model-line" id="model-line"></span>
-              <button class="primary" id="start" title="Enter 发送，Shift + Enter 换行">发送 ↑</button>
-              <button class="stop" id="chat-stop" hidden>停止</button>
+              <button class="primary" id="start" title="Enter to send, Shift + Enter for a new line" data-i18n-title="sendShortcut" data-i18n="send">Send ↑</button>
+              <button class="stop" id="chat-stop" hidden>Stop</button>
             </div>
           </div>
-          <p class="hint recording-note">AI 可读取控件和画面文字。已确认的操作可从对话保存到脚本库。</p>
+          <p class="hint recording-note" data-i18n="recordingNote">AI can read controls and on-screen text. Save confirmed actions from a chat to the script library.</p>
         </section>
-        <section id="script-panel" aria-label="脚本库" hidden>
-          <label for="script-search" class="sr-only">搜索脚本名称</label>
-          <input type="search" id="script-search" placeholder="搜索脚本名称" />
-          <label class="checkbox"><input type="checkbox" id="show-archived" />显示已归档的脚本</label>
+        <section id="script-panel" aria-label="Script library" data-i18n-aria-label="scriptLibrary" hidden>
+          <label for="script-search" class="sr-only" data-i18n="searchScripts">Search by script name</label>
+          <input type="search" id="script-search" placeholder="Search by script name" data-i18n-placeholder="searchScripts" />
+          <label class="checkbox"><input type="checkbox" id="show-archived" /><span data-i18n="showArchived">Show archived scripts</span></label>
           <p class="hint" id="script-target"></p>
           <div id="script-list"></div>
           <p class="muted" role="status" id="script-feedback"></p>
         </section>
         <section class="journal" id="script-journal" hidden>
           <div class="section-head">
-            <button id="journal-toggle" aria-controls="journal-content" aria-expanded="false">
-              脚本运行记录
+            <button id="journal-toggle" aria-controls="journal-content" aria-expanded="false" data-i18n="runHistory">
+              Script run history
             </button>
-            <span id="run-status" class="badge">待运行</span>
-            <button class="stop" id="stop" hidden>停止任务</button>
+            <span id="run-status" class="badge">Ready to run</span>
+            <button class="stop" id="stop" hidden>Stop task</button>
           </div>
           <div id="journal-content" hidden>
-            <label for="history" class="sr-only">历史运行</label
-            ><select id="history" hidden></select>
+            <label for="history" class="sr-only" data-i18n="runHistorySelect">Past runs</label>
+            <select id="history" hidden></select>
             <p id="result-message" class="result" role="status"></p>
             <div id="readings" hidden>
-              <div><small>初值</small><b>—</b></div>
-              <div><small>到达</small><b>—</b></div>
-              <div><small>复查</small><b>—</b></div>
+              <div><small data-i18n="initial">Initial</small><b>—</b></div>
+              <div><small data-i18n="reached">Reached</small><b>—</b></div>
+              <div><small data-i18n="rechecked">Rechecked</small><b>—</b></div>
             </div>
             <ol id="events"></ol>
-            <p id="journal-empty" class="muted">运行后可查看每一步和验证结果。</p>
+            <p id="journal-empty" class="muted" data-i18n="journalEmpty">Run a script to see its steps and verification results.</p>
           </div>
         </section>
       </main>
-      <aside class="phone-panel" aria-label="手机画面与手动操作">
+      <aside class="phone-panel" aria-label="Phone screen and manual controls" data-i18n-aria-label="phonePanel">
         <header class="workspace-head">
           <div>
-            <h2>手机画面</h2>
-            <p id="device-name" class="muted">选择设备</p>
+            <h2 data-i18n="phoneScreen">Phone screen</h2>
+            <p id="device-name" class="muted">Select a device</p>
           </div>
-          <button id="diagnose" class="outline">连接诊断</button>
+          <button id="diagnose" class="outline" data-i18n="diagnostics">Connection diagnostics</button>
         </header>
         <div id="notice" role="status" hidden></div>
         <section class="viewer">
           <div class="viewbar">
-            <span id="frame-time">尚未采集</span>
-            <button id="refresh" class="text-button">↻ 刷新画面</button>
+            <span id="frame-time">No capture yet</span>
+            <button id="refresh" class="text-button" data-i18n="refreshScreen">↻ Refresh screen</button>
           </div>
           <div class="canvas" id="canvas">
             <div class="no-frame" id="no-frame">
               <div class="empty-phone" aria-hidden="true"><i></i></div>
-              <strong id="empty-label">选择左侧设备查看画面</strong>
+              <strong id="empty-label">Select a device to see its screen</strong>
             </div>
             <div class="screen" id="screen" hidden>
-              <img id="shot" alt="当前设备截图" draggable="false" />
+              <img id="shot" alt="Current device screenshot" data-i18n-alt="screenshotAlt" draggable="false" />
               <div id="outline" hidden></div>
               <span id="point" hidden></span>
             </div>
           </div>
           <div class="viewfoot">
-            <span class="mini-dot"></span><span id="foreground">等待连接</span
-            ><span id="geometry"></span>
+            <span class="mini-dot"></span>
+            <span id="foreground">Waiting for connection</span>
+            <span id="geometry"></span>
           </div>
         </section>
         <section class="manual">
           <div class="section-head">
-            <h2>单步操作</h2>
-            <div class="seg" aria-label="截图操作模式">
-              <button id="select-mode" aria-pressed="true">定位</button
-              ><button id="swipe-mode" aria-pressed="false">滑动</button>
+            <h2 data-i18n="manualControls">Manual controls</h2>
+            <div class="seg" aria-label="Screen interaction mode" data-i18n-aria-label="gestureModes">
+              <button id="select-mode" aria-pressed="true" data-i18n="selectPoint">Select</button>
+              <button id="swipe-mode" aria-pressed="false" data-i18n="swipe">Swipe</button>
             </div>
           </div>
-          <label class="sr-only" for="control">屏幕控件</label
-          ><select id="control">
-            <option>选择屏幕控件或在画面上定位</option>
+          <label class="sr-only" for="control" data-i18n="screenControls">Screen controls</label>
+          <select id="control">
+            <option value="">Choose a control or select a point</option>
           </select>
           <div class="actions">
-            <button id="tap" class="outline">点击选区</button
-            ><button id="back" class="outline">返回</button>
+            <button id="tap" class="outline" data-i18n="tapSelection">Tap selection</button>
+            <button id="back" class="outline" data-i18n="back">Back</button>
             <div class="text-entry">
               <input
                 id="text"
-                aria-label="要输入的文字"
-                placeholder="输入文字"
+                aria-label="Text to enter" data-i18n-aria-label="textLabel"
+                placeholder="Enter text" data-i18n-placeholder="enterText"
                 autocomplete="off"
-              /><button id="input">输入</button>
+              /><button id="input" data-i18n="input">Enter</button>
             </div>
           </div>
-          <label id="manual-record-label" class="checkbox" hidden
-            ><input id="manual-record" type="checkbox" />将手动操作加入当前对话的录制</label
-          >
+          <label id="manual-record-label" class="checkbox" hidden>
+            <input id="manual-record" type="checkbox" />
+            <span data-i18n="recordManual">Add manual actions to this chat recording</span>
+          </label>
           <p id="manual-hint" class="hint"></p>
         </section>
       </aside>
     </div>
     <dialog id="script-dialog" aria-labelledby="manage-title">
-      <form method="dialog"><button class="dialog-close" aria-label="关闭">×</button></form>
-      <h2 id="manage-title">管理脚本</h2>
-      <label for="script-name">脚本名称</label><input id="script-name" maxlength="100" />
+      <form method="dialog"><button class="dialog-close" aria-label="Close" data-i18n-aria-label="close">×</button></form>
+      <h2 id="manage-title" data-i18n="manageScript">Manage script</h2>
+      <label for="script-name" data-i18n="scriptName">Script name</label><input id="script-name" maxlength="100" />
       <div class="manage-actions">
-        <button id="save-name" class="primary">保存名称</button>
-        <button id="export-script" class="outline">导出 JSON</button>
-        <button id="continue-recording" class="outline" hidden>续录为新对话</button>
-        <button id="remove-script" class="text-button danger">移除</button>
-        <button id="restore-script" class="outline" hidden>恢复到脚本库</button>
+        <button id="save-name" class="primary" data-i18n="saveName">Save name</button>
+        <button id="export-script" class="outline" data-i18n="exportJson">Export JSON</button>
+        <button id="continue-recording" class="outline" hidden data-i18n="continueRecording">Continue recording in a new chat</button>
+        <button id="remove-script" class="text-button danger" data-i18n="removeScript">Remove</button>
+        <button id="restore-script" class="outline" hidden data-i18n="restoreScript">Restore to library</button>
       </div>
       <div id="remove-confirm" hidden>
         <p id="remove-question"></p>
-        <button id="cancel-remove" class="outline">取消</button>
-        <button id="confirm-remove" class="outline danger">确认移除</button>
+        <button id="cancel-remove" class="outline" data-i18n="cancel">Cancel</button>
+        <button id="confirm-remove" class="outline danger" data-i18n="confirmRemove">Confirm removal</button>
       </div>
       <p class="hint" id="manage-feedback" role="status"></p>
     </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
-      <form method="dialog"><button class="dialog-close" aria-label="关闭">×</button></form>
+      <form method="dialog"><button class="dialog-close" aria-label="Close" data-i18n-aria-label="close">×</button></form>
       <h2 id="dialog-title"></h2>
       <div id="diagnostic-content"></div>
       <div id="model-content" hidden>
-        <label for="connection-mode">服务连接方式</label>
+        <label for="display-language" data-i18n="language">Display language</label>
+        <select id="display-language">
+          <option value="en" lang="en">English</option>
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+        </select>
+        <label for="connection-mode" data-i18n="connectionMode">Service connection</label>
         <select id="connection-mode">
-          <option value="local">自动本机服务</option>
-          <option value="custom">自定义服务</option>
+          <option value="local" data-i18n="automaticLocal">Automatic local service</option>
+          <option value="custom" data-i18n="customService">Custom service</option>
         </select>
         <p class="hint" id="local-service-detail"></p>
         <div id="custom-connection" hidden>
-          <label for="endpoint">HTTP 服务地址</label><input id="endpoint" type="url" />
-          <label for="key">访问令牌</label><input id="key" type="password" autocomplete="off" />
-          <p class="hint">访问令牌由服务宿主签发，使用本机系统凭据存储保护。</p>
+          <label for="endpoint" data-i18n="serviceUrl">HTTP service URL</label><input id="endpoint" type="url" />
+          <label for="key" data-i18n="accessToken">Access token</label><input id="key" type="password" autocomplete="off" />
+          <p class="hint" data-i18n="tokenStorage">The service host issues the access token. System credential storage protects it on this computer.</p>
         </div>
-        <label for="model-id">模型配置</label><select id="model-id"></select>
-        <label class="checkbox"><input type="checkbox" id="use-images" />允许模型按需查看手机截图</label>
-        <p class="hint">开启后，服务可将画面发给选中的模型配置。</p>
+        <label for="model-id" data-i18n="modelConfig">Model configuration</label><select id="model-id"></select>
+        <label class="checkbox"><input type="checkbox" id="use-images" /><span data-i18n="allowImages">Allow the model to request phone screenshots</span></label>
+        <p class="hint" data-i18n="imagesHint">The service can send screenshots to the selected model.</p>
         <details id="host-setup">
-          <summary>本机平台工具</summary>
+          <summary data-i18n="platformTools">Local platform tools</summary>
           <div id="platforms"></div>
         </details>
         <p class="hint" id="settings-status" role="status"></p>
-        <button class="primary" id="save-key">保存设置</button>
-        <button class="outline" id="diagnose-service">诊断服务连接</button>
+        <button class="primary" id="save-key" data-i18n="saveSettings">Save settings</button>
+        <button class="outline" id="diagnose-service" data-i18n="diagnoseService">Diagnose service connection</button>
       </div>
     </dialog>
   </body>

@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tool, decode } from './agent-tools.js';
 import { messagesFor, remember, type Decide, type History, type Tool } from './chat.js';
+import { conversationLanguage, conversationText, type ConversationTextKey } from './conversation-i18n.js';
 import type { Platform } from './host.js';
 import { recordStep, type RecordedStep } from './recording.js';
 import { executeTextTarget, readScreenText, type ScreenTextRecognizer } from './screen-text.js';
@@ -128,6 +129,9 @@ const stallLimit = 5;
 export const conversationTimeLimitMs = 10 * 60_000;
 // Between decisions an app switch or animation can leave the foreground unreadable for seconds.
 const screenTransitionDelays = [200, 400, 800, 1600, 2000];
+const swipeDescriptions: Record<string, ConversationTextKey> = {
+  up: 'swipeUp', down: 'swipeDown', left: 'swipeLeft', right: 'swipeRight',
+};
 
 function topControlAt(view: View, point: Point) {
   const { x, y } = pointInView(view, point);
@@ -198,6 +202,8 @@ export async function runConversation(
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(conversationTimeLimitMs)]);
   const history: History = [];
   const context = dialogue.slice();
+  const language = conversationLanguage(context);
+  const localizedText = (key: ConversationTextKey, values?: Record<string, string>) => conversationText(language, key, values);
   let searchTurn = context.length - 1;
   while (searchTurn > 0 && context[searchTurn - 1].reason === 'SEARCH_NOT_SUBMITTED' &&
     /^(?:继续|重试|再试一次|continue|retry)[。！!.]?$/i.test(context[searchTurn].user.trim())) searchTurn--;
@@ -239,18 +245,18 @@ export async function runConversation(
   function partial(reason: string, explanation?: string, replyRequested = false) {
     let stop = explanation;
     if (!stop) {
-      if (reason === 'TIME_BUDGET') stop = '本轮执行时间已用完。';
-      else if (reason === 'DECISION_BUDGET') stop = '本轮已到决策次数上限。';
-      else if (reason.startsWith('MODEL_')) stop = '模型未能返回可执行的操作。';
-      else if (reason === 'VISUAL_TARGET_UNCLEAR') stop = '未能在画面上唯一定位所需的入口，本轮未完成。';
-      else if (reason === 'STALE_OBSERVATION') stop = '操作前后读到的手机界面发生了变化，本轮未完成。';
-      else stop = '尝试的操作仍未能推进任务，本轮未完成。';
+      if (reason === 'TIME_BUDGET') stop = localizedText('timeLimit');
+      else if (reason === 'DECISION_BUDGET') stop = localizedText('decisionLimit');
+      else if (reason.startsWith('MODEL_')) stop = localizedText('modelNoAction');
+      else if (reason === 'VISUAL_TARGET_UNCLEAR') stop = localizedText('unclearTarget');
+      else if (reason === 'STALE_OBSERVATION') stop = localizedText('changedScreen');
+      else stop = localizedText('stalled');
       const missing = missingDispatches.values().next().value;
-      if (missing) stop += '「' + missing.action + '」未下发到手机。';
-      else if (blocker) stop += '最后尝试的操作是「' + blocker.action + '」。';
+      if (missing) stop += localizedText('actionNotDispatched', { action: missing.action });
+      else if (blocker) stop += localizedText('lastAction', { action: blocker.action });
     }
     const findings = notes.size
-      ? '目前从画面读到的内容：\n' + [...notes].map((n) => '- ' + n).join('\n') + '\n\n'
+      ? localizedText('findings') + [...notes].map((n) => '- ' + n).join('\n') + '\n\n'
       : '';
     return {
       status: 'needs_review',
@@ -274,13 +280,13 @@ export async function runConversation(
   }
   function incompleteSearch(view: View | undefined, request: SearchRequest) {
     const failure = { reason: 'SEARCH_NOT_SUBMITTED' as const, actual: view && searchField(view)?.value };
-    return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(request, failure), modelCalls };
+    return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(request, failure, language), modelCalls };
   }
   try {
     for (let turn = 0; turn < turnLimit; turn++) {
       bounded.throwIfAborted();
       if (!hasSpace()) throw Error('RECORDING_FULL');
-      activity?.(blocker ? '正在重新观察手机界面，寻找其他操作路径' : '正在读取手机界面');
+      activity?.(localizedText(blocker ? 'findingAlternateRoute' : 'observingPhone'));
       let view: View;
       try {
         view = single.readback?.view ?? await readObservation(() => device.snapshot(), bounded, screenTransitionDelays);
@@ -297,7 +303,7 @@ export async function runConversation(
           if (!hasSpace()) throw Error('RECORDING_FULL');
           await record(check);
         }
-        if (swipeRequest.compare) progress('核对换片结果', checked.result.reason ?? 'observed');
+        if (swipeRequest.compare) progress(localizedText('verifyingSwipe'), checked.result.reason ?? 'observed');
         // For a standalone swipe the phone has already answered the whole request.
         // A second model reply cannot improve or overturn that observation.
         if (checked.result.status !== 'succeeded' || (swipeRequest.reportOnly && !missingDispatches.size))
@@ -308,7 +314,7 @@ export async function runConversation(
       if (pendingLaunch) {
         if (view.app === pendingLaunch.targetApp) {
           await record(pendingLaunch.recording);
-          progress(pendingLaunch.description + '（已核对前台）', 'observed');
+          progress(localizedText('foregroundVerified', { action: pendingLaunch.description }), 'observed');
           blocker = undefined;
           stalls = 0;
           if (!hasSpace()) throw Error('RECORDING_FULL');
@@ -325,7 +331,7 @@ export async function runConversation(
         const { before, field, selector, text, recording, description } = pendingInput;
         if (hasWrittenValue(before, view, field, selector.label, text)) {
           await record(recording);
-          progress(description + '（已核对）', 'observed');
+          progress(localizedText('actionVerified', { action: description }), 'observed');
           verifiedInput = description;
           confirmInput(view, selector, text);
           blocker = missingDispatches.values().next().value;
@@ -397,7 +403,7 @@ export async function runConversation(
         textStatus = captureIssue;
         captureIssue = undefined;
       } else if (inspectScreen) {
-        activity?.(sendImage ? '正在读取手机截图' : '正在识别画面文字');
+        activity?.(localizedText(sendImage ? 'readingScreenshot' : 'recognizingScreenText'));
         try {
           if (sendImage) {
             frame = await imageFrame(device, identity, view, bounded);
@@ -420,7 +426,7 @@ export async function runConversation(
           const code = reason(e);
           if (isTransientObservation(code)) {
             visualMiss = undefined;
-            progress('读取手机画面', code);
+            progress(localizedText('readPhone'), code);
             // Discard the entire observation and re-read the foreground once. The previous
             // frame and controls cannot be paired across a window transition.
             if (code === 'STALE_OBSERVATION' && !refreshingCapture) {
@@ -428,7 +434,7 @@ export async function runConversation(
               continue;
             }
             captureIssue = code;
-            blocker = { action: '读取手机画面', outcome: code };
+            blocker = { action: localizedText('readPhone'), outcome: code };
             continue;
           }
           if (code !== 'SCREEN_TEXT_UNAVAILABLE') throw e;
@@ -601,7 +607,7 @@ export async function runConversation(
         });
       }
       bounded.throwIfAborted();
-      activity?.(frame ? '模型正在查看手机画面' : '正在判断下一步');
+      activity?.(localizedText(frame ? 'modelObserving' : 'choosingNextStep'));
       let reply;
       try {
         reply = await decide(messages, tools, deadline, () => modelCalls++);
@@ -616,7 +622,7 @@ export async function runConversation(
             'MODEL_INVALID_TOOL_CALL',
           ].includes(code)
         ) {
-          progress('读取模型回复', code);
+          progress(localizedText('readingModelReply'), code);
           invalidReplies++;
           if (invalidReplies >= 3 || turn === turnLimit - 1) return partial(code);
           continue;
@@ -624,7 +630,7 @@ export async function runConversation(
         if (!frame || !['MODEL_HTTP_400', 'MODEL_HTTP_415', 'MODEL_HTTP_422'].includes(code))
           throw error;
         imageRejected = true;
-        progress('模型未接受截图，改用控件和本机文字识别', 'observed');
+        progress(localizedText('imageRejected'), 'observed');
         continue;
       }
       invalidReplies = 0;
@@ -633,10 +639,10 @@ export async function runConversation(
         (reply.tool_calls.length === 1 && ['finish', 'finish_visual'].includes(reply.tool_calls[0].function.name));
       if (ending && swipeRequest && !single.start)
         return blocker?.outcome === 'SWIPE_BASELINE_UNAVAILABLE'
-          ? partial(blocker.outcome, '尚未上滑，未读到原作品的作者或标题。')
-          : partial('SWIPE_NOT_DISPATCHED', '本轮尚未向手机下发所请求的滑动。');
+          ? partial(blocker.outcome, localizedText('missingOriginalItem'))
+          : partial('SWIPE_NOT_DISPATCHED', localizedText('missingSwipe'));
       if (ending && swipeRequest?.followingAction && single.report && !single.followed)
-        return partial('TASK_INCOMPLETE', single.report.answer + '后续操作尚未执行。');
+        return partial('TASK_INCOMPLETE', localizedText('followUpNotRun', { answer: single.report.answer }));
       if (!reply.tool_calls.length) {
         if (searchRequest && !searchEvidence) return incompleteSearch(view, searchRequest);
         if (pendingSearchSubmit) return incompleteSearch(view.app === pendingSearchSubmit.app ? view : undefined,
@@ -647,7 +653,7 @@ export async function runConversation(
           continue;
         }
         return { status: 'needs_review', modelCalls, answer: searchEvidence
-          ? searchReport(searchEvidence) + '本轮其余要求尚未确认完成。' : reply.content };
+          ? localizedText('remainingUnconfirmed', { answer: searchReport(searchEvidence, language) }) : reply.content };
       }
       requestedFinishTool = false;
       const call = reply.tool_calls[0],
@@ -673,10 +679,10 @@ export async function runConversation(
           if (searchRequest.firstResult && (current || lastWasSearch) && (!current ||
             current.value !== searchEvidence.query || firstSearchResult(finishView, current) !== searchEvidence.first)) {
             const failure = { reason: 'SEARCH_RESULTS_UNVERIFIED' as const, actual: current?.value };
-            return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(searchRequest, failure), modelCalls };
+            return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(searchRequest, failure, language), modelCalls };
           }
           if (searchEvidence.first && (!a.message.includes(searchEvidence.first) || !a.message.includes(searchEvidence.query)))
-            a.message = lastWasSearch ? searchReport(searchEvidence) : a.message + '\n' + searchReport(searchEvidence);
+            a.message = lastWasSearch ? searchReport(searchEvidence, language) : a.message + '\n' + searchReport(searchEvidence, language);
         }
         const target = targets.get(a.target || a.evidence);
         const visual = screenText.get(a.target || a.evidence);
@@ -721,30 +727,26 @@ export async function runConversation(
           }
         }
         if (name === 'swipe' && a.note?.trim()) notes.add(a.note.trim());
-        if (name === 'inspect_screen') description = '查看手机画面';
-        else if (name === 'pause_video_center') description = '点击视频中央并核对暂停状态';
-        else if (name === 'verified_search' && searchRequest) description = '核对搜索词并搜索「' + searchRequest.query + '」';
+        if (name === 'inspect_screen') description = localizedText('inspect');
+        else if (name === 'pause_video_center') description = localizedText('pauseVideoCenter');
+        else if (name === 'verified_search' && searchRequest)
+          description = localizedText('verifySearch', { query: searchRequest.query });
         else if (name === 'tap_visual')
-          description = '点击画面上的「' + a.label.trim().slice(0, 48) + '」';
-        else if (name === 'finish_visual') description = '核对手机画面';
-        else if (name === 'read_screen_text') description = '读取画面文字';
+          description = localizedText('tapVisual', { label: a.label.trim().slice(0, 48) });
+        else if (name === 'finish_visual') description = localizedText('verifyScreen');
+        else if (name === 'read_screen_text') description = localizedText('readScreenText');
         else if (name === 'tap' && visual)
-          description = '点击画面文字「' + visual.text.slice(0, 48) + '」';
-        else if (name === 'input_text') description = '输入「' + a.text.slice(0, 64) + '」';
-        else if (target && ['tap', 'back'].includes(name)) {
-          const verb = name === 'tap' ? '点击' : '返回';
-          description = verb + '「' + (target.node.labels[0] || target.node.id).slice(0, 48) + '」';
-        } else if (name === 'launch_app') description = '打开 ' + a.app;
-        else if (name === 'home') description = '回到主屏幕';
-        else if (name === 'swipe')
-          description =
-            '向' +
-            ({ up: '上', down: '下', left: '左', right: '右' } as Record<string, string>)[a.direction] +
-            '滑动';
-        else if (name === 'finish') description = '核对结果';
-        else if (name === 'ask_user') description = '准备追问';
-        else if (name === 'report_partial') description = '汇总已读内容';
-        else if (name === 'wait') description = '等待界面更新';
+          description = localizedText('tapScreenText', { label: visual.text.slice(0, 48) });
+        else if (name === 'input_text') description = localizedText('inputText', { text: a.text.slice(0, 64) });
+        else if (target && (name === 'tap' || name === 'back'))
+          description = localizedText(name, { label: (target.node.labels[0] || target.node.id).slice(0, 48) });
+        else if (name === 'launch_app') description = localizedText('launch', { app: a.app });
+        else if (name === 'home') description = localizedText('home');
+        else if (name === 'swipe') description = localizedText(swipeDescriptions[a.direction]);
+        else if (name === 'finish') description = localizedText('finish');
+        else if (name === 'ask_user') description = localizedText('ask');
+        else if (name === 'report_partial') description = localizedText('summarize');
+        else if (name === 'wait') description = localizedText('wait');
         activity?.(description);
         try {
           if (name === 'report_partial') {
@@ -757,7 +759,7 @@ export async function runConversation(
             const evidence = await executeVerifiedSearch(device, identity, view, searchRequest, bounded);
             if ('reason' in evidence) {
               progress(description, evidence.reason);
-              return { status: 'needs_review', reason: evidence.reason, answer: searchFailureMessage(searchRequest, evidence), modelCalls };
+              return { status: 'needs_review', reason: evidence.reason, answer: searchFailureMessage(searchRequest, evidence, language), modelCalls };
             }
             confirmInput(view, form.input, evidence.query);
             searchEvidence = { ...evidence, app: view.app };
@@ -771,12 +773,14 @@ export async function runConversation(
               missingDispatches.delete(dispatchKey);
               const missed = missingDispatches.values().next().value;
               if (missed) return partial(missed.outcome);
-              return { status: 'succeeded', answer: searchReport(evidence), modelCalls };
+              return { status: 'succeeded', answer: searchReport(evidence, language), modelCalls };
             }
           } else if (name === 'pause_video_center' && player) {
             verifiedPause = await pauseVideoCenter(device, identity, view, player.key, bounded);
             await record(recordStep(view, { action: 'pauseVideoCenter', item: player.key }));
-            description = (verifiedPause.tapped ? '已点击视频中央一次' : '视频已暂停，无需点击') + '，已读到「' + verifiedPause.evidence + '」';
+            description = localizedText(verifiedPause.tapped ? 'tappedVideoCenter' : 'videoAlreadyPaused', {
+              evidence: verifiedPause.evidence,
+            });
             outcome = verifiedPause.tapped ? 'dispatched' : 'observed';
           } else if (frame && (name === 'tap_visual' || name === 'finish_visual')) {
             const tap = name === 'tap_visual';
@@ -893,7 +897,7 @@ export async function runConversation(
             else if (step.kind === 'input' && target!.node.value === step.text) {
               validate(await observe(device, bounded));
               await record(recordStep(view, { action: 'check', ...target!.selector }, target!.node));
-              description = '核对已有输入';
+              description = localizedText('verifyExistingInput');
               lastDispatch = signature;
               outcome = 'observed';
             } else if (
@@ -957,7 +961,7 @@ export async function runConversation(
                 if (standaloneHome && step.kind === 'goHome') {
                   bounded.throwIfAborted();
                   progress(description, 'observed');
-                  return { status: 'succeeded', answer: '已返回手机桌面。', modelCalls };
+                  return { status: 'succeeded', answer: localizedText('returnedHome'), modelCalls };
                 }
                 outcome = 'dispatched';
               }
@@ -972,12 +976,12 @@ export async function runConversation(
             try { current = visibleSwipeItem(await observe(device, bounded), single.start); }
             catch { signal.throwIfAborted(); }
             return { status: 'needs_review', reason: code, modelCalls,
-              answer: '已尝试发送一次滑动，手机回执丢失，结果待核对。' + (current ? '当前读到' + current + '。' : '') };
+              answer: localizedText('swipeReceiptLost') + (current ? localizedText('currentlyReading', { text: current }) : '') };
           }
           if (code === 'COMMENT_PANEL_STILL_OPEN' || code === 'COMMENT_CLOSE_UNCONFIRMED') {
             progress(description, code);
-            return { status: 'needs_review', reason: code, modelCalls, answer: code === 'COMMENT_PANEL_STILL_OPEN'
-              ? '已点击一次，评论面板仍在。' : '已点击一次，未能确认评论面板关闭并回到原作品。' };
+            return { status: 'needs_review', reason: code, modelCalls,
+              answer: localizedText(code === 'COMMENT_PANEL_STILL_OPEN' ? 'commentsStillOpen' : 'commentCloseUnconfirmed') };
           }
           if (code === 'SEARCH_NOT_SUBMITTED' && pending) {
             progress(description, code);
@@ -988,9 +992,7 @@ export async function runConversation(
             progress(description, code);
             return {
               status: 'needs_review', reason: code, modelCalls,
-              answer: code === 'VIDEO_PAUSE_UNCONFIRMED'
-                ? '已点击视频中央一次，暂停状态未能确认。'
-                : '未能核对当前作品和播放器区域，未点击视频中央。',
+              answer: localizedText(code === 'VIDEO_PAUSE_UNCONFIRMED' ? 'pauseUnconfirmed' : 'playerUnverified'),
             };
           }
           if (
@@ -1033,7 +1035,8 @@ export async function runConversation(
         reply.tool_calls.map(() => JSON.stringify({ outcome, verifiedPause })),
       );
       if (outcome === 'SWIPE_LIMIT_REACHED') {
-        if (wrappingUp || ++stalls >= stallLimit) return partial(outcome, (single.report?.answer ?? '') + '后续要求尚未确认。');
+        if (wrappingUp || ++stalls >= stallLimit)
+          return partial(outcome, localizedText('followUpUnconfirmed', { answer: single.report?.answer ?? '' }).trim());
         continue;
       }
       if (single.report && outcome === 'dispatched' && name !== 'wait') single.followed = true;
@@ -1079,7 +1082,7 @@ export async function runConversation(
             : reason(e);
     if (code === 'TIME_BUDGET') return partial(code);
     if (isTransientObservation(code))
-      return partial(code, '多次读取后仍未取得稳定的手机画面。请确认手机已解锁并停在目标应用后回复。', true);
+      return partial(code, localizedText('unstableScreen'), true);
     return {
       status: code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'needs_review' : 'failed',
       reason: code,

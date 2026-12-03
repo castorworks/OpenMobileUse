@@ -33,9 +33,11 @@ function turnDuration(started, ended) {
   if (!started || !ended) return '';
   const elapsed = Date.parse(ended) - Date.parse(started);
   if (!Number.isFinite(elapsed) || elapsed < 0) return '';
-  if (elapsed < 1000) return '不到 1 秒';
+  if (elapsed < 1000) return t('underSecond');
   const seconds = Math.round(elapsed / 1000);
-  return seconds >= 60 ? Math.floor(seconds / 60) + ' 分 ' + (seconds % 60) + ' 秒' : seconds + ' 秒';
+  return seconds >= 60
+    ? t('minutesSeconds', { minutes: Math.floor(seconds / 60), seconds: seconds % 60 })
+    : t('seconds', { seconds });
 }
 
 function updateTurn(row, turn, hasFollowingTurn) {
@@ -62,25 +64,25 @@ function updateTurn(row, turn, hasFollowingTurn) {
   const events = turn.events || [];
   const stateText =
     {
-      running: '执行中',
-      queued: '排队中',
-      starting: '正在连接设备',
-      cancelling: '正在停止',
-      succeeded: '已完成',
-      cancelled: '已停止',
-      interrupted: '已中断',
-      failed: '执行失败',
+      running: t('inProgress'),
+      queued: t('queued'),
+      starting: t('connectingDevice'),
+      cancelling: t('stopping'),
+      succeeded: t('turnSucceeded'),
+      cancelled: t('turnCancelled'),
+      interrupted: t('turnInterrupted'),
+      failed: t('turnFailed'),
       needs_review: turn.replyRequested
-        ? (hasFollowingTurn ? '已回复' : '等待你回复')
-        : (turn.replyRequested === false ? '本轮未完成' : '待核实'),
+        ? (hasFollowingTurn ? t('replied') : t('waitingForReply'))
+        : (turn.replyRequested === false ? t('turnIncomplete') : t('unconfirmed')),
     }[turn.status] || '';
-  const phase = turn.activity ? nice(turn.activity) : events.length ? '' : '正在连接设备';
+  const phase = turn.activity ? nice(turn.activity) : events.length ? '' : t('connectingDevice');
   if (row.dataset.status !== turn.status) details.open = running;
   row.dataset.status = turn.status;
   details.hidden = !running && !events.length;
   const meta = [
-    running ? '执行中' : '执行过程',
-    events.length ? events.length + ' 条记录' : '',
+    running ? t('inProgress') : t('executionDetails'),
+    events.length ? counted('eventCount', events.length) : '',
     turnDuration(turn.started, turn.ended),
   ]
     .filter(Boolean)
@@ -90,14 +92,17 @@ function updateTurn(row, turn, hasFollowingTurn) {
   if (summary.lastChild.textContent !== brief) summary.lastChild.textContent = brief;
   activity.hidden = !running || !phase;
   if (running && activity.textContent !== phase) activity.textContent = phase;
-  if (list.children.length > events.length) list.replaceChildren();
+  if (row.dataset.language !== displayLanguage || list.children.length > events.length) {
+    list.replaceChildren();
+    row.dataset.language = displayLanguage;
+  }
   for (let i = list.children.length; i < events.length; i++) {
     const event = events[i];
     const li = element('li');
     const ok = ['dispatched', 'succeeded', 'observed'].includes(event.status);
     li.className = ok ? 'event-ok' : 'event-review';
     li.append(
-      element('span', nice(event.name)),
+      element('span', event.message || nice(event.name)),
       element('small', nice(event.status)),
       element('time', clock(event.at)),
     );
@@ -115,7 +120,7 @@ function updateTurn(row, turn, hasFollowingTurn) {
       : turn.reason
         ? describe(turn.reason)
         : turn.status === 'interrupted'
-          ? '上次运行在保存结果前中断了。'
+          ? t('interruptedRun')
           : '');
   const warning = turn.historyError ? describe(turn.historyError) : '';
   if (answer.renderedText !== text || answer.renderedWarning !== warning) {

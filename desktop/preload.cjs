@@ -9,6 +9,7 @@ for (const method of [
   'stop',
   'history',
   'config',
+  'setLanguage',
   'saveSettings',
   'library',
   'conversation',

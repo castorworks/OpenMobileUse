@@ -1,0 +1,46 @@
+const hints: Record<string, { en: string; 'zh-CN': string }> = {
+  PORT_IN_USE: {
+    en: 'Choose a free local forwarding port. For iOS set OMU_WDA_PORT.',
+    'zh-CN': '请选择空闲的本地转发端口。连接 iOS 设备时可设置 OMU_WDA_PORT。',
+  },
+  DEVICE_BUSY: {
+    en: 'Wait for the current command to finish on this device.',
+    'zh-CN': '请等此设备上的当前命令执行完毕。',
+  },
+  DEVICE_OFFLINE: {
+    en: 'Reconnect the device and check its USB debugging connection.',
+    'zh-CN': '请重新连接设备并检查 USB 调试连接。',
+  },
+  DEVICE_UNAVAILABLE: {
+    en: 'Check the USB cable and confirm the target appears in devices.',
+    'zh-CN': '请检查 USB 数据线，并确认设备出现在 omu devices 的列表中。',
+  },
+  DEVICE_LOCKED: {
+    en: 'Unlock the phone and keep it connected.',
+    'zh-CN': '请解锁手机并保持连接。',
+  },
+  AUTHORIZATION_REQUIRED: {
+    en: 'Unlock the device and confirm debugging authorization or trust.',
+    'zh-CN': '请解锁设备并确认调试授权或信任此电脑。',
+  },
+  WDA_SIGNING_FAILED: {
+    en: 'Check the WDA signing team, provisioning profile and device trust.',
+    'zh-CN': '请检查 WDA 的签名团队、描述文件和设备信任状态。',
+  },
+  WDA_SESSION_FAILED: {
+    en: 'Check Developer Mode and the Xcode WebDriverAgent build log.',
+    'zh-CN': '请检查开发者模式和 Xcode 中的 WebDriverAgent 构建日志。',
+  },
+  APPIUM_UNREACHABLE: {
+    en: 'Start the Appium service at the configured loopback URL.',
+    'zh-CN': '请在已配置的本地回环地址上启动 Appium 服务。',
+  },
+  TOOL_NOT_FOUND: {
+    en: 'Install the platform tool or correct its configured path.',
+    'zh-CN': '请安装该平台所需工具，或修正工具路径。',
+  },
+};
+
+export function diagnosticHint(locale: 'en' | 'zh-CN', code: string) {
+  return Object.hasOwn(hints, code) ? hints[code][locale] : undefined;
+}

@@ -1,47 +1,50 @@
-# 桌面工作台
+# Desktop Workbench
 
-工作台默认自动启动或复用独立运行的本机 `omu serve`，并为自己配置访问令牌。macOS 可双击 `Open Mobile Use.app`，Windows 和 macOS 都可从仓库根目录运行 `npm run desktop`。退出工作台后，服务和已受理的运行会继续工作。再次打开工作台可查看历史，或继续观察进行中的运行。 [安装与设备接入](setup.md)
+English · [简体中文](zh-CN/desktop.md)
 
-## 开始使用
+By default, the workbench starts or reuses a local `omu serve` process that runs independently and configures its own access token. On macOS, you can double-click `Open Mobile Use.app`. On Windows and macOS, you can run `npm run desktop` from the repository root. The service and any accepted runs continue after the workbench closes. Reopen it to review history or follow runs still in progress. [Installation and device setup](setup.md)
 
-1. 将已解锁的手机连接到服务宿主，并在手机上完成调试或信任授权。只有一台可用设备时，工作台会自动选中它。使用本机服务的 macOS 工作台也可启动 Android 模拟器。
-2. 在左侧选「对话」，输入目标。Enter 发送，Shift + Enter 换行。右侧显示手机画面。「执行过程」显示进度和结果，可在原对话回复追问，也可在运行时点「停止」。
-3. 左侧选「脚本」打开脚本库，导入 JSON 或运行已保存的脚本。
+## Getting started
 
-工作台连不上服务时，在设置中点「诊断服务连接」，检查 HTTP 服务、运行受理状态和访问令牌。已发现的设备连不上时，点右栏「连接诊断」查看失败环节。设备存在待核对动作时，先刷新画面，再在连接诊断中对照手机确认当前状态。停止运行会停止后续调度，系统仍会等待已派发动作的回执。
+1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.
+2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. Reply in the same chat when the model asks a question, or select **Stop** while a task is running.
+3. Select **Scripts** on the left to open the script library, import a JSON file, or run a saved script.
 
-## 工作台设置
+If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed. When a device has actions that still need review, refresh its screen, then use connection diagnostics to confirm the current state against the phone. Stopping a run prevents further actions from being scheduled. The service still waits for acknowledgments from actions it already sent.
 
-- **服务连接**。默认自动配置本机服务。连接其他服务时选择自定义服务，输入地址和访问令牌。远程服务使用 HTTPS。也可用 `OMU_API_URL` 和 `OMU_API_TOKEN` 指定连接。工作台通过系统凭据存储保存令牌。
-- **模型配置**。选择服务提供的模型。本机自动启动会沿用宿主或原工作台已有的模型配置。没有已有配置时，服务也可使用本机 Ollama 中已安装且支持工具调用的模型。 [模型配置](cli.md#agent-自主导航)
-- **截图**。「允许模型按需查看手机截图」默认关闭。开启后，服务可以按需将画面发给所选模型，需要该模型配置允许接收图片。
-- **本机平台工具**。使用本机服务时，可查看平台工具、准备 Android 环境或选择 SDK 位置。远程服务的 SDK、HDC、Xcode 和 iPhone 签名需要在设备宿主配置。 [设备接入](setup.md#设备接入)
+## Workbench settings
 
-## 对话和单步操作
+- **Display language** follows the system on first launch. Chinese system locales use Simplified Chinese, and other locales use English. Switch between English and 简体中文 under **Display language**. Changes take effect immediately and are saved automatically. Generated replies and execution details follow the language of the task instruction. Phone screens and recordings use the device's content.
+- **Service connection** defaults to an automatically configured local service. To connect to another service, select **Custom service** and enter its URL and access token. Remote services use HTTPS. You can also set `OMU_API_URL` and `OMU_API_TOKEN`. The workbench stores the token using the system credential store.
+- **Model configuration** lets you select a model offered by the service. When starting the local service, the workbench reuses model settings from the host or a previous workbench installation. If no model is configured, the service can use a locally installed Ollama model that supports tool calling. [Model configuration](cli.md#agent-navigation)
+- **Allow the model to request phone screenshots** is off by default. Enabling it lets the service send screenshots to the selected model when needed. The model configuration must accept image input.
+- **Local platform tools** shows the available tools when connected to a local service. You can set up Android or select an installed SDK. For remote services, configure the SDK, HDC, Xcode, and iPhone signing on the device host. [Device setup](setup.md#device-setup)
 
-服务会把任务、前台应用和可见控件摘要发给配置的模型。服务宿主可在本机识别画面文字，内置简体中文、繁体中文和英语数据。macOS 在 Apple Vision 可用时优先使用它。开启截图并选择支持图像输入的模型后，对话还可以通过画面定位自绘界面的文字和图标。
+## Conversations and single-step controls
 
-对话支持点击、滑动、返回、启动应用、输入普通字段，以及边浏览边汇总内容。在安卓上说「退出到桌面」，服务会执行系统 Home 并核对默认主屏幕。窗口切换或定位目标发生变化时，服务会先重新观察。遇到敏感画面或系统对话框时，请按运行提示在手机上处理。
+The service sends the task, foreground app, and a summary of visible controls to the configured model. The service host can recognize on-screen text locally and includes Simplified Chinese, Traditional Chinese, and English recognition data. On macOS, it uses Apple Vision when available. If you enable screenshots and select a model that supports image input, conversations can also locate text and icons in custom-drawn interfaces.
 
-在抖音关闭评论时，服务会在按钮内选取避开系统手势区的位置，点击一次，再核对面板和原作品。明确要求只上滑一次并核对是否换片时，服务只下发一次上滑，以前后读到的作者或标题报告结果。证据不足或回执丢失时，工作台显示待核对。
+Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
 
-右栏「单步操作」支持通过稳定画面点击、滑动、返回和输入。在安卓动态画面上，服务可以在点击或滑动前单独核对目标区域。旧预览上的点击目标发生变化时，工作台取消该次点击并刷新画面。勾选「将手动操作加入当前对话的录制」，可把已确认的手动动作加入选中的对话。
+When closing the comments panel in Douyin, the service taps once inside the button, clear of the system gesture area, then checks the panel and the original video. When explicitly asked to swipe up once and check whether the video changed, it sends just one swipe and reports the result using the observed author or title before and after the gesture. The workbench marks the result for review if the evidence is insufficient or the device acknowledgment is missing.
 
-### 录制
+Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Add manual actions to this chat recording** to append confirmed manual actions to the selected chat.
 
-服务会保存对话和已确认的步骤。每份录制最多保存 1000 步，可包含输入到普通输入框中的内容。选择「新对话」可单独记录下一个任务。完成后点击「保存录制到脚本库」，从当前对话的已确认步骤创建可单独编辑和管理的脚本副本。
+### Recording
 
-从旧版工作台切换时，可把已有的脚本 JSON 导入服务。旧版保存在本机的对话文件会保留在原目录。通过服务创建的新对话可在工作台切换设备后查看。
+The service saves conversations and confirmed steps. A recording can hold up to 1,000 steps, including text entered into ordinary input fields. Select **New chat** to record the next task separately. When ready, select **Save recording to script library** to create a copy of the confirmed steps from the current chat that you can edit and manage independently.
 
-要续录旧脚本，在脚本库导入原录制，选中同平台设备，在「管理」中点「续录为新对话」。服务会复制已录制的步骤，后续确认的操作追加到新对话，原录制可继续导出和重放。
+When upgrading from an older workbench, you can import existing script JSON files into the service. Conversation files saved locally by the older workbench remain in their original directory. New conversations created through the service are available when you switch devices in the workbench.
 
-## 脚本库
+To continue recording an existing script, import the original recording into the script library and select a device on the same phone platform. Open **Manage** and select **Continue recording in a new chat**. The service copies the recorded steps, then appends newly confirmed actions to the new chat. You can still export and replay the original recording.
 
-脚本库显示服务的内置脚本、导入的 JSON 和保存的录制副本。可搜索、导入、导出脚本，在「管理」中重命名或归档自己的脚本。勾选「显示已归档的脚本」并打开管理菜单，可恢复已归档脚本。
+## Script library
 
-恢复任务所需的起始界面，在兼容设备上点「运行」即可由服务直接重放。前台应用、控件或读数不匹配时会停在对应步骤。
+The library shows service-provided scripts, imported JSON files, and copies of saved recordings. Search, import, or export scripts, and use **Manage** to rename or archive your own scripts. To restore an archived script, select **Show archived scripts** and open the script's management menu.
 
-- 通过截图定位的步骤会重新查找画面中的目标。目标消失或无法唯一区分时会停下。
-- 按画面文字录制的步骤会在重放时用宿主本机识别重新查找目标文字。Windows 和 macOS 可共用这类录制。两端的识别结果可能有差异，文字缺失或重复时会停在对应步骤。
-- 录制用于相同手机平台上的兼容设备。iPhone 录制需要连接设备的 macOS 宿主。
-- 工作台、CLI 与 HTTP API 共用脚本 JSON。已有的 V2 录制可直接导入或重放，导出时使用统一的平铺格式。服务支持根据所属卡片区分重复的安卓控件，并可重放已录制的暂停视频、返回主屏幕和核对搜索结果等步骤。 [脚本格式](cli.md#脚本和条件等待)
+Return the device to the screen the task expects at the start, then select **Run** on a compatible device to replay it directly through the service. Replay stops at the step where the foreground app, a control, or a required reading differs from the recording.
+
+- Steps recorded with screenshot targeting find their targets again in the current screenshot. Replay stops if the target disappears or cannot be identified uniquely.
+- Steps recorded using on-screen text locate the text again with local recognition on the service host. These recordings work on Windows and macOS. Recognition results can differ between hosts, and replay stops at the affected step when text is missing or duplicated.
+- Recordings replay on compatible devices on the same mobile platform. iPhone recordings require a macOS host connected to the device.
+- The workbench, CLI, and HTTP API share the same script JSON format. Existing V2 recordings can be imported or replayed directly, and exports use the unified flat format. The service can distinguish repeated Android controls by their containing cards and replay recorded steps such as pausing video, returning to the home screen, and verifying search results. [Script format](cli.md#scripts-and-conditional-waits)

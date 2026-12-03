@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { stateRoot } from './library.mjs';
 import { ensureAndroid, emulatorImage } from './android-sdk.mjs';
+import { nativeText } from './native-i18n.mjs';
 
 function execute(bin, args, env, signal, timeout, input = '') {
   return new Promise((resolve, reject) => {
@@ -19,15 +20,16 @@ function execute(bin, args, env, signal, timeout, input = '') {
 // The workbench uses its own AVD directory. A running emulator can outlive the window.
 export class DesktopEmulator {
   controller = new AbortController();
-  constructor(confirm, report) {
+  constructor(confirm, report, text = (key, values) => nativeText('zh-CN', key, values)) {
     this.confirm = confirm;
     this.report = report;
+    this.text = text;
   }
   ensure(withEmulator = false) {
     // Serialize installs, then recheck any additional components requested by a second caller.
     const done = (this.installing || Promise.resolve())
       .catch(() => {})
-      .then(() => ensureAndroid(withEmulator, this.confirm, this.controller.signal, this.report));
+      .then(() => ensureAndroid(withEmulator, this.confirm, this.controller.signal, this.report, this.text));
     this.installing = done;
     return done;
   }
@@ -39,7 +41,7 @@ export class DesktopEmulator {
   }
   async prepare() {
     const { sdk, bin } = await this.ensure(true);
-    this.report('正在启动 Android 模拟器…');
+    this.report(this.text('androidEmulatorStarting'), 'androidEmulatorStarting');
     const env = { ...process.env, ANDROID_AVD_HOME: join(stateRoot(), 'avd') };
     const run = (bin, args, timeout, input) =>
       execute(bin, args, env, this.controller.signal, timeout, input);

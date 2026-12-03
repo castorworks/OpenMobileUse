@@ -15,6 +15,7 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { readAndroidSettings } from '../dist/host.js';
 import { stateRoot, writeJSON } from './library.mjs';
+import { nativeText } from './native-i18n.mjs';
 
 const exec = promisify(execFile);
 const windows = process.platform === 'win32';
@@ -156,12 +157,12 @@ export function androidToolchain() {
   return { sdk, java: compatibleJdk, missing: missingComponents(sdk) };
 }
 
-export function androidSetupStatus(toolchain = androidToolchain()) {
-  const missing = [];
-  if (toolchain.missing.includes('platform-tools')) missing.push('ADB');
-  if (toolchain.missing.some((part) => part !== 'platform-tools')) missing.push('Android SDK 组件');
-  if (!toolchain.java) missing.push('Java');
-  return { supported: windows || mac, missing };
+export function androidSetupStatus(toolchain = androidToolchain(), language = 'zh-CN') {
+  const missingKeys = [];
+  if (toolchain.missing.includes('platform-tools')) missingKeys.push('androidAdb');
+  if (toolchain.missing.some((part) => part !== 'platform-tools')) missingKeys.push('androidSdkComponents');
+  if (!toolchain.java) missingKeys.push('androidJava');
+  return { supported: windows || mac, missing: missingKeys.map((key) => nativeText(language, key)) };
 }
 
 export function applyAndroidToolchain({ sdk, java }, env = process.env) {
@@ -175,13 +176,13 @@ export function applyAndroidToolchain({ sdk, java }, env = process.env) {
   if (java) env.JAVA_HOME = java;
 }
 
-export async function chooseAndroidSdk(sdk) {
+export async function chooseAndroidSdk(sdk, language) {
   if (!sdkRoot(sdk)) throw Error('ANDROID_SDK_FOLDER_INVALID');
   const base = managedAndroid();
   await writeJSON(base, androidSettings, { ...readAndroidSettings(base), sdk });
   const tools = androidToolchain();
   applyAndroidToolchain(tools);
-  return androidSetupStatus(tools);
+  return androidSetupStatus(tools, language);
 }
 
 async function fetchArchive(url, archive, signal) {
@@ -245,7 +246,7 @@ async function download(url, checksum, staging, signal, report) {
   let downloading = true;
   const timer = setInterval(async () => {
     const size = (await stat(archive).catch(() => null))?.size;
-    if (downloading && size) report('已下载 ' + Math.floor(size / (1024 * 1024)) + ' MiB…');
+    if (downloading && size) report(Math.floor(size / (1024 * 1024)));
   }, 1000);
   try {
     await transferArchive(url, archive, signal);
@@ -274,7 +275,7 @@ function toolsBin(sdk, emulator) {
     });
 }
 
-function installPackages(tools, sdk, java, packages, confirm, signal, report) {
+function installPackages(tools, sdk, java, packages, confirmLicense, signal, report) {
   // The Windows launcher is a batch file. Use its Java entry point with native arguments.
   const manager = windows ? javaBin(java) : join(tools, 'bin', 'sdkmanager');
   const args = windows
@@ -304,14 +305,14 @@ function installPackages(tools, sdk, java, packages, confirm, signal, report) {
         const progress = [...text.matchAll(/(\d{1,3})%\s/g)].at(-1)?.[1];
         if (progress && progress !== percent) {
           percent = progress;
-          report('正在安装 Android SDK 组件 · ' + percent + '%');
+          report('androidSdkInstalling', { percent });
         }
         return;
       }
       asking = true;
       try {
         const text = output.slice(Math.max(0, output.lastIndexOf('License '))).trim();
-        const agreed = await confirm('Android SDK 许可协议', text, sdkLicense);
+        const agreed = await confirmLicense(text);
         declined = !agreed;
         output = '';
         if (declined) child.kill();
@@ -343,7 +344,7 @@ async function installJava(base, signal, report) {
   const target = join(base, 'jdk');
   const home = jdkHome(target);
   if (hasJdk(home)) return home;
-  report('正在准备 Java 运行环境…');
+  report('androidJavaPreparing');
   await mkdir(base, { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(join(base, '.install-'));
   try {
@@ -362,7 +363,7 @@ async function installJava(base, signal, report) {
     });
     const checksum = /^([a-f0-9]{64})(?:\s|$)/i.exec(stdout.trim())?.[1].toLowerCase();
     if (!checksum) throw Error('ANDROID_DOWNLOAD_CHECKSUM');
-    await download(url, checksum, staging, signal, (progress) => report('Java · ' + progress));
+    await download(url, checksum, staging, signal, (size) => report('androidJavaDownloaded', { size }));
     const folder = (await readdir(staging)).find((name) => hasJdk(jdkHome(join(staging, name))));
     if (!folder) throw Error('ANDROID_SDK_INSTALL_FAILED');
     if (!hasJdk(home)) {
@@ -376,7 +377,7 @@ async function installJava(base, signal, report) {
 }
 
 async function installTools(base, sdk, emulator, signal, report) {
-  report('正在下载 Android SDK 命令行工具…');
+  report('androidToolsDownloading');
   await mkdir(base, { recursive: true, mode: 0o700 });
   const staging = await mkdtemp(join(base, '.install-'));
   try {
@@ -387,7 +388,7 @@ async function installTools(base, sdk, emulator, signal, report) {
       sdkTools[host],
       staging,
       signal,
-      (progress) => report('Android SDK · ' + progress),
+      (size) => report('androidToolsDownloaded', { size }),
     );
     const commandLineDir = join(sdk, 'cmdline-tools');
     await mkdir(commandLineDir, { recursive: true });
@@ -404,7 +405,10 @@ async function installTools(base, sdk, emulator, signal, report) {
   }
 }
 
-export async function ensureAndroid(emulator, confirm, signal, report = () => {}) {
+export async function ensureAndroid(emulator, confirm, signal, report = () => {},
+  text = (key, values) => nativeText('zh-CN', key, values)) {
+  const progress = (key, values) => report(text(key, values), key, values);
+  const confirmLicense = (detail) => confirm(text('androidLicense'), detail, sdkLicense);
   signal.throwIfAborted();
   if (!mac && (emulator || !windows)) throw Error('ANDROID_STUDIO_REQUIRED');
   const base = managedAndroid();
@@ -429,28 +433,28 @@ export async function ensureAndroid(emulator, confirm, signal, report = () => {}
     (missing.length || emulator) &&
     !tools &&
     !(await confirm(
-      '准备 Android 工具链',
-      '工作台将下载缺少的 SDK 命令行工具。请查看并同意 Android SDK 许可协议。',
+      text('androidToolchainPreparing'),
+      text('androidToolchainNotice'),
       sdkLicense,
     ))
   ) throw Error('SETUP_CANCELLED');
   signal.throwIfAborted();
-  java ??= await installJava(base, signal, report);
+  java ??= await installJava(base, signal, progress);
   if ((missing.length || emulator) && !tools)
-    tools = await installTools(base, managedSdk, emulator, signal, report);
+    tools = await installTools(base, managedSdk, emulator, signal, progress);
   if (missing.length) {
-    report('正在安装 ' + missing.join('、') + '…');
+    progress('androidPackagesInstalling', { packages: missing });
     await mkdir(sdk, { recursive: true });
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(15 * 60 * 1000)]);
     try {
-      await installPackages(tools, sdk, java, missing, confirm, bounded, report);
+      await installPackages(tools, sdk, java, missing, confirmLicense, bounded, progress);
     } catch (error) {
       const managedJava = jdkHome(join(base, 'jdk'));
       if (error.message !== 'ANDROID_JAVA_INCOMPATIBLE' || java === managedJava) throw error;
       incompatibleJava = java;
-      java = await installJava(base, bounded, report);
+      java = await installJava(base, bounded, progress);
       missing = missingComponents(sdk, emulator);
-      if (missing.length) await installPackages(tools, sdk, java, missing, confirm, bounded, report);
+      if (missing.length) await installPackages(tools, sdk, java, missing, confirmLicense, bounded, progress);
     }
     if (missingComponents(sdk, emulator).length) throw Error('ANDROID_SDK_INSTALL_FAILED');
   }

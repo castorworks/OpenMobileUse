@@ -79,15 +79,17 @@ export interface StepDevice {
   launch(step: LaunchStep, guard?: (targetApp: string) => void, signal?: AbortSignal): Promise<string>;
   foregroundApp(): Promise<string>;
 }
-export const stepHelp = `omu tap --device <platform:id> (--id <id> | --label <label>) [--role <role>]
+export const stepUsage = `omu tap --device <platform:id> (--id <id> | --label <label>) [--role <role>]
 omu tap --device <platform:id> --x <0..1> --y <0..1>
 omu swipe --device <platform:id> --from-x <x> --from-y <y> --to-x <x> --to-y <y> [--duration-ms 400]
 omu input --device <platform:id> [--id <id> | --label <label>] [--role <role>] (--text <text> | --stdin) [--replace]
 omu launch --device <platform:id> --app <settings|package-or-bundle-id> [--ability <name>] [--module <name>]
+omu goHome --device <platform:id>
 omu back --device <platform:id> [--id <navigation-control> | --label <name>] [--role <role>]
-omu waitFor --device <platform:id> (--id <id> | --label <name>) [--role <role>] [--state visible|hidden] [--timeout-ms 5000]
-For repeated Android ids, tap and waitFor accept --id <id> --role <role> --within <card label> [--card-x <0..1> --card-y <0..1>].
+omu waitFor --device <platform:id> (--id <id> | --label <name>) [--role <role>] [--state visible|hidden] [--timeout-ms 5000]`;
+export const stepUsageNotes = `For repeated Android ids, tap and waitFor accept --id <id> --role <role> --within <card label> [--card-x <0..1> --card-y <0..1>].
 --ability and --module are Harmony-only. All commands accept [--observation <observationId>] [--json].`;
+export const stepHelp = `${stepUsage}\n${stepUsageNotes}`;
 const stepArgumentTypes = {
   id: 'string',
   label: 'string',

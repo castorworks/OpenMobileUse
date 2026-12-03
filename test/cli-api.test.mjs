@@ -44,6 +44,79 @@ async function fakeApi(t, handler) {
 
 const cli = (env, ...args) => exec(process.execPath, ['dist/cli.js', ...args], { env });
 
+test('CLI switches help and validation messages using the argument, environment and system locale', async () => {
+  const env = { ...process.env, OMU_LANG: 'zh_CN', LC_ALL: 'C', OMU_API_URL: 'http://127.0.0.1:18765' };
+  assert.match((await cli(env, '--help')).stdout, /环境变量/);
+  assert.match((await cli(env, '--lang', 'en-US', '--help')).stdout, /Environment/);
+  assert.match((await cli(env, 'serve', '--help', '--lang=zh-CN')).stdout, /启动 Open Mobile Use 服务/);
+  assert.match((await cli({ ...env, OMU_LANG: '', LC_ALL: 'zh_CN.UTF-8' }, '--help')).stdout, /环境变量/);
+  const system = { ...env, OMU_LANG: 'fr', LC_ALL: 'fr_FR.UTF-8', LC_MESSAGES: 'zh-CN', LANG: 'en-GB' };
+  assert.match((await cli(system, '--help')).stdout, /Environment/);
+  assert.match((await cli({ ...system, LC_ALL: '' }, '--help')).stdout, /环境变量/);
+  assert.match((await cli({ ...system, LC_ALL: '', LC_MESSAGES: '', LANG: 'zh_CN.UTF-8' }, '--help')).stdout, /环境变量/);
+  await assert.rejects(cli(env, '--lang', 'fr', '--help'), (error) => error.code === 2 && /需要 en 或 zh-CN/.test(error.stderr));
+  await assert.rejects(cli(env, 'doctor'), (error) => error.code === 2 && /设备 ID/.test(error.stderr));
+  await assert.rejects(cli(env, 'doctor', '--bogus'), (error) => error.code === 2 && /未知选项.*--bogus/.test(error.stderr));
+  await assert.rejects(cli(env, '--lang=en', 'doctor'), (error) => error.code === 2 && /ID from omu devices/.test(error.stderr));
+});
+
+test('CLI subcommand help is localized and does not require a service connection', async () => {
+  const env = { ...process.env, OMU_API_URL: 'invalid', OMU_API_TOKEN: '' };
+  for (const [command, en, zh] of [
+    ['auth', /Create or revoke/, /创建或撤销/],
+    ['devices', /List devices/, /列出服务发现的设备/],
+    ['tap', /Tap a control/, /点击设备屏幕/],
+  ]) {
+    const english = (await cli(env, command, '--help', '--lang=en')).stdout;
+    const chinese = (await cli(env, '--lang=zh-CN', command, '--help')).stdout;
+    assert.match(english, en);
+    assert.match(chinese, zh);
+    assert.ok(english.includes(`omu ${command} `));
+    assert.ok(chinese.includes(`omu ${command} `));
+  }
+});
+
+test('CLI connection errors preserve JSON and localize hints when requested for humans', async () => {
+  const env = { ...process.env, OMU_API_URL: 'http://127.0.0.1:18765', OMU_API_TOKEN: '' };
+  const expected = { status: 'failed', error: 'API_TOKEN_REQUIRED' };
+  for (const [lang, hint] of [['zh-CN', /设置服务访问令牌/], ['en', /Set OMU_API_TOKEN/]]) {
+    await assert.rejects(cli(env, `--lang=${lang}`, 'devices'), (error) => {
+      assert.deepEqual(JSON.parse(error.stdout), expected);
+      return error.code === 2 && hint.test(error.stderr);
+    });
+  }
+  await assert.rejects(cli(env, 'devices', '--json', '--lang=zh-CN'), (error) => {
+    assert.deepEqual(JSON.parse(error.stdout), expected);
+    return error.code === 2 && error.stderr === '';
+  });
+});
+
+test('CLI doctor localizes remediation hints and preserves its structured report', async (t) => {
+  const env = await fakeApi(t, (request, _response, send) => {
+    if (request.url === '/api/runs') return send(summary('diagnose', 'queued'), 202);
+    assert.equal(request.url, runPath);
+    send({
+      ...summary('diagnose', 'failed'), reason: 'DEVICE_LOCKED', artifacts: [],
+      result: { kind: 'diagnose', controllable: false, probes: [{ stage: 'session', ok: false, error: 'DEVICE_LOCKED' }] },
+    });
+  });
+  const args = ['doctor', '--device', deviceId];
+  let report;
+  await assert.rejects(cli(env, ...args, '--lang', 'zh-CN'), (error) => {
+    report = JSON.parse(error.stdout);
+    assert.equal(report.reason, 'DEVICE_LOCKED');
+    return error.code === 1 && /请解锁手机/.test(error.stderr);
+  });
+  await assert.rejects(cli(env, ...args, '--lang=en'), (error) => {
+    assert.deepEqual(JSON.parse(error.stdout), report);
+    return error.code === 1 && /Unlock the phone/.test(error.stderr);
+  });
+  await assert.rejects(cli(env, ...args, '--lang=zh-CN', '--json'), (error) => {
+    assert.deepEqual(JSON.parse(error.stdout), report);
+    return error.code === 1 && error.stderr === '';
+  });
+});
+
 test('CLI without an explicit URL discovers only a verified local daemon', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'omu-cli-discovery-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -104,7 +177,7 @@ test('CLI discovery uses server IDs and coordinate actions carry the capture tok
   assert.deepEqual(listing.unavailable, ['ios']);
   const args = ['tap', '--device', deviceId, '--x', '0.5', '--y', '0.25'];
   await assert.rejects(cli(env, ...args), (error) => error.code === 2 && /--observation/.test(error.stderr));
-  const result = JSON.parse((await cli(env, ...args, '--observation', 'server-observation-1')).stdout);
+  const result = JSON.parse((await cli(env, ...args, '--lang', 'zh-CN', '--observation', 'server-observation-1')).stdout);
   assert.equal(result.status, 'succeeded');
   assert.equal(result.runId, runId);
   assert.equal(submissions, 1);
@@ -152,7 +225,7 @@ test('CLI capture and recording are downloaded to local paths', async (t) => {
   assert.equal(controls.observationId, 'observation-1');
   const output = join(directory, '录制.json');
   const chat = JSON.parse((await cli(
-    env, 'chat', '--device', deviceId, '--message', 'Confirm Settings', '--model-profile', 'local', '--vision', '--output', output,
+    env, '--lang=zh-CN', 'chat', '--device', deviceId, '--message', 'Confirm Settings', '--model-profile', 'local', '--vision', '--output', output,
   )).stdout);
   assert.equal(chat.stepCount, 1);
   assert.equal(chat.recordingFile, output);

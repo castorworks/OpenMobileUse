@@ -35,6 +35,7 @@ function phone({ refuseInput = false, staleResults = false } = {}) {
 }
 async function conversation(device, choose, task = request, useImages = false) {
   const records = [];
+  const progress = [];
   const decide = async (messages, tools, _deadline, count) => {
     count();
     const obs = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
@@ -46,8 +47,8 @@ async function conversation(device, choose, task = request, useImages = false) {
   };
   const dialogue = typeof task === 'string' ? [{ user: task }] : task;
   const result = await runConversation(device, id, 'android', dialogue, decide, new AbortController().signal,
-    async s => records.push(s), () => {}, () => true, undefined, useImages);
-  return { result, records };
+    async s => records.push(s), (name) => progress.push(name), () => true, undefined, useImages);
+  return { result, records, progress };
 }
 const finish = () => ['finish', { evidence: 'foreground', message: '已完成。' }];
 const search = (_obs, tools) => tools.includes('verified_search') ? ['verified_search', { next: 'report' }] : finish();
@@ -150,6 +151,20 @@ test('when the field stays on the old word, search is not submitted and the conv
   assert.match(result.answer, /猫咪/);
   assert.deepEqual(d.actions, ['input', 'input']);
   assert.equal(records.length, 0);
+});
+
+test('English search instructions localize progress and replies while preserving phone text and recordings', async () => {
+  const task = 'Replace "猫咪" with "橘猫" and click Search. Read the first result.';
+  const english = await conversation(phone(), search, task);
+  const chinese = await conversation(phone(), search);
+  assert.equal(english.result.status, 'succeeded');
+  assert.equal(english.result.answer, 'The search query was “橘猫”. The first result was “左上角的橘猫打哈欠”.');
+  assert.ok(english.progress.includes('Verify the query and search for “橘猫”'));
+  assert.deepEqual(english.records, chinese.records);
+
+  const { result } = await conversation(phone({ refuseInput: true }), search, task);
+  assert.equal(result.reason, 'SEARCH_NOT_SUBMITTED');
+  assert.equal(result.answer, 'The search field shows “猫咪”. I could not confirm that the search for “橘猫” was submitted.');
 });
 
 test('a correct query and a successful search click cannot validate the previous results', async () => {

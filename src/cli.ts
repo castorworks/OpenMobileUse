@@ -14,26 +14,17 @@ import {
   type RunEvent,
   type RunRequest,
 } from './api-client.js';
+import {
+  cliApiErrorHint, cliCommandHelp, cliErrorMessage, cliHelp, cliMessages, defaultCliLocale, readCliLanguage, type CliLocale,
+} from './cli-i18n.js';
+import { diagnosticHint } from './diagnostic-hints.js';
 import { discoverLocalConnection } from './local-connection.js';
-import { readStepArguments, stepHelp } from './steps.js';
+import { readStepArguments } from './steps.js';
 
 const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor'];
 const bluetoothTask = 'settings.bluetoothRoundTrip';
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const json = (value: unknown) => console.log(JSON.stringify(value, null, 2));
-const serveHelp = 'omu serve [--host <address>] [--port <port>] [--state-dir <dir>] [--appium-mode <external|managed>] [--appium-url <url>] [--tls-cert <path> --tls-key <path>]';
-const help = `Environment: OMU_API_URL (default local service discovery or http://127.0.0.1:18765) and OMU_API_TOKEN
-${serveHelp}
-omu auth token create --subject <id> [--permissions <csv>] [--devices <csv>] [--state-dir <dir>]
-omu auth token revoke <tokenId> [--state-dir <dir>]
-${stepHelp.replaceAll('<platform:id>', '<deviceId>')}
-Coordinate taps and swipes require --observation from inspect.
-omu devices --json
-omu doctor --device <deviceId> --json
-omu inspect --device <deviceId> --output <dir> [--include-layout]
-omu run --device <deviceId> --script <file> [--repeat 5] [--output <dir>] --json
-omu chat --device <deviceId> --message <request> [--vision] [--model-profile <id>] [--output <recording.json>] --json
-omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 
 type Device = {
   id: string;
@@ -165,15 +156,18 @@ async function progressEvents(api: ApiClient, runId: string) {
   } while (true);
 }
 
-async function main() {
-  const [command, ...args] = process.argv.slice(2);
+async function main([command, ...args]: string[], locale: CliLocale) {
+  const messages = cliMessages[locale];
   if (!command || command === '--help') {
-    console.log(help);
+    console.log(cliHelp(messages));
     return;
   }
-  if (command === 'serve' && args.length === 1 && args[0] === '--help') {
-    console.log(serveHelp);
-    return;
+  if (args.length === 1 && args[0] === '--help') {
+    const help = cliCommandHelp(messages, command);
+    if (help) {
+      console.log(help);
+      return;
+    }
   }
   if (command === 'serve' || command === 'auth') {
     const { serveFromArgs, authFromArgs } = await import('./http.js');
@@ -191,24 +185,24 @@ async function main() {
     return;
   }
   const deviceId = values.device;
-  if (!deviceId || !uuid.test(deviceId)) throw Error('--device must be an ID from omu devices');
+  if (!deviceId || !uuid.test(deviceId)) throw Error(messages.deviceRequired);
   const output = 'output' in values ? values.output : undefined;
-  if (output !== undefined && !output.trim()) throw Error('--output requires a path');
+  if (output !== undefined && !output.trim()) throw Error(messages.outputPathRequired);
   if (values['base-url'] !== undefined || values['api-key-env'] !== undefined)
-    throw Error('Configure model endpoints and credentials on the host, then select --model-profile');
+    throw Error(messages.credentialsOnHost);
   if (values['model-profile'] !== undefined && values.model !== undefined)
-    throw Error('Specify only --model-profile');
+    throw Error(messages.conflictingModelOptions);
   const modelProfile = values['model-profile'] ?? values.model;
-  if (modelProfile !== undefined && !modelProfile.trim()) throw Error('--model-profile requires a profile ID');
+  if (modelProfile !== undefined && !modelProfile.trim()) throw Error(messages.modelProfileRequired);
   if (command !== 'chat' && command !== 'agent' && (values.vision || modelProfile !== undefined))
-    throw Error('--vision and --model-profile require chat or agent');
-  if (command !== 'chat' && values.message !== undefined) throw Error('--message requires chat');
-  if (command !== 'inspect' && values['include-layout']) throw Error('--include-layout requires inspect');
+    throw Error(messages.chatOrAgentOptions);
+  if (command !== 'chat' && values.message !== undefined) throw Error(messages.chatOnlyOption);
+  if (command !== 'inspect' && values['include-layout']) throw Error(messages.inspectOnlyOption);
   if (values.repeat !== undefined && command !== 'run' && command !== 'agent')
-    throw Error('--repeat requires run or agent');
+    throw Error(messages.repeatScope);
   const repeat = values.repeat === undefined ? undefined : Number(values.repeat);
   if (repeat !== undefined && (!Number.isInteger(repeat) || repeat < 1 || repeat > 100))
-    throw Error('--repeat must be 1..100');
+    throw Error(messages.repeatRange);
 
   let request: RunRequest;
   if (single) {
@@ -219,39 +213,39 @@ async function main() {
     if (observationId !== undefined && (!observationId || observationId.length > 200))
       throw Error('INVALID_DEVICE_OR_OBSERVATION');
     if ((command === 'swipe' || 'x' in args || 'y' in args) && !observationId)
-      throw Error('Coordinate steps require --observation from inspect');
+      throw Error(messages.coordinateObservationRequired);
     request = { deviceId, kind: 'step', input: { step: { action: command, ...args }, observationId } };
   } else if (command === 'doctor') {
     request = { deviceId, kind: 'diagnose', input: {} };
   } else if (command === 'inspect') {
-    if (!output) throw Error('--output is required for inspect');
+    if (!output) throw Error(messages.inspectOutputRequired);
     request = { deviceId, kind: 'capture', input: { includeLayout: !!values['include-layout'] } };
   } else if (command === 'run') {
-    if (!values.script) throw Error('--script is required for run');
+    if (!values.script) throw Error(messages.scriptRequired);
     const script = JSON.parse(await readFile(values.script, 'utf8'));
     request = { deviceId, kind: 'script', input: { script, repeat } };
   } else if (command === 'chat') {
     const message = values.message?.trim();
-    if (!message || message.length > 2000) throw Error('chat requires --message (1–2000 characters)');
+    if (!message || message.length > 2000) throw Error(messages.chatMessageRequired);
     if (values.task !== undefined || values.script !== undefined)
-      throw Error('chat does not accept --task or --script');
+      throw Error(messages.chatInvalidOptions);
     if (output) {
       const existing = await lstat(output).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
       });
-      if (existing) throw Error('Recording output already exists');
+      if (existing) throw Error(messages.recordingExists);
     }
     request = { deviceId, kind: 'chat', input: { message, modelProfile, useImages: !!values.vision } };
   } else if (command === 'agent') {
     const task = values.task;
-    if (!task || values.script) throw Error('agent requires --task <registered ID or task.json>');
-    if (task === bluetoothTask && values.vision) throw Error('Bluetooth Agent does not accept --vision');
+    if (!task || values.script) throw Error(messages.agentTaskRequired);
+    if (task === bluetoothTask && values.vision) throw Error(messages.bluetoothVisionUnsupported);
     const taskInput = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(task) && !task.endsWith('.json')
       ? { taskId: task }
       : { task: JSON.parse(await readFile(task, 'utf8')) };
     request = { deviceId, kind: 'agent', input: { ...taskInput, modelProfile, useImages: !!values.vision, repeat } };
   } else {
-    throw Error(help);
+    throw Error(cliHelp(messages));
   }
 
   const { run, cancelError } = await runAndWait(api, request);
@@ -271,7 +265,16 @@ async function main() {
     cancelError,
   };
   let succeeded = run.status === 'succeeded';
-  if (command === 'doctor') succeeded = succeeded && run.result?.controllable === true;
+  if (command === 'doctor') {
+    succeeded &&= run.result?.controllable === true;
+    if (!succeeded && !values.json && Array.isArray(result.probes)) {
+      for (const probe of result.probes) {
+        if (probe?.ok !== false || typeof probe.error !== 'string') continue;
+        const hint = diagnosticHint(locale, probe.error) ?? (typeof probe.next === 'string' ? probe.next : undefined);
+        if (hint) console.error(`${probe.error} — ${hint}`);
+      }
+    }
+  }
   if (command === 'chat') {
     const recording = run.artifacts.find((artifact) => artifact.kind === 'recording');
     let recordingFile: string | undefined;
@@ -316,13 +319,26 @@ async function main() {
   process.exitCode = succeeded ? 0 : 1;
 }
 
-main().catch((error) => {
-  if (error instanceof ApiError) {
-    json({ status: 'failed', error: error.code, detail: error.detail, runId: 'runId' in error ? error.runId : undefined });
-    process.exitCode = [400, 413, 415, 422].includes(error.status) ||
-      ['API_INVALID_URL', 'API_TOKEN_REQUIRED', 'API_TOKEN_INVALID'].includes(error.code) ? 2 : 1;
-  } else {
-    console.error(error.message);
-    process.exitCode = 2;
+async function runCli() {
+  let locale = defaultCliLocale(process.env);
+  let jsonOutput = false;
+  try {
+    const options = readCliLanguage(process.argv.slice(2), locale);
+    locale = options.locale;
+    jsonOutput = options.args.includes('--json');
+    await main(options.args, locale);
+  } catch (error) {
+    if (error instanceof ApiError) {
+      json({ status: 'failed', error: error.code, detail: error.detail, runId: 'runId' in error ? error.runId : undefined });
+      const hint = jsonOutput ? undefined : cliApiErrorHint(error.code, locale);
+      if (hint) console.error(`${error.code} — ${hint}`);
+      process.exitCode = [400, 413, 415, 422].includes(error.status) ||
+        ['API_INVALID_URL', 'API_TOKEN_REQUIRED', 'API_TOKEN_INVALID'].includes(error.code) ? 2 : 1;
+    } else {
+      console.error(cliErrorMessage(error, locale));
+      process.exitCode = 2;
+    }
   }
-});
+}
+
+void runCli();

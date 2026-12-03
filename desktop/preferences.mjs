@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { apiURL, defaultApiURL } from '../dist/api-client.js';
 import { stateRoot, writeJSON } from './library.mjs';
+import { isNativeLanguage, normalizeNativeLanguage } from './native-i18n.mjs';
 
 const filename = 'desktop-api-settings.json';
 const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -30,12 +31,14 @@ function savedConnection(record) {
 }
 
 export class Preferences {
-  constructor(secure) {
+  constructor(secure, systemLanguage = 'zh-CN') {
     this.secure = secure;
+    this.systemLanguage = normalizeNativeLanguage(systemLanguage);
     this.environmentEndpoint = process.env.OMU_API_URL;
     this.environmentToken = process.env.OMU_API_TOKEN;
     delete process.env.OMU_API_TOKEN;
     this.mode = 'local';
+    this.savedMode = this.mode;
     this.connections = { local: blank(), custom: blank() };
     this.saved = {};
     this.writes = Promise.resolve();
@@ -78,7 +81,8 @@ export class Preferences {
       this.readConnection(data.local, 'local'), this.readConnection(custom, 'custom'),
     ]);
     this.connections = { local, custom: remote };
-    this.mode = modes.has(data.mode) ? data.mode : custom ? 'custom' : 'local';
+    this.savedMode = this.mode = modes.has(data.mode) ? data.mode : custom ? 'custom' : 'local';
+    this.languageOverride = isNativeLanguage(data.language) ? data.language : undefined;
     if (this.environmentEndpoint !== undefined) {
       this.mode = 'custom';
       try {
@@ -97,10 +101,15 @@ export class Preferences {
     this.environmentToken = undefined;
   }
 
+  get language() {
+    return this.languageOverride ?? this.systemLanguage;
+  }
+
   config() {
     const connection = this.connections[this.mode];
     const custom = this.connections.custom;
     return {
+      language: this.language,
       mode: this.mode,
       endpoint: connection.endpoint,
       customEndpoint: custom.endpoint,
@@ -151,8 +160,9 @@ export class Preferences {
     this.mode = mode;
     this.configError = undefined;
     try {
-      await writeJSON(stateRoot(), filename, { mode, ...saved });
+      await writeJSON(stateRoot(), filename, { mode, language: this.languageOverride, ...saved });
       this.saved = saved;
+      this.savedMode = mode;
       connection.savedToken = cipher ? token : undefined;
     } catch {
       connection.storageWarning ||= 'SETTINGS_WRITE_FAILED';
@@ -163,6 +173,19 @@ export class Preferences {
     const writing = this.writes.then(work);
     this.writes = writing.catch(() => {});
     return writing;
+  }
+
+  saveLanguage(language) {
+    if (!isNativeLanguage(language)) throw Error('INVALID_SETTINGS');
+    return this.queue(async () => {
+      if (this.languageOverride === language) return;
+      try {
+        await writeJSON(stateRoot(), filename, { mode: this.savedMode, language, ...this.saved });
+      } catch {
+        throw Error('LANGUAGE_WRITE_FAILED');
+      }
+      this.languageOverride = language;
+    });
   }
 
   configureLocal({ baseURL, token, stateDirectory }, signal) {

@@ -60,6 +60,35 @@ test('Desktop defaults to automatic local mode and remembers separate encrypted 
   assert.equal(JSON.parse(saved).mode, 'local');
 });
 
+test('Desktop display language starts with the system locale and survives connection settings writes', async (t) => {
+  const { filename } = await settingsDir(t);
+  await writeFile(filename, JSON.stringify({ endpoint: 'https://old.example', model: 'legacy' }));
+  const chineseSystem = new Preferences(tokenStore, 'zh-TW');
+  await chineseSystem.load();
+  assert.equal(chineseSystem.config().language, 'zh-CN');
+  const prefs = new Preferences(tokenStore, 'en-US');
+  await prefs.load();
+  assert.equal(prefs.config().language, 'en');
+  assert.equal(prefs.config().model, 'legacy');
+  await assert.rejects(async () => prefs.saveLanguage('invalid'), /INVALID/);
+
+  await Promise.all([
+    prefs.saveLanguage('zh-CN'),
+    prefs.save({ mode: 'custom', endpoint: fallbackAddress, model: 'manual', key: manualToken }),
+  ]);
+  const reopened = new Preferences(tokenStore, 'en-GB');
+  await reopened.load();
+  assert.equal(reopened.config().language, 'zh-CN');
+  assert.equal(reopened.config().model, 'manual');
+  assert.equal(reopened.clientConfig().token, manualToken);
+
+  await reopened.saveLanguage('en');
+  const reopenedAgain = new Preferences(tokenStore, 'zh-TW');
+  await reopenedAgain.load();
+  assert.equal(reopenedAgain.config().language, 'en');
+  assert.equal(reopenedAgain.clientConfig().token, manualToken);
+});
+
 test('Explicit environment and previously saved addresses remain manual, including localhost', async (t) => {
   const { filename } = await settingsDir(t);
   await writeFile(filename, JSON.stringify({ endpoint: 'https://old.example', model: 'legacy' }));

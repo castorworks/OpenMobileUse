@@ -1,7 +1,7 @@
 openapi: 3.1.2
-info: {title: Open Mobile Use HTTP API, version: development, description: 独立设备服务的目标契约。脚本正文采用项目统一 JSON 格式，业务语义沿用核心校验。}
+info: {title: Open Mobile Use HTTP API, version: development, description: "Contract for the standalone device service. Script bodies use the shared project JSON format and follow core validation rules."}
 servers:
-- {url: 'http://127.0.0.1:18765', description: 默认本机地址。远程访问通过配置的 HTTPS 入口。}
+- {url: 'http://127.0.0.1:18765', description: "Default local address. Remote access uses the configured HTTPS endpoint."}
 security:
 - BearerToken: []
 tags:
@@ -16,14 +16,14 @@ paths:
     get:
       operationId: health
       tags: [Service]
-      summary: 进程健康状态
+      summary: "Check process health"
       security: []
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           headers:
             X-OMU-Instance:
-              description: 服务进程本次启动的标识。
+              description: "Identifier for the current service process instance."
               schema: {type: string, format: uuid}
           content:
             application/json:
@@ -33,11 +33,11 @@ paths:
     get:
       operationId: readiness
       tags: [Service]
-      summary: 服务接单状态
+      summary: "Check service readiness to accept runs"
       security: []
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Health'}
@@ -47,11 +47,11 @@ paths:
     get:
       operationId: openApiDocument
       tags: [Service]
-      summary: 读取 OpenAPI 契约
+      summary: "Get the OpenAPI contract"
       security: []
       responses:
         '200':
-          description: 契约文档。
+          description: "OpenAPI contract document."
           content:
             application/json:
               schema: {type: object}
@@ -60,11 +60,11 @@ paths:
     get:
       operationId: getCapabilities
       tags: [Service]
-      summary: 读取服务能力和运行限制
+      summary: "Get service capabilities and run limits"
       x-omu-permission: devices:read
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Capabilities'}
@@ -75,24 +75,24 @@ paths:
     get:
       operationId: listDevices
       tags: [Devices]
-      summary: 列出授权设备
+      summary: "List authorized devices"
       x-omu-permission: devices:read
       parameters:
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       - name: refresh
         in: query
-        description: 等待一次有界的设备发现刷新。
+        description: "Wait for a device discovery refresh with a time limit."
         schema: {type: boolean}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DevicePage'}
@@ -105,17 +105,17 @@ paths:
     get:
       operationId: getDevice
       tags: [Devices]
-      summary: 读取设备信息
+      summary: "Get device information"
       x-omu-permission: devices:read
       parameters:
       - name: deviceId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Device'}
@@ -127,25 +127,25 @@ paths:
     get:
       operationId: listPendingActions
       tags: [Devices]
-      summary: 列出待核对的动作
+      summary: "List actions awaiting review"
       x-omu-permission: devices:reconcile
       parameters:
       - name: deviceId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PendingActionPage'}
@@ -158,17 +158,17 @@ paths:
     post:
       operationId: acknowledgeAction
       tags: [Devices]
-      summary: 核对待确认的已派发动作
+      summary: "Acknowledge a dispatched action awaiting review"
       x-omu-permission: devices:reconcile
       parameters:
       - name: deviceId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: actionId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       requestBody:
@@ -178,7 +178,7 @@ paths:
             schema: {$ref: '#/components/schemas/AcknowledgeAction'}
       responses:
         '200':
-          description: 核对结果已登记。
+          description: "The acknowledgment was recorded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ActionAcknowledgement'}
@@ -196,20 +196,20 @@ paths:
     get:
       operationId: listTasks
       tags: [Tasks]
-      summary: 列出注册 Agent 任务
+      summary: "List registered agent tasks"
       x-omu-permission: runs:read
       parameters:
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/TaskPage'}
@@ -221,17 +221,17 @@ paths:
     get:
       operationId: getTask
       tags: [Tasks]
-      summary: 读取注册任务描述
+      summary: "Get a registered task description"
       x-omu-permission: runs:read
       parameters:
       - name: taskId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,80}$'}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Task'}
@@ -243,12 +243,12 @@ paths:
     post:
       operationId: createRun
       tags: [Runs]
-      summary: 提交异步设备运行
+      summary: "Submit an asynchronous device run"
       x-omu-permission: runs:submit
       parameters:
       - name: Idempotency-Key
         in: header
-        description: 每次预期执行使用新的键。相同主体、同键和相同请求复用原运行。
+        description: "Use a new key for each intended execution. The same principal, key, and request reuse the original run."
         required: true
         schema: {type: string, minLength: 1, maxLength: 128}
       requestBody:
@@ -258,14 +258,14 @@ paths:
             schema: {$ref: '#/components/schemas/RunRequest'}
       responses:
         '202':
-          description: 运行已持久化受理。
+          description: "The service accepted the run and persisted it."
           headers:
             Location: {$ref: '#/components/headers/Location'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/RunSummary'}
         '200':
-          description: 相同幂等键的终态运行。
+          description: "The run associated with the same idempotency key has reached a terminal state."
           headers:
             Location: {$ref: '#/components/headers/Location'}
           content:
@@ -287,28 +287,28 @@ paths:
     get:
       operationId: listRuns
       tags: [Runs]
-      summary: 列出运行历史
+      summary: "List run history"
       x-omu-permission: runs:read
       parameters:
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       - name: deviceId
         in: query
-        description: 按设备筛选。
+        description: "Filter by device."
         schema: {type: string, format: uuid}
       - name: status
         in: query
-        description: 按当前状态筛选。
+        description: "Filter by current status."
         schema: {$ref: '#/components/schemas/RunStatus'}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/RunPage'}
@@ -320,17 +320,17 @@ paths:
     get:
       operationId: getRun
       tags: [Runs]
-      summary: 读取运行结果和事件位置
+      summary: "Get the run result and event position"
       x-omu-permission: runs:read
       parameters:
       - name: runId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Run'}
@@ -342,22 +342,22 @@ paths:
     post:
       operationId: cancelRun
       tags: [Runs]
-      summary: 请求停止运行
+      summary: "Request cancellation of a run"
       x-omu-permission: runs:cancel
       parameters:
       - name: runId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '202':
-          description: 正在取消，仍可能等待设备会话关闭。
+          description: "Cancellation is in progress. The service may still be waiting for the device session to close."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Run'}
         '200':
-          description: 运行已进入终态。
+          description: "The run has reached a terminal state."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Run'}
@@ -369,35 +369,34 @@ paths:
     get:
       operationId: getRunEvents
       tags: [Runs]
-      summary: 分页读取或订阅运行事件
+      summary: "Page through or subscribe to run events"
       x-omu-permission: runs:read
       parameters:
       - name: runId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: Last-Event-ID
         in: header
-        description: SSE 断线重连时最后收到的事件序号。
+        description: "Sequence number of the last event received before reconnecting to the SSE stream."
         schema: {type: string, pattern: ^\d+$}
       - name: after
         in: query
-        description: JSON 分页从此序号之后读取。
+        description: "Start JSON pagination after this sequence number."
         schema: {type: integer, minimum: 0}
       - name: limit
         in: query
-        description: JSON 单页结果数。
+        description: "Number of results per JSON page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       responses:
         '200':
-          description: 事件分页或可重连的 SSE 事件流。
+          description: "A page of events or an SSE stream that supports reconnection."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/EventPage'}
             text/event-stream:
-              schema: {type: string, description: UTF-8 SSE。id 为 sequence，event 为 type，data 为 Event JSON。心跳为 SSE
-                  注释。}
+              schema: {type: string, description: "UTF-8 SSE. The id is the sequence, event is the type, and data is the Event JSON. Heartbeats are SSE comments."}
               example: 'id: 4
 
                 event: run.status
@@ -416,22 +415,22 @@ paths:
     get:
       operationId: downloadArtifact
       tags: [Runs]
-      summary: 下载已授权的运行产物
+      summary: "Download an authorized run artifact"
       x-omu-permission: artifacts:read
       parameters:
       - name: runId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: artifactId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 返回原始内容。录制为可直接重放的 Script JSON。
+          description: "Returns the original content. Recordings use Script JSON and are ready to replay."
           content:
             application/json:
               schema:
@@ -451,24 +450,24 @@ paths:
     get:
       operationId: listScripts
       tags: [Scripts]
-      summary: 列出脚本
+      summary: "List scripts"
       x-omu-permission: scripts:read
       parameters:
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       - name: includeArchived
         in: query
-        description: 包含已归档用户脚本。
+        description: "Include archived user scripts."
         schema: {type: boolean}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ScriptPage'}
@@ -479,7 +478,7 @@ paths:
     post:
       operationId: createScript
       tags: [Scripts]
-      summary: 导入脚本或保存录制副本
+      summary: "Import a script or save a copy of a recording"
       x-omu-permission: scripts:write
       requestBody:
         required: true
@@ -488,7 +487,7 @@ paths:
             schema: {$ref: '#/components/schemas/CreateScript'}
       responses:
         '201':
-          description: 脚本已创建。
+          description: "The script was created."
           headers:
             Location: {$ref: '#/components/headers/Location'}
             ETag: {$ref: '#/components/headers/ETag'}
@@ -508,17 +507,17 @@ paths:
     get:
       operationId: getScript
       tags: [Scripts]
-      summary: 读取脚本元数据
+      summary: "Get script metadata"
       x-omu-permission: scripts:read
       parameters:
       - name: scriptId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           headers:
             ETag: {$ref: '#/components/headers/ETag'}
           content:
@@ -531,19 +530,19 @@ paths:
     patch:
       operationId: updateScript
       tags: [Scripts]
-      summary: 更新标题、正文或归档状态
+      summary: "Update the title, content, or archive status"
       x-omu-permission: scripts:write
       parameters:
       - name: scriptId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: If-Match
         in: header
-        description: 提交此前读取的强 ETag。
+        description: "Provide the strong ETag previously returned for this resource."
         required: true
-        schema: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       requestBody:
         required: true
         content:
@@ -551,7 +550,7 @@ paths:
             schema: {$ref: '#/components/schemas/PatchScript'}
       responses:
         '200':
-          description: 脚本已更新。
+          description: "The script was updated."
           headers:
             ETag: {$ref: '#/components/headers/ETag'}
           content:
@@ -571,21 +570,21 @@ paths:
     delete:
       operationId: deleteScript
       tags: [Scripts]
-      summary: 删除用户脚本
+      summary: "Delete a user script"
       x-omu-permission: scripts:write
       parameters:
       - name: scriptId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: If-Match
         in: header
-        description: 提交此前读取的强 ETag。
+        description: "Provide the strong ETag previously returned for this resource."
         required: true
-        schema: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       responses:
-        '204': {description: 脚本已删除。}
+        '204': {description: "The script was deleted."}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
@@ -597,17 +596,17 @@ paths:
     get:
       operationId: downloadScript
       tags: [Scripts]
-      summary: 下载脚本正文
+      summary: "Download script content"
       x-omu-permission: scripts:read
       parameters:
       - name: scriptId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           headers:
             ETag: {$ref: '#/components/headers/ETag'}
           content:
@@ -621,24 +620,24 @@ paths:
     get:
       operationId: listConversations
       tags: [Conversations]
-      summary: 列出对话
+      summary: "List conversations"
       x-omu-permission: conversations:read
       parameters:
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       - name: deviceId
         in: query
-        description: 按绑定设备筛选。
+        description: "Filter by the associated device."
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConversationPage'}
@@ -649,7 +648,7 @@ paths:
     post:
       operationId: createConversation
       tags: [Conversations]
-      summary: 创建对话，可从已有录制的独立副本继续
+      summary: "Create a conversation, optionally continuing from an independent copy of an existing recording"
       x-omu-permission: conversations:write
       requestBody:
         required: true
@@ -658,7 +657,7 @@ paths:
             schema: {$ref: '#/components/schemas/CreateConversation'}
       responses:
         '201':
-          description: 对话已创建。
+          description: "The conversation was created."
           headers:
             Location: {$ref: '#/components/headers/Location'}
             ETag: {$ref: '#/components/headers/ETag'}
@@ -678,17 +677,17 @@ paths:
     get:
       operationId: getConversation
       tags: [Conversations]
-      summary: 读取对话状态
+      summary: "Get conversation status"
       x-omu-permission: conversations:read
       parameters:
       - name: conversationId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           headers:
             ETag: {$ref: '#/components/headers/ETag'}
           content:
@@ -701,19 +700,19 @@ paths:
     patch:
       operationId: renameConversation
       tags: [Conversations]
-      summary: 修改对话标题
+      summary: "Update a conversation title"
       x-omu-permission: conversations:write
       parameters:
       - name: conversationId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: If-Match
         in: header
-        description: 提交此前读取的强 ETag。
+        description: "Provide the strong ETag previously returned for this resource."
         required: true
-        schema: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       requestBody:
         required: true
         content:
@@ -721,7 +720,7 @@ paths:
             schema: {$ref: '#/components/schemas/PatchConversation'}
       responses:
         '200':
-          description: 标题已更新。
+          description: "The title was updated."
           headers:
             ETag: {$ref: '#/components/headers/ETag'}
           content:
@@ -740,21 +739,21 @@ paths:
     delete:
       operationId: deleteConversation
       tags: [Conversations]
-      summary: 删除对话
+      summary: "Delete a conversation"
       x-omu-permission: conversations:write
       parameters:
       - name: conversationId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: If-Match
         in: header
-        description: 提交此前读取的强 ETag。
+        description: "Provide the strong ETag previously returned for this resource."
         required: true
-        schema: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       responses:
-        '204': {description: 对话已删除。}
+        '204': {description: "The conversation was deleted."}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
@@ -766,25 +765,25 @@ paths:
     get:
       operationId: listMessages
       tags: [Conversations]
-      summary: 按顺序读取对话消息
+      summary: "Get conversation messages in order"
       x-omu-permission: conversations:read
       parameters:
       - name: conversationId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: cursor
         in: query
-        description: 上一次查询返回的不透明分页游标。
+        description: "Opaque pagination cursor from the previous query."
         schema: {type: string}
       - name: limit
         in: query
-        description: 单页结果数。
+        description: "Number of results per page."
         schema: {type: integer, minimum: 1, maximum: 200, default: 50}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/MessagePage'}
@@ -797,21 +796,21 @@ paths:
     get:
       operationId: downloadConversationRecording
       tags: [Conversations]
-      summary: 下载截至指定轮次的已确认脚本
+      summary: "Download the confirmed script through a specified turn"
       x-omu-permission: artifacts:read
       parameters:
       - name: conversationId
         in: path
-        description: 目标资源标识。
+        description: "Target resource identifier."
         required: true
         schema: {type: string, format: uuid}
       - name: throughTurn
         in: query
-        description: 包含的最后一个已完成轮次。
+        description: "Last completed turn to include."
         schema: {type: integer, minimum: 1}
       responses:
         '200':
-          description: 查询成功。
+          description: "Query succeeded."
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Script'}
@@ -823,82 +822,82 @@ paths:
         '500': {$ref: '#/components/responses/Error500'}
 components:
   securitySchemes:
-    BearerToken: {type: http, scheme: bearer, description: 由宿主管理员授权的令牌。具体权限由各请求的 x-omu-permission 描述。}
+    BearerToken: {type: http, scheme: bearer, description: "Token authorized by the host administrator. Each operation's x-omu-permission field defines its required permissions."}
   headers:
     ETag:
-      description: 当前资源的强实体标签。
-      schema: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+      description: "Strong entity tag for the current resource."
+      schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
     Location:
-      description: 所创建资源的访问路径。
+      description: "Path to the newly created resource."
       schema: {type: string, format: uri-reference}
   responses:
     Error400:
-      description: 请求格式无效
+      description: "Invalid request format"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error401:
-      description: 缺少凭据或凭据无效
+      description: "Missing or invalid credentials"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error403:
-      description: 权限不足
+      description: "Insufficient permissions"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error404:
-      description: 资源不可访问或不存在
+      description: "Resource is inaccessible or does not exist"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error409:
-      description: 资源冲突或设备忙
+      description: "Resource conflict or device busy"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error410:
-      description: 产物或事件游标已过期
+      description: "Artifact or event cursor has expired"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error412:
-      description: 条件请求失败
+      description: "Conditional request failed"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error413:
-      description: 请求正文过大
+      description: "Request body is too large"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error415:
-      description: 不支持请求媒体类型
+      description: "Unsupported request media type"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error422:
-      description: 业务输入无效
+      description: "Invalid input"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error428:
-      description: 缺少前置条件
+      description: "Required precondition is missing"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error429:
-      description: 请求或队列超出配额
+      description: "Request or queue exceeds its quota"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error500:
-      description: 服务内部错误
+      description: "Internal service error"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
     Error503:
-      description: 当前无法受理请求
+      description: "The service cannot accept the request at this time"
       content:
         application/problem+json:
           schema: {$ref: '#/components/schemas/Problem'}
@@ -1562,7 +1561,7 @@ components:
         includeLayout: {type: boolean, default: false}
         reconcilePendingActions:
           type: boolean
-          description: 确认截图前后是同一窗口和显示尺寸后，将此设备较早的待核对操作登记为接受当前状态。需要 devices:reconcile 权限。
+          description: "If the window and display size match before and after capture, acknowledge earlier pending actions on this device as accepted in the current state. Requires devices:reconcile permission."
       additionalProperties: false
     DiagnoseInput:
       type: object
@@ -1575,7 +1574,7 @@ components:
         step: {$ref: '#/components/schemas/NativeStep'}
         observationId: {type: string, minLength: 1, maxLength: 200}
         conversationId: {type: string, format: uuid}
-        conversationETag: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       additionalProperties: false
       allOf:
       - if:
@@ -1599,7 +1598,7 @@ components:
       properties:
         script: {$ref: '#/components/schemas/ScriptDocumentInput'}
         scriptId: {type: string, format: uuid}
-        scriptETag: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        scriptETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
         repeat: {type: integer, minimum: 1, maximum: 100, default: 1}
       additionalProperties: false
       oneOf:
@@ -1613,7 +1612,7 @@ components:
       properties:
         message: {type: string, minLength: 1, maxLength: 2000}
         conversationId: {type: string, format: uuid}
-        conversationETag: {type: string, description: 从资源响应 ETag 头读取的强实体标签，包含双引号。}
+        conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
         modelProfile: {type: string, minLength: 1}
         useImages: {type: boolean, default: false}
         record: {type: boolean, default: true}
@@ -1880,7 +1879,7 @@ components:
         reason: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
         evidence:
           type: array
-          items: {type: object, description: 已验证的页面和检查点证据。}
+          items: {type: object, description: "Evidence for verified pages and checkpoints."}
       additionalProperties: false
     CaptureResult:
       type: object
@@ -2167,7 +2166,7 @@ components:
       properties:
         deviceId: {type: string, format: uuid}
         title: {type: string, minLength: 1, maxLength: 100}
-        sourceScriptId: {type: string, format: uuid, description: 复制同平台录制的步骤作为新对话的起点。}
+        sourceScriptId: {type: string, format: uuid, description: "Copy the steps of a recording for the same platform as the starting point of the new conversation."}
         sourceScriptETag: {type: string, minLength: 1}
       dependentRequired:
         sourceScriptId: [sourceScriptETag]

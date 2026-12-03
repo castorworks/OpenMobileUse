@@ -3,6 +3,7 @@ import { Harmony } from './harmony.js';
 import { WebDriver } from './webdriver.js';
 import { pending, withDevice, type Dispatch } from './session.js';
 import { observationId } from './steps.js';
+import { diagnosticHint } from './diagnostic-hints.js';
 
 export function openDevice(
   target: Target,
@@ -32,18 +33,6 @@ export function diagnose(error: unknown) {
   if (/ENOENT/.test(msg)) return 'TOOL_NOT_FOUND';
   return 'PROBE_FAILED';
 }
-const suggestions: Record<string, string> = {
-  PORT_IN_USE: 'Choose a free local forwarding port. For iOS set OMU_WDA_PORT.',
-  DEVICE_BUSY: 'Wait for the current command to finish on this device.',
-  DEVICE_OFFLINE: 'Reconnect the device and check its USB debugging connection.',
-  DEVICE_UNAVAILABLE: 'Check the USB cable and confirm the target appears in devices.',
-  DEVICE_LOCKED: 'Unlock the phone and keep it connected.',
-  AUTHORIZATION_REQUIRED: 'Unlock the device and confirm debugging authorization or trust.',
-  WDA_SIGNING_FAILED: 'Check the WDA signing team, provisioning profile and device trust.',
-  WDA_SESSION_FAILED: 'Check Developer Mode and the Xcode WebDriverAgent build log.',
-  APPIUM_UNREACHABLE: 'Start the Appium service at the configured loopback URL.',
-  TOOL_NOT_FOUND: 'Install the platform tool or correct its configured path.',
-};
 export function connectionError(target?: Target) {
   if (/unauth/i.test(target?.state ?? '')) return 'AUTHORIZATION_REQUIRED';
   if (target?.state === 'offline') return 'DEVICE_OFFLINE';
@@ -84,7 +73,7 @@ export async function doctor(target: Target, runId: string, prepareAppium?: () =
       ok,
       error,
       detail,
-      next: error ? suggestions[error] : undefined,
+      next: error ? diagnosticHint('en', error) : undefined,
       durationMs: Math.round(performance.now() - start),
     });
     start = performance.now();

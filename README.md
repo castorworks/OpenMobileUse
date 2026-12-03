@@ -1,29 +1,31 @@
-# Open Mobile Use
+# <img src="docs/brand/open-mobile-use-icon.png" width="36" height="36" alt=""> Open Mobile Use
 
-用自然语言操作已授权的手机。AI 根据当前界面执行一步，再观察结果，直到取得完成依据或需要你补充说明。对话中的操作会自动录制成脚本，之后可以离线重放。
+English · [简体中文](README.zh-CN.md)
 
-在连接手机的主机运行 `omu serve`。服务管理设备、运行、对话、脚本和截图，以下客户端使用同一套接口。
+Operate authorized phones using natural language. The AI takes one action at a time and checks the resulting screen until it can verify completion or needs more information. It records confirmed actions from conversations as scripts you can replay offline.
 
-- **桌面工作台**：Electron 应用，包含对话、手机画面、单步操作和脚本库。
-- **CLI**：`node dist/cli.js`，支持自由对话、单步操作、JSON 脚本和预定义 Agent 任务，结果以 JSON 输出。
-- **HTTP API**：支持自动化和外部应用调用，可通过受保护的 HTTPS 接入设备宿主。 [API 设计](docs/api-design.md) · [OpenAPI 契约](docs/openapi.yaml)
+Run `omu serve` on the host connected to your phone. The service manages devices, runs, conversations, scripts, and screenshots. All clients use the same API.
 
-## 平台支持
+- **Desktop workbench** — An Electron app for chat, phone previews, manual controls, and script management.
+- **CLI** — `node dist/cli.js` runs free-form chat, single-step commands, JSON scripts, and predefined agent tasks. It returns results as JSON.
+- **HTTP API** — Automations and external apps can connect to the device host over authenticated HTTPS. [API design](docs/api-design.md) · [OpenAPI contract](docs/openapi.yaml)
 
-| 功能 | macOS 主机 | Windows 主机 |
+## Platform support
+
+| Feature | macOS host | Windows host |
 | --- | --- | --- |
-| 桌面工作台 | 从源码运行，或打包为 `.app` | 从源码运行 |
-| 独立服务与 CLI | 支持 | 支持（鸿蒙、Android） |
-| 鸿蒙真机 | 支持，需要 DevEco Studio 的 HDC | 支持，需要 DevEco Studio 的 HDC |
-| Android 真机 | 支持，需要 Android SDK 和 Java | 支持，需要 Android SDK 和 Java |
-| Android 模拟器 | 工作台可创建并启动 API 35 模拟器 | 用 Android Studio 设备管理器启动 |
-| iPhone 真机 | 支持，需要 Xcode 和开发者签名 | 不支持 |
-| 本机识别画面文字 | 支持（Apple Vision 或 Tesseract） | 支持（Tesseract） |
-| 模型识图 | 支持 | 支持 |
+| Desktop workbench | Run from source or package as an `.app` | Run from source |
+| Standalone service and CLI | Supported | Supported for HarmonyOS and Android |
+| Physical HarmonyOS devices | Requires HDC from DevEco Studio | Requires HDC from DevEco Studio |
+| Physical Android devices | Requires the Android SDK and Java | Requires the Android SDK and Java |
+| Android emulator | The workbench can create and start an API 35 emulator | Start it from Device Manager in Android Studio |
+| Physical iPhones | Requires Xcode and developer signing | Unavailable |
+| Local screen text recognition | Apple Vision or Tesseract | Tesseract |
+| Model-based screen recognition | Supported | Supported |
 
-## 快速开始
+## Quick start
 
-macOS 可直接打开打包后的 `Open Mobile Use.app`。从源码运行时，在 Windows 或 macOS 上安装 Node.js（22.x 需 22.13.0 及以上，或使用 24.0.0 及以上版本）和 npm 10 及以上版本，在仓库根目录执行：
+On macOS, open the packaged `Open Mobile Use.app`. To run from source on Windows or macOS, install Node.js 22.13.0 or later in the 22.x series, or Node.js 24.0.0 or newer, with npm 10 or newer. Run these commands from the repository root.
 
 ```sh
 npm ci
@@ -31,19 +33,21 @@ npm ci --prefix desktop
 npm run desktop
 ```
 
-工作台会自动启动或复用本机 `omu serve`，并配置自己的访问令牌。连接手机并完成授权即可查看设备。已配置模型时，可以在对话中输入「打开设置，告诉我蓝牙是否开启」。 [启动工作台](docs/setup.md#启动工作台) · [设备接入](docs/setup.md#设备接入)
+The workbench starts or reuses a local `omu serve` instance and configures its own access token. Connect and authorize a phone to see it in the workbench. Once you have a model configured, try asking “Open Settings and tell me whether Bluetooth is on.” [Launch the workbench](docs/setup.md#launch-the-workbench) · [Device setup](docs/setup.md#device-setup)
 
-CLI 可凭单独签发的令牌连接同一个服务。也可通过 `npm run package:service` 打包 `omu`，在设备主机上独立部署。 [CLI 配置](docs/cli.md#准备) · [打包服务](docs/setup.md#打包服务)
+The CLI can connect to the same service with a separately issued access token. Run `npm run package:service` to package `omu` for standalone deployment on the device host. [CLI setup](docs/cli.md#setup) · [Package the service](docs/setup.md#package-the-service)
 
-## 文档
+Choose **Workbench settings → Display language** to switch between English and Simplified Chinese. Run `node dist/cli.js --lang en --help` to see English command help. [Workbench settings](docs/desktop.md#workbench-settings) · [CLI language options](docs/cli.md#interface-language)
 
-- [安装与设备接入](docs/setup.md)：从源码运行或打包，鸿蒙、iPhone、Android 的首次准备
-- [桌面工作台](docs/desktop.md)：对话、识图、脚本库和工作台设置
-- [命令行（CLI）](docs/cli.md)：单步操作、脚本、Agent 任务和诊断
-- [独立服务与 HTTP API](docs/api-design.md)：接入、权限和运行契约
+## Documentation
 
-开发约定见 [AGENTS.md](AGENTS.md)。
+- [Installation and device setup](docs/setup.md) covers setup from source or a package and connecting HarmonyOS, iPhone, and Android devices.
+- [Desktop workbench](docs/desktop.md) covers conversations, image recognition, the script library, and settings.
+- [CLI](docs/cli.md) covers single-step commands, scripts, agent tasks, and diagnostics.
+- [Standalone service and HTTP API](docs/api-design.md) covers integration, access control, and the run contract.
 
-## 许可证
+See [AGENTS.md](AGENTS.md) for repository development conventions.
+
+## License
 
 [MIT](LICENSE)

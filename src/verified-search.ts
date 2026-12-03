@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DOMParser, type Element as XmlElement } from '@xmldom/xmldom';
+import { conversationText, type ConversationLanguage } from './conversation-i18n.js';
 import { bounds } from './native-layout.js';
 import { isTransientObservation, reason } from './observation.js';
 import {
@@ -144,16 +145,18 @@ export function firstSearchResult(view: View, field: Control) {
   return resultCards(view, field)?.first;
 }
 
-export function searchFailureMessage(request: SearchRequest, failure: SearchFailure) {
-  const field = failure.actual === undefined ? '当前无法读回搜索框。' : '搜索框实际显示「' + failure.actual + '」。';
-  return failure.reason === 'SEARCH_NOT_SUBMITTED'
-    ? field + '尚未确认用「' + request.query + '」提交搜索。'
-    : field + '已提交「' + request.query + '」搜索，但尚未确认' + (request.firstResult ? '本次的第一条结果。' : '结果页的搜索词。');
+export function searchFailureMessage(request: SearchRequest, failure: SearchFailure, language: ConversationLanguage = 'zh-CN') {
+  const field = failure.actual === undefined ? conversationText(language, 'searchFieldUnreadable')
+    : conversationText(language, 'searchFieldActual', { query: failure.actual });
+  const outcome = failure.reason === 'SEARCH_NOT_SUBMITTED' ? 'searchNotSubmitted'
+    : request.firstResult ? 'firstResultUnconfirmed' : 'resultQueryUnconfirmed';
+  return field + conversationText(language, outcome, { query: request.query });
 }
 
-export function searchReport(evidence: SearchEvidence) {
-  return '实际搜索词为「' + evidence.query + '」。' +
-    (evidence.first ? '第一条结果为「' + evidence.first + '」。' : '已提交搜索。');
+export function searchReport(evidence: SearchEvidence, language: ConversationLanguage = 'zh-CN') {
+  return conversationText(language, 'searchedFor', { query: evidence.query }) +
+    (evidence.first ? conversationText(language, 'firstResult', { first: evidence.first })
+      : conversationText(language, 'searchSubmitted'));
 }
 
 export async function executeVerifiedSearch(device: StepDevice, identity: string, initial: View,
