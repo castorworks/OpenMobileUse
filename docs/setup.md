@@ -52,7 +52,11 @@ The first launch downloads the Electron runtime from npmmirror by default. Set t
 
 The workbench starts or reuses a local `omu serve` process and saves its access token in the system credential store. When launching a new service, it detects installed toolchains and reuses existing model settings. If no model is configured, the service checks for a running local Ollama instance and uses an installed model that supports tool calling. The service and any accepted runs continue after the workbench closes. To connect to a manually deployed service, select **Custom service** under **Workbench settings** and enter its URL and token. [Workbench guide](desktop.md)
 
-On macOS, the packaged `desktop/dist/Open Mobile Use.app` includes the runtime, service, and driver dependencies. Download the Electron runtime before packaging for the first time. On Windows, run the workbench from source.
+On Windows, run `npm run desktop:shortcut` from the repository root to create or update **Open Mobile Use** shortcuts on your desktop and in the Start menu. These shortcuts launch the workbench from this checkout. A regular launch also refreshes matching shortcuts.
+
+If the taskbar still shows an old Electron pin, unpin it once. With the workbench running, right-click **Open Mobile Use** on the taskbar and select **Pin to taskbar**.
+
+On macOS, the packaged `desktop/dist/Open Mobile Use.app` includes the runtime, service, and driver dependencies. Download the Electron runtime before packaging for the first time.
 
 ```sh
 node --env-file=desktop/electron.env desktop/node_modules/electron/install.js

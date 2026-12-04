@@ -52,7 +52,11 @@ npm run desktop
 
 打开工作台时会自动启动或复用本机 `omu serve`，并通过系统凭据存储保存访问令牌。工作台启动新服务时会探测本机已安装的工具链，并读取已有模型配置。未配置模型时，服务会探测本机已运行的 Ollama，使用已安装且支持工具调用的本地模型。退出工作台后，服务及已受理的运行会继续工作。连接手动部署的服务时，在「工作台设置」切换为自定义服务并填写地址和令牌。 [工作台用法](desktop.md)
 
-macOS 打包出的 `desktop/dist/Open Mobile Use.app` 自带运行时、服务及驱动依赖，可直接启动。首次打包先下载 Electron 运行时。Windows 工作台从源码运行。
+在 Windows 上，从仓库根目录运行 `npm run desktop:shortcut`，可以在当前用户的桌面和开始菜单中创建或更新「Open Mobile Use」快捷方式。快捷方式从当前仓库启动工作台。正常启动工作台时，也会更新匹配的快捷方式。
+
+如果任务栏上仍固定着旧的 Electron 图标，先取消固定。启动工作台后，右键单击任务栏上的「Open Mobile Use」，选择「固定到任务栏」。
+
+macOS 打包出的 `desktop/dist/Open Mobile Use.app` 自带运行时、服务及驱动依赖，可直接启动。首次打包先下载 Electron 运行时。
 
 ```sh
 node --env-file=desktop/electron.env desktop/node_modules/electron/install.js

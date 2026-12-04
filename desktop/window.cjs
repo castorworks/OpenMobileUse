@@ -4,7 +4,9 @@ const { pathToFileURL } = require('node:url');
 const entry = join(__dirname, 'index.html');
 const pageURL = pathToFileURL(entry).href;
 const appIcon = join(__dirname, '..', 'docs', 'brand', 'open-mobile-use-icon.png');
+const windowsShell = process.platform === 'win32' ? require('./windows-shell.cjs') : undefined;
 app.setName('Open Mobile Use');
+if (windowsShell) app.setAppUserModelId(windowsShell.appId);
 let window,
   workbench,
   closing = false;
@@ -12,6 +14,7 @@ let window,
 function startWorkbench(options) {
   return app.whenReady().then(async () => {
     if (!app.isPackaged && app.dock) app.dock.setIcon(appIcon);
+    windowsShell?.updateShortcuts();
     const { configureHost } = await import('./setup.mjs');
     const { chooseAndroidSdk } = await import('./android-sdk.mjs');
     const { nativeText, localizeNativeMenu } = await import('./native-i18n.mjs');
@@ -155,6 +158,7 @@ function startWorkbench(options) {
         nodeIntegration: false,
       },
     });
+    if (windowsShell) window.setAppDetails(windowsShell.taskbarDetails());
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', (event) => event.preventDefault());
     window.once('ready-to-show', () => window.show());
