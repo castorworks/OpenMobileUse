@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { executeStep } from './action-executor.js';
 import type { Platform } from './host.js';
 import { compileStep, object, reason } from './script.js';
 import { executeTextTarget, type ScreenTextRecognizer } from './screen-text.js';
@@ -7,7 +8,6 @@ import { pauseVideoCenter } from './video-player.js';
 import { executeVerifiedSearch, type SearchRequest } from './verified-search.js';
 import { isTargetUnavailable, isTransientObservation } from './observation.js';
 import {
-  executeStep,
   guardObservation,
   isAppIdentifier,
   matchingControls,
@@ -19,7 +19,7 @@ import {
   type Selector,
   type StepDevice,
   type View,
-} from './steps.js';
+} from './step-model.js';
 
 type Reading = { checked?: boolean; value?: string; label?: string };
 type RecordingAction = Record<string, unknown> & { action: string };
@@ -255,7 +255,6 @@ export async function executeGuardedStep(
             );
           } else if (step && step.kind !== 'waitFor') {
             const validate = guardObservation(identity, view, step, (fresh) => {
-              screenAvailable(fresh);
               if (!matches(fresh) || (observation && observationId(identity, fresh) !== observation))
                 throw Error('STALE_OBSERVATION');
             });

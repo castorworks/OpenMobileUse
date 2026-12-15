@@ -19,6 +19,14 @@ const hints: Record<string, { en: string; 'zh-CN': string }> = {
     en: 'Unlock the phone and keep it connected.',
     'zh-CN': '请解锁手机并保持连接。',
   },
+  SENSITIVE_OR_BLOCKED_SCREEN: {
+    en: 'Handle the protected screen or dialog on the phone, then refresh the preview.',
+    'zh-CN': '请先在手机上处理受保护的界面或弹窗，然后刷新画面。',
+  },
+  DEVICE_IDENTITY_CONFLICT: {
+    en: 'The connection now identifies a different phone. Refresh devices and verify the selected phone.',
+    'zh-CN': '当前连接对应的手机已改变，请刷新设备并核对所选手机。',
+  },
   AUTHORIZATION_REQUIRED: {
     en: 'Unlock the device and confirm debugging authorization or trust.',
     'zh-CN': '请解锁设备并确认调试授权或信任此电脑。',

@@ -1,0 +1,138 @@
+import { imageFrame, modelImage } from './screen-image.js';
+import { readScreenText, type ScreenTextRecognizer } from './screen-text.js';
+import {
+  isIconControl, isScreenContainer, pointInView, uniqueSelector, visibleCenter,
+  type Control, type Point, type Selector, type StepDevice, type View,
+} from './step-model.js';
+import { reason } from './observation.js';
+
+const observationItemLimit = 1000;
+
+export function topControlAt(view: View, point: Point) {
+  const { x, y } = pointInView(view, point);
+  for (let i = view.controls.length - 1; i >= 0; i--) {
+    const node = view.controls[i];
+    const b = node.bounds;
+    if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height) return node;
+  }
+}
+
+// Some toolbars expose touch bounds for their icons without a name or a replayable selector.
+// Only a frontmost, fully visible, icon-sized button supplies a centre for pixel verification.
+export function visualIcons(view: View) {
+  const icons = new Map<Control, Point>();
+  const maxSide = Math.min(view.width, view.height) / 6;
+  for (const node of view.controls) {
+    if (!isIconControl(node) || node.id || node.labels.length) continue;
+    const b = node.bounds;
+    if (b.x < 0 || b.y < 0 || b.x + b.width > view.width || b.y + b.height > view.height) continue;
+    const longest = Math.max(b.width, b.height);
+    if (longest > maxSide || longest > 2 * Math.min(b.width, b.height)) continue;
+    const center = visibleCenter(view, b);
+    const point = { x: center.x / (view.width - 1), y: center.y / (view.height - 1) };
+    if (topControlAt(view, point) === node) icons.set(node, point);
+    if (icons.size >= observationItemLimit) break;
+  }
+  return icons;
+}
+
+// Dense trees often list layout wrappers before the toolbar and its controls.
+function rankedControls(view: View, visualPoint: Point | undefined, request: string) {
+  const point = visualPoint && pointInView(view, visualPoint);
+  return view.controls
+    .filter((n) => !isScreenContainer(view, n))
+    .map((node) => {
+      const b = node.bounds;
+      const atVisualTarget =
+        !!point &&
+        b.width * b.height < view.width * view.height * 0.15 &&
+        point.x >= b.x &&
+        point.x < b.x + b.width &&
+        point.y >= b.y &&
+        point.y < b.y + b.height;
+      const interactive =
+        node.editable || node.navigation || /Button|Image|Icon|Switch|CheckBox/i.test(node.role);
+      const relevant = node.labels.some(label => label.length > 1 && request.includes(label));
+      const priority = relevant ? -1 : interactive && node.enabled ? 0 : node.labels.length ? 1 : 2;
+      return { node, atVisualTarget, priority };
+    })
+    .sort((a, b) => Number(b.atVisualTarget) - Number(a.atVisualTarget) || a.priority - b.priority);
+}
+
+export function screenControls(view: View, visualPoint: Point | undefined, previousLabels: Set<string> | undefined, request: string) {
+  const targets = new Map<string, { node: Control; selector: Selector }>();
+  const controls = [];
+  for (const { node, atVisualTarget } of rankedControls(view, visualPoint, request)) {
+    const selector = uniqueSelector(view, node);
+    if (!selector) continue;
+    const ref = 'n' + (targets.size + 1);
+    const summary = {
+      ref,
+      id: node.id.slice(0, 90),
+      label: node.labels.join(' · ').slice(0, 140),
+      role: node.role.split('.').at(-1)?.slice(0, 90),
+      within: selector.within?.slice(0, 140),
+      cardX: selector.cardX,
+      cardY: selector.cardY,
+      enabled: node.enabled,
+      atVisualTarget: atVisualTarget || undefined,
+      editable: node.editable || undefined,
+      checked: node.checked,
+      value: node.value?.slice(0, 160),
+    };
+    targets.set(ref, { node, selector });
+    controls.push(summary);
+    if (controls.length >= observationItemLimit) break;
+  }
+  const refs = (fn: (n: Control) => boolean) =>
+    [...targets].filter(([, x]) => fn(x.node)).map(([k]) => k);
+  const newLabelRefs = previousLabels
+    ? refs((n) =>
+        !n.editable && !/SeekBar|Slider|Progress/i.test(n.role) &&
+        n.labels.some((label) => /\p{L}/u.test(label) && !previousLabels.has(label)),
+      )
+    : [];
+  const tappable = refs((n) => n.enabled);
+  const fields = refs(n => n.enabled && n.editable);
+  const navigation = refs(n => n.enabled && !!n.navigation);
+  return { targets, controls, newLabelRefs, tappable, fields, navigation };
+}
+
+export async function inspectFrame(
+  device: StepDevice, identity: string, view: View, signal: AbortSignal,
+  { inspectScreen, sendImage, visualPoint, captureIssue, imageIssue, recognizeText }: {
+    inspectScreen: boolean; sendImage: boolean; visualPoint?: Point; captureIssue?: string;
+    imageIssue?: string; recognizeText?: ScreenTextRecognizer;
+  },
+) {
+  const screenText = new Map<string, { text: string; x: number; y: number }>();
+  let textStatus = captureIssue ?? imageIssue;
+  let frame: Buffer | undefined;
+  let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;
+  let ocrImage: Buffer | undefined;
+  if (inspectScreen && captureIssue === undefined) {
+    try {
+      if (sendImage) {
+        frame = await imageFrame(device, identity, view, signal);
+        modelFrame = await modelImage(frame);
+      }
+      if (!sendImage || visualPoint) {
+        const scan = await readScreenText(device, identity, view, signal, frame, recognizeText);
+        ocrImage = scan.image;
+        for (const { text, x, y } of scan.targets.slice(0, observationItemLimit)) {
+          screenText.set('v' + (screenText.size + 1), {
+            text,
+            x: Math.round(x * 100) / 100,
+            y: Math.round(y * 100) / 100,
+          });
+        }
+        if (!screenText.size) textStatus = 'No uniquely readable labels found';
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (reason(error) !== 'SCREEN_TEXT_UNAVAILABLE') throw error;
+      textStatus = 'SCREEN_TEXT_UNAVAILABLE';
+    }
+  }
+  return { frame, modelFrame, ocrImage, textStatus, screenText };
+}

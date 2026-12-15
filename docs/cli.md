@@ -114,6 +114,8 @@ Use `run --script` to replay a chat recording exported from the workbench or sav
 
 `chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. Use `--output` to download the confirmed steps as a new script that you can replay from the CLI or import into the workbench.
 
+If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat can look up installed apps by display name. If names are unavailable or ambiguous, include the package or bundle ID in the request. Single-step `launch --app` and scripts still use an identifier or `settings`.
+
 ```sh
 node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./recording.json
 node dist/cli.js run --device "$DEVICE" --script ./recording.json
@@ -124,6 +126,10 @@ node dist/cli.js run --device "$DEVICE" --script ./recording.json
 `agent` uses the task file to let a model operate the phone step by step. The host executes the actions allowed by the task and independently verifies each checkpoint against a new observation. Use `--repeat` and `--output` as with `run`.
 
 Use `--model-profile` to select a model configuration authorized by the host. Omit it to use the host's default configuration. On startup, the service reads `OMU_MODEL_BASE_URL`, `OMU_MODEL`, and `OMU_MODEL_KEY_ENV`. Set the model key on the host. To allow the default model to view screenshots, set `OMU_ALLOW_MODEL_IMAGES=true` before starting the service. Use a JSON array in `OMU_MODEL_PROFILES` to configure multiple models.
+
+For a model with a 1M context window, set `OMU_MODEL_CONTEXT_TOKENS=1000000` or add `"contextTokens": 1000000` to its profile or the desktop's `desktop-settings.json`. Restart the local service to apply the change. The service reserves 1,536 tokens for each reply and estimates input at three UTF-8 bytes per token. The provider enforces the actual limit. Profiles without this setting keep the existing history limits.
+
+With a configured window, the service budgets for the tool schemas and estimates image cost from the resized image dimensions. On dense screens, chat prioritizes controls matching the request, new labels, local text and recent notes. It omits lower-priority controls and their tool references together. If the screenshot cannot fit with the current request, chat switches to native controls and local text recognition.
 
 The following example opens search from the Android Settings home page with the phone set to Simplified Chinese. Choose the task file for your device ([Android](../examples/agent-open-search-android.json), [HarmonyOS](../examples/agent-open-search-harmony.json), or [iPhone](../examples/agent-open-search-ios.json)). This task uses visual targeting and requires a model that supports images and function calls.
 

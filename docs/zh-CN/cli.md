@@ -114,6 +114,8 @@ node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visib
 
 `chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 可把已确认的步骤下载为新脚本文件，供 CLI 重放或导入工作台。
 
+若返回 `DEVICE_LOCKED`，请在手机上解锁后重新运行命令。对话可以按应用显示名称查找已安装应用。设备未提供名称或有同名应用时，可在指令中写明包名或 bundle ID。单步 `launch --app` 和脚本仍使用应用标识或 `settings`。
+
 ```sh
 node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./recording.json
 node dist/cli.js run --device "$DEVICE" --script ./recording.json
@@ -124,6 +126,10 @@ node dist/cli.js run --device "$DEVICE" --script ./recording.json
 `agent` 按任务文件让模型逐步操作手机。主机只执行任务允许的动作，并根据新的观察独立核对检查点。`--repeat` 和 `--output` 的用法与 `run` 相同。
 
 通过 `--model-profile` 选择宿主授权的模型配置。省略时使用宿主默认配置。服务启动时读取 `OMU_MODEL_BASE_URL`、`OMU_MODEL` 和 `OMU_MODEL_KEY_ENV`，模型密钥也在宿主配置。要允许默认模型查看截图，启动服务前设置 `OMU_ALLOW_MODEL_IMAGES=true`。多模型配置可用 `OMU_MODEL_PROFILES` 指定 JSON 数组。
+
+对于支持长上下文的模型，可设置 `OMU_MODEL_CONTEXT_TOKENS=1000000`，或在模型配置或工作台的 `desktop-settings.json` 中设置 `"contextTokens": 1000000`。重启本机服务后生效。工作台会为单次回复预留 1536 个 token，再按每个 token 约 3 个 UTF-8 字节估算输入预算。实际限制由模型服务决定。未配置时沿用原有的历史裁剪规则。
+
+配置上下文窗口后，服务会计入工具参数定义，并根据缩放后的图片尺寸估算图像开销。遇到控件密集的页面，对话优先保留与指令匹配的控件、新出现的标签、本机识别文字和近期笔记。裁剪控件时会同步移除工具参数中的对应引用。如果上下文无法同时容纳截图和本轮请求，对话会改用原生控件和本机文字识别。
 
 下例从 Android 简体中文设置首页打开搜索，其他设备换用对应的任务文件：[Android](../../examples/agent-open-search-android.json) · [鸿蒙](../../examples/agent-open-search-harmony.json) · [iPhone](../../examples/agent-open-search-ios.json)。这个任务使用视觉定位，所选模型需要支持图像和函数调用。
 

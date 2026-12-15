@@ -156,6 +156,14 @@ test('serve honors explicit model profiles and starts when the local probe is un
 
 test('closing a listener preserves a connection announcement with a different instance ID', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'omu-connection-owner-'));
+  // RunService takes a separate host lock in OMU_STATE_DIR. Keep this
+  // in-process fixture independent of a running local workbench.
+  const previous = process.env.OMU_STATE_DIR;
+  process.env.OMU_STATE_DIR = directory;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OMU_STATE_DIR;
+    else process.env.OMU_STATE_DIR = previous;
+  });
   const service = await createApiServer({
     directory, lockDirectory: directory, port: 0, announceLocalConnection: true,
     drivers: {

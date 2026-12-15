@@ -1,3 +1,4 @@
+import { HistoryQuery, type HistoryFilter } from './history-query.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -54,6 +55,13 @@ export function canUseDevice(principal: Grant, id: string) {
   return principal.devices.includes('*') || principal.devices.includes(id);
 }
 
+export function historyAccess(grant: Grant) {
+  return {
+    owner: hasPermission(grant, '*') ? undefined : grant.subject,
+    devices: grant.devices.includes('*') ? undefined : grant.devices,
+  };
+}
+
 export function requirePermission(principal: Grant, permission: string) {
   if (!hasPermission(principal, permission)) throw new ApiError(403, 'FORBIDDEN');
 }
@@ -104,7 +112,7 @@ export class ApiData {
       );
       CREATE TABLE IF NOT EXISTS api_turns (
         conversation_id TEXT NOT NULL REFERENCES api_conversations(id) ON DELETE CASCADE,
-        turn INTEGER NOT NULL, run_id TEXT NOT NULL UNIQUE, status TEXT,
+        turn INTEGER NOT NULL, run_id TEXT NOT NULL UNIQUE, status TEXT, reason TEXT, finished_at TEXT,
         PRIMARY KEY(conversation_id, turn)
       );
       CREATE TABLE IF NOT EXISTS api_messages (
@@ -118,7 +126,22 @@ export class ApiData {
         sequence INTEGER NOT NULL, turn INTEGER NOT NULL, document TEXT NOT NULL,
         PRIMARY KEY(conversation_id, sequence)
       );
+      CREATE INDEX IF NOT EXISTS api_messages_turn ON api_messages(conversation_id,turn,role);
+      CREATE INDEX IF NOT EXISTS api_scripts_created ON api_scripts(created_at DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS api_conversations_created ON api_conversations(created_at DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS api_conversations_device ON api_conversations(device_id,created_at DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS api_conversations_owner ON api_conversations(owner,device_id,created_at DESC,id DESC);
     `);
+    this.transaction(() => {
+      const columns = this.db.prepare('PRAGMA table_info(api_turns)').all().map(row => row.name);
+      if (columns.includes('finished_at')) return;
+      this.db.exec('ALTER TABLE api_turns ADD COLUMN reason TEXT; ALTER TABLE api_turns ADD COLUMN finished_at TEXT');
+      // Only backfill evidence still on disk. A conversation can outlive its runs.
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_runs'").get())
+        this.db.exec(`UPDATE api_turns AS t SET (reason,finished_at) =
+          (SELECT r.reason,r.finishedAt FROM service_runs r WHERE r.id=t.run_id)
+          WHERE t.status IS NOT NULL`);
+    });
   }
 
   transaction<T>(work: () => T): T {
@@ -203,7 +226,7 @@ export class ApiData {
     return item;
   }
 
-  private scriptSummary(item: Script) {
+  private scriptSummary(item: Omit<Script, 'document' | 'owner' | 'revision'>) {
     return {
       id: item.id, title: item.title, source: item.source, archived: item.archived === 1,
       stepCount: item.step_count, platforms: JSON.parse(item.platforms),
@@ -211,11 +234,14 @@ export class ApiData {
     };
   }
 
-  listScripts(grant: Grant, includeArchived: boolean) {
-    return (this.db.prepare('SELECT * FROM api_scripts ORDER BY created_at DESC, id DESC').all() as Script[])
-      .filter((item) => (includeArchived || !item.archived) &&
-        (item.owner === null || item.owner === grant.subject || grant.permissions.includes('*')))
-      .map((item) => this.scriptSummary(item));
+  listScripts(grant: Grant, includeArchived: boolean, page: Pick<HistoryFilter, 'before' | 'limit'> = {}) {
+    const query = new HistoryQuery(page, 'scripts');
+    if (!includeArchived) query.add('archived=0');
+    if (!hasPermission(grant, '*')) query.add('(owner IS NULL OR owner=?)', grant.subject);
+    const rows = this.db.prepare(`
+      SELECT id,title,source,archived,step_count,platforms,created_at,updated_at FROM api_scripts ${query.sql}
+    `).all(...query.values) as Omit<Script, 'document' | 'owner' | 'revision'>[];
+    return rows.map(item => this.scriptSummary(item));
   }
 
   createScript(grant: Grant, title: string, document: { steps: unknown[] }, supported: Platform[]) {
@@ -277,8 +303,8 @@ export class ApiData {
     return item;
   }
 
-  private conversationSummary(item: Conversation) {
-    const { messages, steps } = this.db.prepare(
+  private conversationSummary(item: Conversation, counts?: { messages: number; steps: number }) {
+    const { messages, steps } = counts ?? this.db.prepare(
       `SELECT (SELECT COUNT(*) FROM api_messages WHERE conversation_id = ?) AS messages,
           (SELECT COUNT(*) FROM api_conversation_steps WHERE conversation_id = ?) AS steps`,
     ).get(item.id, item.id) as { messages: number; steps: number };
@@ -289,11 +315,15 @@ export class ApiData {
     };
   }
 
-  listConversations(grant: Grant, deviceId?: string) {
-    return (this.db.prepare('SELECT * FROM api_conversations ORDER BY created_at DESC, id DESC').all() as Conversation[])
-      .filter((item) => (!deviceId || item.device_id === deviceId) && canUseDevice(grant, item.device_id) &&
-        (item.owner === grant.subject || grant.permissions.includes('*')))
-      .map((item) => this.conversationSummary(item));
+  listConversations(grant: Grant, deviceId?: string, page: Pick<HistoryFilter, 'before' | 'limit'> = {}) {
+    const query = new HistoryQuery({ ...page, deviceId, ...historyAccess(grant) }, 'conversations');
+    const rows = this.db.prepare(`
+      SELECT c.*,
+        (SELECT COUNT(*) FROM api_messages WHERE conversation_id=c.id) AS messages,
+        (SELECT COUNT(*) FROM api_conversation_steps WHERE conversation_id=c.id) AS steps
+      FROM api_conversations c ${query.sql}
+    `).all(...query.values) as (Conversation & { messages: number; steps: number })[];
+    return rows.map(item => this.conversationSummary(item, item));
   }
 
   createConversation(grant: Grant, device: { id: string; platform: Platform }, title = '') {
@@ -344,9 +374,31 @@ export class ApiData {
     });
   }
 
-  listMessages(grant: Grant, id: string) {
+  listTurns(grant: Grant, id: string, before: number, limit: number) {
     this.conversationRow(grant, id);
-    return (this.db.prepare('SELECT * FROM api_messages WHERE conversation_id = ? ORDER BY sequence').all(id) as Message[])
+    // A manual action may also belong to the conversation but has no user message.
+    const rows = this.db.prepare(`
+      SELECT t.turn, t.run_id AS runId, COALESCE(t.status, r.status, 'unknown') AS status,
+        t.reason, t.finished_at AS finishedAt, u.created_at AS startedAt,
+        u.content AS user, a.content AS assistant, a.reply_requested AS replyRequested
+      FROM api_turns t
+      JOIN api_messages u ON u.conversation_id=t.conversation_id AND u.turn=t.turn AND u.role='user'
+      LEFT JOIN api_messages a ON a.conversation_id=t.conversation_id AND a.turn=t.turn AND a.role='assistant'
+      LEFT JOIN service_runs r ON t.status IS NULL AND r.id=t.run_id
+      WHERE t.conversation_id=? AND t.turn<? ORDER BY t.turn DESC LIMIT ?
+    `).all(id, before, limit);
+    return rows.map(row => ({
+      turn: Number(row.turn), runId: row.runId, status: row.status, startedAt: row.startedAt,
+      reason: row.reason ?? undefined, finishedAt: row.finishedAt ?? undefined,
+      user: row.user, assistant: row.assistant ?? undefined,
+      replyRequested: row.replyRequested === null ? undefined : row.replyRequested === 1,
+    }));
+  }
+
+  listMessages(grant: Grant, id: string, after = 0, limit = -1) {
+    this.conversationRow(grant, id);
+    return (this.db.prepare(`SELECT * FROM api_messages WHERE conversation_id=? AND sequence>?
+      ORDER BY sequence LIMIT ?`).all(id, after, limit) as Message[])
       .map((item) => ({
         id: item.id, sequence: item.sequence, turn: item.turn, role: item.role, content: item.content,
         createdAt: item.created_at, runId: item.run_id,
@@ -380,11 +432,27 @@ export class ApiData {
     this.db.prepare(`UPDATE api_conversations SET last_turn=?,active_run=?,updated_at=?,revision=revision+1 WHERE id=?`)
       .run(turn, runId, timestamp(), id);
     if (message) this.insertMessage(id, turn, runId, 'user', message);
+    const { count } = this.db.prepare('SELECT COUNT(*) AS count FROM api_conversation_steps WHERE conversation_id = ?')
+      .get(id) as { count: number };
+    return { id, turn, remainingSteps: maxScriptSteps - count };
+  }
+
+  // Read the history at execution time so queued jobs don't duplicate a long conversation in SQLite.
+  conversationDialogue(grant: Grant, id: string, turn: number, contextBytes?: number) {
+    this.conversationRow(grant, id);
     const dialogue = new Map<number, { user: string; assistant?: string; reason?: string }>();
-    const previousMessages = this.db.prepare(`
-      SELECT m.turn,m.role,m.content,r.reason FROM api_messages m LEFT JOIN service_runs r ON r.id=m.run_id
-      WHERE m.conversation_id=? AND m.turn<? ORDER BY m.sequence DESC LIMIT 16
-    `).all(id, turn) as { turn: number; role: string; content: string; reason: string | null }[];
+    const rows = this.db.prepare(`
+      SELECT m.turn,m.role,m.content,r.reason FROM api_messages m LEFT JOIN api_turns r ON r.run_id=m.run_id
+      WHERE m.conversation_id=? AND m.turn<? ORDER BY m.sequence DESC LIMIT ?
+    `).iterate(id, turn, contextBytes === undefined ? 16 : -1);
+    const previousMessages = [];
+    let remaining = contextBytes ?? Infinity;
+    for (const row of rows) {
+      const item = row as { turn: number; role: string; content: string; reason: string | null };
+      remaining -= Buffer.byteLength(JSON.stringify(item));
+      if (remaining < 0) break;
+      previousMessages.push(item);
+    }
     for (const item of previousMessages.reverse()) {
       if (item.role === 'user') dialogue.set(item.turn, { user: item.content });
       else {
@@ -395,9 +463,7 @@ export class ApiData {
         }
       }
     }
-    const { count } = this.db.prepare('SELECT COUNT(*) AS count FROM api_conversation_steps WHERE conversation_id = ?')
-      .get(id) as { count: number };
-    return { id, turn, dialogue: [...dialogue.values()], remainingSteps: maxScriptSteps - count };
+    return [...dialogue.values()];
   }
 
   recordConversationStep(change: { id: string; turn: number; runId: string; step: unknown }) {
@@ -413,12 +479,13 @@ export class ApiData {
       .run(timestamp(), change.id);
   }
 
-  completeConversation(change: { id: string; turn: number; runId: string; status: string; answer?: string; replyRequested?: boolean }) {
+  completeConversation(change: { id: string; turn: number; runId: string; status: string; reason?: string; answer?: string; replyRequested?: boolean }) {
+    const finished = timestamp();
     const updated = this.db.prepare(`UPDATE api_conversations SET active_run=NULL,updated_at=?,revision=revision+1
-      WHERE id=? AND active_run=?`).run(timestamp(), change.id, change.runId);
+      WHERE id=? AND active_run=?`).run(finished, change.id, change.runId);
     if (!updated.changes) return;
-    this.db.prepare('UPDATE api_turns SET status=? WHERE conversation_id=? AND turn=? AND run_id=?')
-      .run(change.status, change.id, change.turn, change.runId);
+    this.db.prepare('UPDATE api_turns SET status=?,reason=?,finished_at=? WHERE conversation_id=? AND turn=? AND run_id=?')
+      .run(change.status, change.reason ?? null, finished, change.id, change.turn, change.runId);
     if (change.answer) return this.insertMessage(change.id, change.turn, change.runId, 'assistant',
       change.answer, change.replyRequested);
   }

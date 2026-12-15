@@ -4,7 +4,8 @@ import { delimiter, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { apiStateDirectory, discoverLocalConnection } from '../dist/local-connection.js';
+import { apiStateDirectory, discoverLocalConnection, localConnectionFile, localInstanceHeader } from '../dist/local-connection.js';
+import { serviceVersionWarning } from '../dist/service-version.js';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
 const defaultEntry = join(project, 'dist', 'cli.js');
@@ -52,6 +53,7 @@ async function daemonEnvironment(preferences, options, signal) {
 
 async function startLocalDaemon(directory, preferences, options, fetch, signal) {
   const environment = await daemonEnvironment(preferences, options, signal);
+  environment.OMU_DESKTOP_MANAGED = '1';
   const existing = await discoverLocalConnection(directory, { fetch, signal });
   if (existing) return existing;
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -87,7 +89,7 @@ async function startLocalDaemon(directory, preferences, options, fetch, signal) 
   }
 }
 
-async function acceptsToken(connection, token, fetch, signal) {
+async function capabilities(connection, token, fetch, signal) {
   if (typeof token !== 'string' || !token || /[^!-~]/.test(token)) return false;
   try {
     const response = await fetch(new URL('/api/capabilities', connection.url), {
@@ -95,12 +97,44 @@ async function acceptsToken(connection, token, fetch, signal) {
       redirect: 'error',
       signal: AbortSignal.any([signal, AbortSignal.timeout(1500)]),
     });
+    if (response.ok) return await response.json();
     await response.body?.cancel().catch(() => {});
-    return response.ok;
   } catch {
     signal.throwIfAborted();
     return false;
   }
+}
+
+async function connectBuild(connection, token, directory, preferences, options, fetch, signal) {
+  const info = await capabilities(connection, token, fetch, signal);
+  if (!info) return;
+  const config = { baseURL: connection.url, token, stateDirectory: directory };
+  // Only a managed daemon with this protocol can participate. Busy, manually
+  // started and legacy daemons stay connected, with a warning in the workbench.
+  if (options.allowUpgrade === false || info.desktopManaged !== true ||
+      serviceVersionWarning(info) !== 'SERVICE_BUILD_MISMATCH') return config;
+  const verified = await discoverLocalConnection(directory, { fetch, signal });
+  if (verified?.instanceId !== connection.instanceId || verified.url !== connection.url)
+    throw Error('LOCAL_SERVICE_INSTANCE_CHANGED');
+  const response = await fetch(new URL('/api/local/stop-if-idle', connection.url), {
+    method: 'POST', redirect: 'error',
+    headers: { Authorization: 'Bearer ' + token, [localInstanceHeader]: connection.instanceId },
+    signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
+  });
+  await response.body?.cancel().catch(() => {});
+  if (response.status !== 204) return config;
+  const deadline = Date.now() + (options.timeoutMs ?? 25_000);
+  while (await lstat(join(directory, localConnectionFile)).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  })) {
+    if (Date.now() >= deadline) throw Error('LOCAL_SERVICE_START_TIMEOUT');
+    await sleep(100, undefined, { signal });
+    const current = await discoverLocalConnection(directory, { fetch, signal });
+    if (current && current.instanceId !== connection.instanceId) break;
+  }
+  const next = await startLocalDaemon(directory, preferences, options, fetch, signal);
+  if (!await capabilities(next, token, fetch, signal)) throw Error('LOCAL_SERVICE_AUTH_FAILED');
+  return { ...config, baseURL: next.url };
 }
 
 async function bootstrap(directory, preferences, options, signal) {
@@ -108,9 +142,9 @@ async function bootstrap(directory, preferences, options, signal) {
   const connection = await discoverLocalConnection(directory, { fetch, signal }) ??
     await startLocalDaemon(directory, preferences, options, fetch, signal);
   const previous = preferences.clientConfig();
-  if (previous.stateDirectory === directory &&
-      await acceptsToken(connection, previous.token, fetch, signal)) {
-    return { baseURL: connection.url, token: previous.token, stateDirectory: directory };
+  if (previous.stateDirectory === directory) {
+    const config = await connectBuild(connection, previous.token, directory, preferences, options, fetch, signal);
+    if (config) return config;
   }
   signal.throwIfAborted();
   let issued;
@@ -134,9 +168,9 @@ async function bootstrap(directory, preferences, options, signal) {
   // A replacement listening on the old port must pass the local instance check
   // before any generated token is sent.
   const current = await discoverLocalConnection(directory, { fetch, signal });
-  if (!current || !await acceptsToken(current, issued?.token, fetch, signal))
-    throw Error('LOCAL_SERVICE_AUTH_FAILED');
-  return { baseURL: current.url, token: issued.token, stateDirectory: directory };
+  const config = current && await connectBuild(current, issued?.token, directory, preferences, options, fetch, signal);
+  if (!config) throw Error('LOCAL_SERVICE_AUTH_FAILED');
+  return config;
 }
 
 async function waitForConnection(promise, signal) {

@@ -40,7 +40,7 @@ function turnDuration(started, ended) {
     : t('seconds', { seconds });
 }
 
-function updateTurn(row, turn, hasFollowingTurn) {
+function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   if (!row.firstChild) {
     const details = element('details', undefined, 'turn-process');
     const summary = element('summary');
@@ -71,15 +71,17 @@ function updateTurn(row, turn, hasFollowingTurn) {
       succeeded: t('turnSucceeded'),
       cancelled: t('turnCancelled'),
       interrupted: t('turnInterrupted'),
+      unknown: t('unknownOutcome'),
       failed: t('turnFailed'),
       needs_review: turn.replyRequested
         ? (hasFollowingTurn ? t('replied') : t('waitingForReply'))
         : (turn.replyRequested === false ? t('turnIncomplete') : t('unconfirmed')),
     }[turn.status] || '';
   const phase = turn.activity ? nice(turn.activity) : events.length ? '' : t('connectingDevice');
-  if (row.dataset.status !== turn.status) details.open = running;
+  if (row.dataset.status !== turn.status && (running || runActive({ status: row.dataset.status }))) details.open = running;
   row.dataset.status = turn.status;
-  details.hidden = !running && !events.length;
+  details.hidden = !running && !events.length && !loadDetails;
+  details.ontoggle = () => { if (details.open) loadDetails?.(); };
   const meta = [
     running ? t('inProgress') : t('executionDetails'),
     events.length ? counted('eventCount', events.length) : '',
@@ -90,8 +92,9 @@ function updateTurn(row, turn, hasFollowingTurn) {
   if (summary.firstChild.textContent !== meta) summary.firstChild.textContent = meta;
   const brief = running && phase ? ' · ' + phase : '';
   if (summary.lastChild.textContent !== brief) summary.lastChild.textContent = brief;
-  activity.hidden = !running || !phase;
-  if (running && activity.textContent !== phase) activity.textContent = phase;
+  const activityText = running ? phase : turn.loadingDetails ? t('loadingDetails') : '';
+  activity.hidden = !activityText;
+  if (activity.textContent !== activityText) activity.textContent = activityText;
   if (row.dataset.language !== displayLanguage || list.children.length > events.length) {
     list.replaceChildren();
     row.dataset.language = displayLanguage;

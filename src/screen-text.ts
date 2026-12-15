@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process';
-import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { Worker } from 'node:worker_threads';
+import { ScreenTextPool } from './screen-text-pool.js';
 import { screenshotSize } from './inspect.js';
-import { executeStep, guardObservation, screenAvailable, type StepDevice, type View } from './steps.js';
+import { executeStep } from './action-executor.js';
+import { guardObservation, screenAvailable, type StepDevice, type View } from './step-model.js';
 
 export type ScreenTextLine = { text: string; confidence: number; x: number; y: number };
 export type ScreenTextRecognizer = (
@@ -36,29 +36,7 @@ function recognizeAppleText(image: Buffer, signal: AbortSignal): Promise<ScreenT
   });
 }
 
-export const recognizePortableText: ScreenTextRecognizer = async (image, size, signal) => {
-  signal.throwIfAborted();
-  // Keep the WASM engine and its worker off the main thread, with explicit cancellation.
-  let worker: Worker | undefined;
-  try {
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(12_000)]);
-    worker = new Worker(new URL('./screen-text-worker.js', import.meta.url), {
-      workerData: { image, ...size },
-      execArgv: [],
-      stdout: true,
-      stderr: true,
-    });
-    worker.stdout.resume();
-    worker.stderr.resume();
-    const [lines] = await once(worker, 'message', { signal: deadline });
-    return lines;
-  } catch {
-    signal.throwIfAborted();
-    throw Error('SCREEN_TEXT_UNAVAILABLE');
-  } finally {
-    await worker?.terminate();
-  }
-};
+export const recognizePortableText = new ScreenTextPool().recognize;
 
 const recognizeScreenText: ScreenTextRecognizer = async (image, size, signal) => {
   if (process.platform === 'darwin' && existsSync(helper)) {

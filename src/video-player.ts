@@ -3,7 +3,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { DOMParser } from '@xmldom/xmldom';
 import { screenshotSize } from './inspect.js';
 import { bounds } from './native-layout.js';
-import { containsPoint, guardObservation, screenAvailable, visibleCenter, type StepDevice, type View } from './steps.js';
+import { ActionExecutor } from './action-executor.js';
+import { containsPoint, guardObservation, screenAvailable, visibleCenter, type StepDevice, type View } from './step-model.js';
 
 function playbackState(label: string) {
   const action = label.trim().replace(/[，,]\s*(?:按钮|button)$/i, '').trim();
@@ -76,23 +77,19 @@ export async function pauseVideoCenter(device: StepDevice, identity: string, vie
   screenAvailable(view);
   if (readVideoPlayer(view)?.key !== item) throw Error('STALE_OBSERVATION');
   const sameWindow = guardObservation(identity, view, { kind: 'check' }, screenAvailable);
-  async function observe() {
-    const fresh = await device.snapshot();
+  function playerOn(fresh: View) {
     signal.throwIfAborted();
     sameWindow(fresh);
     const player = readVideoPlayer(fresh);
     if (!player || player.key !== item) throw Error('STALE_OBSERVATION');
-    return { fresh, player };
+    return player;
   }
   // Capture the actual frame, then recheck the work and the centre's hit targets before dispatch.
   screenshotSize(await device.screenshot(), view);
-  const { fresh, player } = await observe();
-  if (player.state === 'paused') return { tapped: false, evidence: player.evidence };
-  const point = { x: player.center.x / (fresh.width - 1), y: player.center.y / (fresh.height - 1) };
   async function confirmPause() {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const after = (await observe()).player;
+        const after = playerOn(await device.snapshot());
         if (after.state === 'paused') return after.evidence;
       } catch {
         signal.throwIfAborted();
@@ -102,9 +99,17 @@ export async function pauseVideoCenter(device: StepDevice, identity: string, vie
     throw Error('VIDEO_PAUSE_UNCONFIRMED');
   }
   let evidence: string | undefined;
-  await device.perform({ kind: 'tap', point }, fresh, undefined, signal, async () => {
+  const executor = new ActionExecutor(device, identity, signal);
+  const tapped = await executor.tapWhen(fresh => {
+    const player = playerOn(fresh);
+    if (player.state === 'paused') {
+      evidence = player.evidence;
+      return;
+    }
+    return { x: player.center.x / (fresh.width - 1), y: player.center.y / (fresh.height - 1) };
+  }, async () => {
     evidence = await confirmPause();
     return true;
   });
-  return { tapped: true, evidence: evidence ?? await confirmPause() };
+  return { tapped, evidence: evidence ?? await confirmPause() };
 }

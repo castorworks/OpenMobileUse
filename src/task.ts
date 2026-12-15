@@ -1,4 +1,5 @@
 import type { Progress } from './run.js';
+import { executeStep } from './action-executor.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { tool, decode } from './agent-tools.js';
 import { messagesFor, remember, type Decide, type History, type Tool } from './chat.js';
@@ -6,16 +7,16 @@ import { compileStep, object, reason } from './script.js';
 import { isTargetUnavailable, isTransientObservation, readObservation } from './observation.js';
 import { screenshotSize } from './inspect.js';
 import {
-  executeStep,
   isAppIdentifier,
   matchingControls,
   observationId,
   resolveControl,
+  screenAvailable,
   type CommandStep,
   type Selector,
   type StepDevice,
   type View,
-} from './steps.js';
+} from './step-model.js';
 import type { Platform } from './host.js';
 import { bluetoothDefinition } from './bluetooth-task.js';
 
@@ -126,9 +127,8 @@ export async function parseTask(v: unknown, platform: Platform): Promise<Task> {
   };
 }
 function scope(task: Task, view: View) {
+  screenAvailable(view);
   if (!task.apps.includes(view.app)) throw new Error('APP_OUT_OF_SCOPE');
-  if (view.controls.some((n) => n.secret || /Alert|Dialog|Sheet/.test(n.role)))
-    throw new Error('SENSITIVE_OR_BLOCKED_SCREEN');
 }
 function applicable(a: Action, v: View) {
   if (a.app !== v.app) return false;
@@ -162,17 +162,19 @@ async function crop(device: StepDevice, task: Task, v: View, selector: Selector,
   const right = Math.min(width, Math.floor(((b.x + b.width) * width) / v.width)),
     bottom = Math.min(height, Math.floor(((b.y + b.height) * height) / v.height));
   if (right <= left || bottom <= top) throw new Error('ELEMENT_OUTSIDE_SCREEN');
-  const data = await png
+  const { data, info } = await png
     .extract({ left, top, width: right - left, height: bottom - top })
     .resize({ width: 768, height: 768, fit: 'inside', withoutEnlargement: true })
     .png()
-    .toBuffer()
+    .toBuffer({ resolveWithObject: true })
     .catch(() => {
       throw Error('INVALID_PNG');
     });
   if (data.length > 1_000_000) throw new Error('IMAGE_BUDGET');
   return {
     url: 'data:image/png;base64,' + data.toString('base64'),
+    cropWidth: info.width,
+    cropHeight: info.height,
     left,
     top,
     right,
@@ -285,23 +287,12 @@ export async function runTask(
         history,
         obs,
         tools,
+        decide.contextBytes,
+        image && {
+          url: image.url, width: image.cropWidth, height: image.cropHeight,
+          text: JSON.stringify({ sourceCall, observationId: token, action: imageAction, coordinates: 'normalized in crop' }),
+        },
       );
-      if (image)
-        messages.push({
-          role: 'user',
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify({
-                sourceCall,
-                observationId: token,
-                action: imageAction,
-                coordinates: 'normalized in crop',
-              }),
-            },
-            { type: 'image_url', image_url: { url: image.url } },
-          ],
-        });
       const reply = await decide(messages, tools, deadline, () => modelCalls++);
       decisions++;
       time();
@@ -408,6 +399,7 @@ export async function runTask(
     return result(
       isTransientObservation(code) ||
         code === 'APP_OUT_OF_SCOPE' ||
+        code === 'DEVICE_LOCKED' ||
         code === 'SENSITIVE_OR_BLOCKED_SCREEN'
         ? 'needs_review'
         : 'failed',

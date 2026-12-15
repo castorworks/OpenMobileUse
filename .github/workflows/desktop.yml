@@ -1,0 +1,68 @@
+name: Desktop hosts
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and test on ${{ matrix.host }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm --prefix desktop ci
+      - run: npm test
+      - run: npm run smoke
+      - run: node scripts/recording-compatibility.mjs record portable-recordings
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recordings-${{ matrix.host }}
+          path: portable-recordings/
+          if-no-files-found: error
+          retention-days: 3
+
+  replay:
+    name: Replay from ${{ matrix.source }} on ${{ matrix.host }}
+    needs: verify
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-latest
+            source: macos-latest
+            producer: darwin
+          - host: macos-latest
+            source: windows-latest
+            producer: win32
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build:service
+      - uses: actions/download-artifact@v4
+        with:
+          name: recordings-${{ matrix.source }}
+          path: portable-recordings
+      - run: node scripts/recording-compatibility.mjs replay portable-recordings ${{ matrix.producer }}

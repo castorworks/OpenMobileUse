@@ -155,6 +155,9 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   assert.equal(chatResult.result.answer, '设置已打开。');
   const chat = await workbench.conversation(device.id, chatResult.chatId);
   assert.equal(chat.turns[0].assistant, '设置已打开。');
+  assert.equal(chat.turns[0].status, 'succeeded');
+  assert.equal(chat.turns[0].events, undefined);
+  assert.equal((await workbench.runDetails(device.id, chat.turns[0].runId)).result.answer, '设置已打开。');
   assert.ok(chat.revision);
   assert.equal(chat.stepCount, 1);
   const scriptId = await workbench.saveRecording(chat.id, '检查设置');
@@ -163,7 +166,10 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   await workbench.watchers.get(replayId)?.done;
   assert.equal(finished.get(replayId).status, 'succeeded');
   assert.equal(finished.get(replayId).title, '检查设置');
-  assert.equal((await workbench.history(device.id, true)).history[0].id, replayId);
+  const history = await workbench.history(device.id, true);
+  assert.equal(history.history[0].id, replayId);
+  assert.equal(history.history[0].summaryOnly, true);
+  assert.equal((await workbench.runDetails(device.id, replayId)).status, 'succeeded');
 
   const tapScript = await workbench.importScript('点击设置', JSON.stringify({ steps: [{ action: 'tap', id: 'settings' }] }));
   waitForTap = true;

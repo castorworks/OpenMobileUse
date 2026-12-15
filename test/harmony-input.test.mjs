@@ -70,6 +70,26 @@ const selectAll = ['uitest', 'uiInput', 'keyEvent', '2072', '2017'];
 const deleteSelection = ['uitest', 'uiInput', 'keyEvent', '2055'];
 const typeX = ["uitest uiInput text 'X'"];
 
+test('cancellation after selecting text does not send Backspace or type', async () => {
+  const target = { platform: 'harmony', id: randomUUID() };
+  const controller = new AbortController();
+  const commands = [];
+  await assert.rejects(withDevice(target, randomUUID(), async dispatch => {
+    const phone = new Harmony(target.id, dispatch);
+    const initial = view('old');
+    phone.snapshot = async () => initial;
+    phone.shell = async (...args) => {
+      commands.push(args);
+      controller.abort(Error('CANCELLED'));
+      return 'No Error';
+    };
+    await phone.perform({ kind: 'input', selector: { id: 'query' }, text: 'X', replace: true },
+      initial, initial.controls[0], controller.signal);
+  }), /ACTION_OUTCOME_UNKNOWN/);
+  assert.deepEqual(commands, [selectAll]);
+  assert.deepEqual(pending(target).map(entry => entry.kind), ['input']);
+});
+
 for (const [change, snapshot, error] of [
   ['value changed', view('autofilled'), 'INPUT_TARGET_CHANGED'],
   ['foreground app changed', view('', true, 'example.other'), 'INPUT_TARGET_CHANGED'],

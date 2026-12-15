@@ -1,7 +1,7 @@
 import { screenshotSize } from './inspect.js';
+import { executeStep } from './action-executor.js';
 import { object } from './script.js';
 import {
-  executeStep,
   guardObservation,
   pointInView,
   screenAvailable,
@@ -9,7 +9,7 @@ import {
   type Point,
   type StepDevice,
   type View,
-} from './steps.js';
+} from './step-model.js';
 
 // Target and optional same-row landmark patches use the same working scale on every host.
 const side = 480,
@@ -84,12 +84,12 @@ async function pixels(png: Buffer) {
 
 export async function modelImage(png: Buffer) {
   const { default: sharp } = await import('sharp');
-  const jpeg = await sharp(png, { limitInputPixels: 32000000 })
+  const { data, info } = await sharp(png, { limitInputPixels: 32000000 })
     .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
     .jpeg({ quality: 88 })
-    .toBuffer()
+    .toBuffer({ resolveWithObject: true })
     .catch(invalidPng);
-  return 'data:image/jpeg;base64,' + jpeg.toString('base64');
+  return { url: 'data:image/jpeg;base64,' + data.toString('base64'), width: info.width, height: info.height };
 }
 
 // Compare the content area for repeated scrolling. Ignore status bars, encoding and minor flicker.

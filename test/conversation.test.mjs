@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
+import { decode } from '../dist/agent-tools.js';
 import { runConversation } from '../dist/conversation.js';
 import { compileScript, executeRound } from '../dist/run.js';
 import { captureView } from '../dist/inspect.js';
@@ -30,7 +31,9 @@ function frame(colour) {
     .toBuffer();
 }
 
-async function run(device, choose, useImages = false, { user = '浏览并总结', preview } = {}) {
+async function run(device, choose, useImages = false, {
+  user = '浏览并总结', preview, platform = 'android', contextBytes, recognizeText,
+} = {}) {
   const records = [],
     events = [];
   const decide = async (messages, tools, deadline, count) => {
@@ -41,6 +44,7 @@ async function run(device, choose, useImages = false, { user = '浏览并总结'
       obs,
       tools.map((t) => t.function.name),
       messages,
+      tools,
     );
     if (typeof choice === 'string') return { role: 'assistant', content: choice, tool_calls: [] };
     const [name, args] = choice;
@@ -56,10 +60,11 @@ async function run(device, choose, useImages = false, { user = '浏览并总结'
       ],
     };
   };
+  decide.contextBytes = contextBytes;
   const result = await runConversation(
     device,
-    'android:test',
-    'android',
+    platform + ':test',
+    platform,
     [{ user }],
     decide,
     new AbortController().signal,
@@ -69,9 +74,235 @@ async function run(device, choose, useImages = false, { user = '浏览并总结'
     undefined,
     useImages,
     preview,
+    recognizeText,
   );
   return { result, records, events };
 }
+
+for (const [platform, app, marker] of [
+  ['harmony', 'com.ohos.sceneboard', 'ScreenLockRootComponent'],
+  ['android', 'com.android.systemui', 'com.android.systemui:id/keyguard_status_view'],
+  ['ios', 'com.apple.springboard', 'LockScreen'],
+]) {
+  test(platform + ' lock screen stops before discovery, model, image or recording', async () => {
+    const device = phone([control(marker), control('sl_clock')]);
+    device.view.app = app;
+    device.listApps = () => assert.fail('unexpected lookup');
+    const { result, records } = await run(device, () => assert.fail('unexpected decision'), true,
+      { user: '打开小红书', platform, preview: () => assert.fail('unexpected preview') });
+    assert.equal(result.reason, 'DEVICE_LOCKED');
+    assert.equal(result.status, 'needs_review');
+    assert.equal(result.replyRequested, true);
+    assert.match(result.answer, /解锁/);
+    assert.equal(result.modelCalls, 0);
+    assert.deepEqual(records, []);
+  });
+}
+
+test('driver lock probe takes precedence over stale foreground, with native fallback when unsupported', async () => {
+  const device = phone([control('sl_clock')]);
+  device.view.app = 'com.ohos.sceneboard';
+  device.isLocked = async () => true;
+  const locked = await run(device, () => assert.fail('no decision'), false, { user: 'Open Notes' });
+  assert.match(locked.result.answer, /unlock/);
+  device.isLocked = async () => { throw Error('unsupported'); };
+  const free = await run(device, () => ['finish', { evidence: 'foreground', message: 'ok' }]);
+  assert.equal(free.result.status, 'succeeded');
+  device.view.app = 'example.clock';
+  device.view.controls.push(control('ScreenLockRootComponent'));
+  const custom = await run(device, () => ['finish', { evidence: 'foreground', message: 'ok' }]);
+  assert.equal(custom.result.status, 'succeeded');
+});
+
+test('locking between model decision and action stops before dispatch', async () => {
+  const device = phone([control('open', 'Button')]);
+  device.view.app = 'com.ohos.sceneboard';
+  const { result, records } = await run(device, () => {
+    device.view.controls = [control('MainPageView_Screen_Lock_Home')];
+    return ['swipe', { direction: 'up' }];
+  });
+  assert.equal(result.reason, 'DEVICE_LOCKED');
+  assert.equal(result.modelCalls, 1);
+  assert.deepEqual(records, []);
+});
+
+for (const [platform, name, installed] of [
+  ['harmony', '小红书', { id: 'com.xingin.xhs_hos' }],
+  ['android', '小红书', { id: 'com.xingin.xhs' }],
+  ['ios', 'Note Book', { id: 'example.Notes', name: 'Note  Book' }],
+  ['harmony', '阅读器', { id: 'example.reader', name: '阅读器' }],
+]) {
+  test(platform + ' resolves ' + name + ' locally and records a replayable identifier', async () => {
+    const device = phone([control('home', 'Button')]);
+    let lookups = 0;
+    device.listApps = async () => {
+      lookups++;
+      return [installed, { id: 'unrelated.private' }, { id: 'invalid id', name }];
+    };
+    device.launch = async (step, guard) => {
+      assert.equal(step.app, installed.id);
+      guard(step.app);
+      device.view.app = step.app;
+      return step.app;
+    };
+    device.foregroundApp = async () => device.view.app;
+    const { result, records } = await run(device, (obs, tools, messages) => {
+      assert.ok(!JSON.stringify(messages).includes('unrelated.private'));
+      if (obs.app === installed.id) return ['finish', { evidence: 'foreground', message: 'ok' }];
+      assert.ok(tools.includes('open_app_by_name'));
+      return ['open_app_by_name', { name }];
+    }, false, { user: '打开' + name, platform });
+    assert.equal(result.status, 'succeeded');
+    assert.equal(lookups, 1);
+    assert.deepEqual(records[0], { action: 'launchApp', app: installed.id, inApp: 'example.feed' });
+    await compileScript({ platform, steps: records }, platform);
+  });
+}
+
+test('duplicate display names require a choice without dispatch', async () => {
+  const device = phone([control('home')]);
+  device.listApps = async () => ['example.one', 'example.two'].map(id => ({ id, name: 'Notes' }));
+  const { result, records } = await run(device, () => ['open_app_by_name', { name: 'notes' }]);
+  assert.equal(result.reason, 'AMBIGUOUS_APP_NAME');
+  assert.equal(result.replyRequested, true);
+  assert.match(result.answer, /example\.one, example\.two/);
+  assert.deepEqual(records, []);
+});
+
+test('launch tool schema and local decoder distinguish identifiers from names before discovery', async () => {
+  const device = phone([control('home')]);
+  let reads = 0;
+  device.listApps = async () => { reads++; return [{ id: 'example.reader', name: '阅读器' }]; };
+  device.launch = async step => {
+    device.view.app = step.app;
+    return step.app;
+  };
+  device.foregroundApp = async () => device.view.app;
+  const { result, events, records } = await run(device, (obs, names, messages, tools) => {
+    if (obs.app === 'example.reader') return ['finish', { evidence: 'foreground', message: 'ok' }];
+    if (obs.lastBlocker) {
+      assert.equal(reads, 0);
+      assert.match(obs.nextDecision, /open_app_by_name/);
+      return ['open_app_by_name', { name: '阅读器' }];
+    }
+    const { observationId } = obs;
+    const schema = tools.find(t => t.function.name === 'launch_app').function.parameters.properties.app;
+    const validate = app => decode(tools, 'launch_app', JSON.stringify({ observationId, app }));
+    for (const id of ['settings', 'com.xingin.xhs_hos', 'example.App-1']) {
+      assert.match(id, new RegExp(schema.pattern));
+      assert.equal(validate(id), null);
+    }
+    for (const id of ['阅读器', 'Reader', 'a..b', '-x.y', 'a.b\n', 'a.b;cmd', 'a.b c', 'a.' + 'x'.repeat(199)])
+      assert.equal(validate(id), 'INVALID_ARGUMENTS');
+    for (const name of [' ', 'a\nb', '', 'x'.repeat(101)])
+      assert.equal(decode(tools, 'open_app_by_name', JSON.stringify({ observationId, name })), 'INVALID_ARGUMENTS');
+    return ['launch_app', { app: '阅读器' }];
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(reads, 1);
+  assert.deepEqual(events, ['INVALID_ARGUMENTS', 'dispatched', 'observed']);
+  assert.equal(records[0].app, 'example.reader');
+});
+
+test('if discovery is unavailable only a driver-verified identifier can launch', async () => {
+  const device = phone([control('home')]);
+  device.listApps = async () => { throw Error('APP_LIST_UNAVAILABLE'); };
+  const attempted = [];
+  device.launch = async step => {
+    attempted.push(step.app);
+    throw Error('APP_NOT_INSTALLED');
+  };
+  const { result, events, records } = await run(device, obs => {
+    if (!obs.lastBlocker) return ['open_app_by_name', { name: '小红书' }];
+    if (obs.lastBlocker.outcome === 'APP_NAME_UNRESOLVED') return ['launch_app', { app: 'example.reader' }];
+    return ['ask_user', { message: '请确认应用标识' }];
+  });
+  assert.equal(result.replyRequested, true);
+  assert.deepEqual(attempted, ['example.reader']);
+  assert.deepEqual(events, ['APP_NAME_UNRESOLVED', 'APP_NOT_INSTALLED']);
+  assert.deepEqual(records, []);
+});
+
+test('a missing alias and an unlisted ID cannot dispatch, and one lookup serves the turn', async () => {
+  const device = phone([control('home')]);
+  let reads = 0;
+  device.listApps = async () => { reads++; return [{ id: 'different.app' }]; };
+  const { result, records, events } = await run(device, obs => {
+    if (!obs.lastBlocker) return ['open_app_by_name', { name: '小红书' }];
+    if (obs.lastBlocker.outcome === 'APP_NAME_UNRESOLVED') return ['launch_app', { app: 'com.xingin.xhs' }];
+    return ['ask_user', { message: '请确认应用标识' }];
+  }, false, { platform: 'harmony' });
+  assert.equal(reads, 1);
+  assert.equal(result.replyRequested, true);
+  assert.deepEqual(events, ['APP_NAME_UNRESOLVED', 'APP_ID_NOT_LISTED']);
+  assert.deepEqual(records, []);
+});
+
+test('alternating dispatched actions on the same screen stop even when each has a different target', async () => {
+  const device = phone([control('a', 'Button'), control('b', 'Button', { x: 20, y: 0, width: 10, height: 10 })]);
+  const still = await frame('#202020');
+  let actions = 0;
+  device.perform = async () => { actions++; };
+  const { result, records } = await run(device, (obs, tools) => {
+    if (actions === 3) assert.match(obs.nextDecision, /not changed/);
+    if (tools.includes('report_partial')) {
+      assert.equal(obs.unchangedAfterActions, 5);
+      assert.ok(!tools.includes('tap'));
+      return ['report_partial', { message: '还是同一页。' }];
+    }
+    assert.ok(actions < 5);
+    return ['tap', { target: obs.controls[actions % 2].ref }];
+  }, false, { preview: async () => actions % 2 ? undefined : still });
+  assert.equal(result.reason, 'NO_PROGRESS');
+  assert.equal(result.status, 'needs_review');
+  assert.equal(actions, 5);
+  assert.equal(records.length, 5);
+});
+
+test('waiting repeatedly on an unchanged screen is bounded even without an earlier failure', async () => {
+  const device = phone([control('loading')]);
+  const { result, records } = await run(device, obs => {
+    assert.ok((obs.unchangedAfterActions ?? 0) <= 5);
+    return ['wait', {}];
+  });
+  assert.equal(result.reason, 'NO_PROGRESS');
+  assert.equal(result.modelCalls, 6);
+  assert.equal(records.length, 5);
+  assert.ok(records.every(step => step.action === 'pause'));
+});
+
+test('a new control at the unchanged-screen threshold restores normal navigation', async () => {
+  const device = phone([control('a', 'Button'), control('b', 'Button', { x: 20, y: 0, width: 10, height: 10 })]);
+  let actions = 0;
+  device.perform = async () => {
+    if (++actions === 5) device.view.controls = [control('next', 'Button')];
+  };
+  const { result } = await run(device, (obs, tools) => {
+    if (actions === 5) {
+      assert.equal(obs.unchangedAfterActions, undefined);
+      assert.ok(tools.includes('tap'));
+      return ['finish', { evidence: obs.controls[0].ref, message: '出现新页面。' }];
+    }
+    return ['tap', { target: obs.controls[actions % 2].ref }];
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(actions, 5);
+});
+
+test('changing preview pixels break a run of identical controls without sending images to the model', async () => {
+  const device = phone([control('a', 'Button'), control('b', 'Button', { x: 20, y: 0, width: 10, height: 10 })]);
+  const images = [await frame('#000000'), await frame('#FFFFFF')];
+  let actions = 0;
+  device.perform = async () => { actions++; };
+  const { result } = await run(device, (obs, tools, messages) => {
+    assert.equal(obs.unchangedAfterActions, undefined);
+    assert.ok(!messages.some(m => Array.isArray(m.content)));
+    if (actions === 7) return ['finish', { evidence: obs.controls[0].ref, message: 'ok' }];
+    return ['tap', { target: obs.controls[actions % 2].ref }];
+  }, false, { preview: async () => images[actions % 2] });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(actions, 7);
+});
 
 test('a comment close with an unverified outcome ends the turn after one tap', async () => {
   const device = phone([control('back_btn', 'Button')]);
@@ -89,6 +320,51 @@ function expireLaunchPoll(t) {
   let time = 0;
   t.mock.method(performance, 'now', () => (time += 10001));
 }
+
+for (const evidence of ['foreground', 'n1', 'plain reply', 'finish_visual']) {
+  test('unconfirmed app launch cannot finish with ' + evidence + ' on another screen', async t => {
+    expireLaunchPoll(t);
+    const device = phone([control('open', 'Button')]);
+    device.view.app = 'example.launcher';
+    const target = 'example.reader';
+    device.listApps = async () => [{ id: target, name: '阅读器' }];
+    device.launch = async () => target;
+    device.foregroundApp = async () => device.view.app;
+    device.screenshot = async () => frame('blue');
+    const { result, records } = await run(device, (obs, tools) => {
+      if (!obs.unconfirmedApp) return ['open_app_by_name', { name: '阅读器' }];
+      assert.equal(obs.unconfirmedApp, target);
+      const message = '已打开阅读器';
+      if (evidence === 'plain reply') return message;
+      if (evidence === 'finish_visual') {
+        if (obs.observationId === 't2') return ['inspect_screen', {}];
+        assert.ok(tools.includes('finish_visual'));
+        return ['finish_visual', { message, x: 0.5, y: 0.5 }];
+      }
+      return ['finish', { evidence, message }];
+    }, true, { user: '打开阅读器' });
+    assert.equal(result.status, 'needs_review');
+    assert.equal(result.reason, 'APP_NOT_FOREGROUND');
+    assert.match(result.answer, /example\.reader.*example\.launcher/);
+    assert.deepEqual(records, []);
+  });
+}
+
+test('navigation alone cannot resolve a launch that never reaches its target', async t => {
+  expireLaunchPoll(t);
+  const device = phone([control('open', 'Button')]);
+  device.launch = async () => 'example.reader';
+  device.foregroundApp = async () => device.view.app;
+  device.perform = async () => { device.view.app = 'example.unrelated'; };
+  const { result, records } = await run(device, obs => {
+    if (obs.observationId === 't1') return ['launch_app', { app: 'example.reader' }];
+    if (obs.observationId === 't2') return ['tap', { target: 'n1' }];
+    return ['finish', { evidence: 'foreground', message: 'Done' }];
+  }, false, { user: 'Open Reader' });
+  assert.equal(result.reason, 'APP_NOT_FOREGROUND');
+  assert.match(result.answer, /example\.reader.*example\.unrelated/);
+  assert.deepEqual(records.map(s => s.action), ['tap']);
+});
 
 test('a delayed settings launch is recorded once after its resolved app is observed', async (t) => {
   expireLaunchPoll(t);
@@ -195,6 +471,86 @@ test('malformed Harmony launch metadata allows another route without dispatching
   });
   assert.equal(result.status, 'succeeded');
   assert.deepEqual(records.map((s) => s.action), ['tap', 'check']);
+});
+
+test('first-result requests stop before submission when the driver lacks a structured layout', async () => {
+  const device = phone([
+    { ...control('query', 'TextInput'), editable: true },
+    { ...control('submit', 'Button'), labels: ['搜索'] },
+  ]);
+  for (const [user, expected] of [
+    ['输入「橘猫」然后搜索并读出第一条结果', /尚未提交/],
+    ['Enter "cats" and search. Read the first result.', /unsubmitted/],
+  ]) {
+    const { result, records } = await run(device, () => assert.fail('no model needed'), false, { user });
+    assert.equal(result.status, 'needs_review');
+    assert.equal(result.reason, 'SEARCH_LAYOUT_UNAVAILABLE');
+    assert.match(result.answer, expected);
+    assert.deepEqual(records, []);
+  }
+});
+
+for (const tokens of [4096, 8192, 1_000_000]) {
+  test('context ' + tokens + ' keeps relevant controls and exposes only usable references', async () => {
+    const contextBytes = (tokens - 1536) * 3;
+    const controls = Array.from({ length: 300 }, (_, n) => ({
+      ...control('row' + n, 'Button'), labels: [n === 299 ? '阅读器' : '普通文本' + n],
+    }));
+    const { result, records } = await run(phone(controls), (obs, names, messages, tools) => {
+      assert.ok(Buffer.byteLength(JSON.stringify([messages, tools])) <= contextBytes);
+      assert.equal(obs.dialogue.at(-1).user, '找到阅读器');
+      const refs = obs.controls.map(c => c.ref);
+      const schema = name => tools.find(t => t.function.name === name).function.parameters.properties;
+      assert.deepEqual(schema('tap').target.enum, refs);
+      assert.deepEqual(schema('finish').evidence.enum, ['foreground', ...refs]);
+      if (tokens === 1_000_000) assert.equal(refs.length, 300);
+      else {
+        assert.ok(refs.length > 0 && refs.length < 300);
+        assert.equal(obs.contextTrimmed, true);
+        assert.equal(decode(tools, 'tap', JSON.stringify({ observationId: obs.observationId, target: 'n300' })), 'INVALID_ARGUMENTS');
+      }
+      return ['finish', { evidence: obs.controls.find(c => c.label === '阅读器').ref, message: '已找到' }];
+    }, false, { user: '找到阅读器', contextBytes });
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.modelCalls, 1);
+    assert.equal(records[0].id, 'row299');
+  });
+}
+
+test('dense screens preserve the latest receipt and unmet launch goal in an 8192-token context', async t => {
+  expireLaunchPoll(t);
+  const contextBytes = (8192 - 1536) * 3;
+  const device = phone(Array.from({ length: 300 }, (_, n) => control('field' + n, 'Button')));
+  device.launch = async () => 'example.reader';
+  device.foregroundApp = async () => device.view.app;
+  const { result } = await run(device, (obs, _names, messages, tools) => {
+    assert.ok(Buffer.byteLength(JSON.stringify([messages, tools])) <= contextBytes);
+    if (obs.observationId === 't1') return ['launch_app', { app: 'example.reader' }];
+    assert.equal(obs.unconfirmedApp, 'example.reader');
+    assert.equal(obs.lastBlocker.outcome, 'APP_NOT_FOREGROUND');
+    const receipt = messages.find(m => m.role === 'tool');
+    assert.equal(JSON.parse(receipt.content).outcome, 'APP_NOT_FOREGROUND');
+    assert.equal(messages.find(m => m.role === 'assistant').tool_calls[0].id, receipt.tool_call_id);
+    return ['finish', { message: 'Done', evidence: 'foreground' }];
+  }, false, { contextBytes, user: 'Open Reader' });
+  assert.equal(result.modelCalls, 2);
+  assert.equal(result.reason, 'APP_NOT_FOREGROUND');
+});
+
+test('an oversized image falls back to local OCR without offering blind visual actions', async () => {
+  const device = phone();
+  const image = await sharp({ create: { width: 800, height: 1600, channels: 3, background: 'white' } }).png().toBuffer();
+  device.screenshot = async () => image;
+  const recognizeText = async () => [{ text: '阅读器', confidence: 1, x: 0.5, y: 0.5 }];
+  const { result, records } = await run(device, (obs, names, messages) => {
+    assert.equal(names.includes('tap_visual'), false);
+    assert.equal(names.includes('finish_visual'), false);
+    assert.equal(messages.some(m => Array.isArray(m.content)), false);
+    return ['finish', { evidence: obs.screenText[0].ref, message: '已找到' }];
+  }, true, { contextBytes: (4096 - 1536) * 3, recognizeText });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.modelCalls, 1);
+  assert.equal(records[0].action, 'checkScreenText');
 });
 
 test('a late toolbar icon is offered ahead of layout wrappers', async () => {

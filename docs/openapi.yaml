@@ -71,6 +71,25 @@ paths:
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '500': {$ref: '#/components/responses/Error500'}
+  /api/local/stop-if-idle:
+    post:
+      operationId: stopIdleDesktopService
+      tags: [Service]
+      summary: "Stop an idle, desktop-managed loopback service for a local build update"
+      x-omu-permission: '*'
+      parameters:
+      - name: X-OMU-Instance
+        in: header
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '204': {description: "Idle desktop service is shutting down."}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
   /api/devices:
     get:
       operationId: listDevices
@@ -306,6 +325,13 @@ paths:
         in: query
         description: "Filter by current status."
         schema: {$ref: '#/components/schemas/RunStatus'}
+      - name: view
+        in: query
+        description: Workbench includes chat, agent and script runs. Scripts includes agent and script runs.
+        schema: {type: string, enum: [workbench, scripts]}
+      - name: activeOnly
+        in: query
+        schema: {type: boolean}
       responses:
         '200':
           description: "Query succeeded."
@@ -792,6 +818,37 @@ paths:
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
         '500': {$ref: '#/components/responses/Error500'}
+  /api/conversations/{conversationId}/turns:
+    get:
+      operationId: listTurns
+      tags: [Conversations]
+      summary: "List durable chat turns newest first"
+      x-omu-permission: conversations:read
+      parameters:
+      - name: conversationId
+        in: path
+        description: "Target resource identifier."
+        required: true
+        schema: {type: string, format: uuid}
+      - name: cursor
+        in: query
+        description: "Opaque pagination cursor from the previous query."
+        schema: {type: string}
+      - name: limit
+        in: query
+        description: "Number of results per page."
+        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      responses:
+        '200':
+          description: "Query succeeded."
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TurnPage'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
   /api/conversations/{conversationId}/recording:
     get:
       operationId: downloadConversationRecording
@@ -945,6 +1002,10 @@ components:
       type: object
       required: [kinds, drivers, modelProfiles, limits]
       properties:
+        version: {type: string}
+        buildId: {type: string}
+        protocolVersion: {type: integer, minimum: 1}
+        desktopManaged: {type: boolean}
         kinds:
           type: array
           items: {$ref: '#/components/schemas/Kind'}
@@ -1888,6 +1949,9 @@ components:
         kind: {type: string, const: capture}
         observedAt: {type: string, format: date-time}
         stable: {type: boolean}
+        blockedReason:
+          type: string
+          description: A readable frame can still be blocked for actions, e.g. DEVICE_LOCKED.
         width: {type: integer, minimum: 1}
         height: {type: integer, minimum: 1}
         rotation: {type: number}
@@ -2245,6 +2309,31 @@ components:
         items:
           type: array
           items: {$ref: '#/components/schemas/Conversation'}
+        nextCursor: {type: string}
+      additionalProperties: false
+    TurnPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [turn, runId, user, status, startedAt]
+            properties:
+              turn: {type: integer, minimum: 1}
+              runId: {type: string, format: uuid}
+              user: {type: string}
+              assistant: {type: string}
+              replyRequested: {type: boolean}
+              reason: {type: string}
+              status:
+                oneOf:
+                - {$ref: '#/components/schemas/RunStatus'}
+                - {const: unknown}
+              startedAt: {type: string, format: date-time}
+              finishedAt: {type: string, format: date-time}
+            additionalProperties: false
         nextCursor: {type: string}
       additionalProperties: false
     MessagePage:

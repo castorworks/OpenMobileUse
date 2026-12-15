@@ -10,11 +10,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { apiDocument, header, matchOperation, operationBody, operationIds, operationParameters } from './api-contract.js';
-import { ApiData, ApiError, canUseDevice, hasPermission, requireDevice, requirePermission, type Grant, type Principal } from './api-data.js';
+import { ApiData, ApiError, canUseDevice, hasPermission, historyAccess, requireDevice, requirePermission, type Grant, type Principal } from './api-data.js';
 import { modelConfig } from './chat.js';
 import { apiStateDirectory, localConnectionFile, localInstanceHeader } from './local-connection.js';
 import { detectLocalOllama } from './local-model.js';
 import { compileScript } from './run.js';
+import type { HistoryFilter } from './history-query.js';
 import { RunService, type RunRequest, type RunServiceOptions } from './run-service.js';
 import { readScriptEnvelope } from './script.js';
 
@@ -67,8 +68,7 @@ async function clearConnection(directory: string, instanceId: string) {
   }
 }
 
-function paginate<T>(items: T[], fields: Fields, scope: string, key: (item: T) => string, ascending = false) {
-  const limit = Number(fields.limit ?? 50);
+function pageCursor(fields: Fields, scope: string) {
   let after: string | undefined;
   if (fields.cursor !== undefined) {
     try {
@@ -79,9 +79,26 @@ function paginate<T>(items: T[], fields: Fields, scope: string, key: (item: T) =
       throw new ApiError(400, 'INVALID_CURSOR');
     }
   }
-  const compare = (a: string, b: string) => (a === b ? 0 : (a < b ? -1 : 1) * (ascending ? 1 : -1));
-  const filtered = items.filter((item) => after === undefined || compare(key(item), after) > 0)
-    .sort((a, b) => compare(key(a), key(b)));
+  return after;
+}
+
+function sequenceCursor(fields: Fields, scope: string) {
+  const after = pageCursor(fields, scope);
+  if (after === undefined) return;
+  if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) throw new ApiError(400, 'INVALID_CURSOR');
+  return Number(after);
+}
+
+function historyPage(fields: Fields, scope: string): Pick<HistoryFilter, 'limit' | 'before'> {
+  const key = pageCursor(fields, scope);
+  const parts = key?.split('/');
+  if (parts && (parts.length !== 2 || !parts[1] || !Number.isFinite(Date.parse(parts[0]))))
+    throw new ApiError(400, 'INVALID_CURSOR');
+  return { limit: Number(fields.limit ?? 50) + 1, before: parts && [parts[0], parts[1]] };
+}
+
+function pageResult<T>(filtered: T[], fields: Fields, scope: string, key: (item: T) => string) {
+  const limit = Number(fields.limit ?? 50);
   const selected = filtered.slice(0, limit);
   return {
     items: selected,
@@ -89,6 +106,14 @@ function paginate<T>(items: T[], fields: Fields, scope: string, key: (item: T) =
       Buffer.from(JSON.stringify([scope, key(selected[selected.length - 1])])).toString('base64url') : undefined,
   };
 }
+function paginate<T>(items: T[], fields: Fields, scope: string, key: (item: T) => string, ascending = false) {
+  const after = pageCursor(fields, scope);
+  const compare = (a: string, b: string) => (a === b ? 0 : (a < b ? -1 : 1) * (ascending ? 1 : -1));
+  const filtered = items.filter((item) => after === undefined || compare(key(item), after) > 0)
+    .sort((a, b) => compare(key(a), key(b)));
+  return pageResult(filtered, fields, scope, key);
+}
+
 const newest = (item: { createdAt: string; id: string }) => item.createdAt + '/' + item.id;
 const byId = (item: { id: string }) => item.id;
 
@@ -112,7 +137,7 @@ function requireRunAccess(data: ApiData, runs: RunService, grant: Grant, id: str
   const owner = runs.getRunOwner(id);
   if (owner === undefined || (owner !== grant.subject && !hasPermission(grant, '*')))
     throw new ApiError(404, 'RUN_NOT_FOUND');
-  const run = runs.getRun(id);
+  const run = runs.runHead(id);
   if (!canUseDevice(grant, run.deviceId)) throw new ApiError(404, 'RUN_NOT_FOUND');
   // Observe the current permissions for SSE sessions and token revocation.
   if (!data.currentGrant(grant)) throw new ApiError(401, 'UNAUTHORIZED');
@@ -142,9 +167,12 @@ async function streamEvents(data: ApiData, runs: RunService, context: RouteConte
         if (!response.write('id: ' + event.sequence + '\nevent: ' + event.type +
           '\ndata: ' + JSON.stringify(event) + '\n\n')) await once(response, 'drain', { signal: controller.signal });
       }
-      const run = runs.getRun(id);
-      if (terminal.has(run.status) && after >= run.lastEventId) break;
-      if (batch.items.length < 200) {
+      // The event cursor is authoritative. Do not read result payloads or
+      // artifact metadata (or query empty batches) on every idle heartbeat.
+      while (true) {
+        const head = runs.runHead(id);
+        if (head.lastEventId > after) break;
+        if (terminal.has(head.status) || !data.currentGrant(grant)) return;
         if (Date.now() - lastHeartbeat >= 15000) {
           response.write(': keep-alive\n\n');
           lastHeartbeat = Date.now();
@@ -174,6 +202,7 @@ export interface ApiServerOptions {
   profiles?: RunServiceOptions['profiles'];
   limits?: RunServiceOptions['limits'];
   announceLocalConnection?: boolean;
+  desktopManaged?: boolean;
   logger?: (record: { method: string; operation?: string; status: number; subject?: string; durationMs: number }) => void;
 }
 
@@ -200,6 +229,9 @@ export async function createApiServer(options: ApiServerOptions) {
     instanceLock.close();
     throw error;
   }
+  let inFlight = 0;
+  let announcedUrl: string | undefined;
+  let closing: Promise<void> | undefined;
   let draining = false;
   let ready = false;
 
@@ -238,6 +270,9 @@ export async function createApiServer(options: ApiServerOptions) {
       beginConversation(principal, request, runId) {
         return data.beginConversation(grantFor(principal), request, runs.getDevice(request.deviceId), runId);
       },
+      conversationDialogue(principal, id, turn, contextBytes) {
+        return data.conversationDialogue(grantFor(principal), id, turn, contextBytes);
+      },
       recordConversationStep(change) {
         data.recordConversationStep(change);
       },
@@ -262,7 +297,18 @@ export async function createApiServer(options: ApiServerOptions) {
       send(200, { status: 'ok' });
     },
     openApiDocument: ({ send }) => send(200, apiDocument),
-    getCapabilities: ({ send }) => send(200, runs.capabilities()),
+    getCapabilities: ({ send }) => send(200, {
+      ...runs.capabilities(), desktopManaged: !!options.desktopManaged && !!announcedUrl,
+    }),
+    stopIdleDesktopService({ grant, parameters, request, send }) {
+      if (!options.desktopManaged || !announcedUrl || request.headers.origin ||
+          grant?.subject !== 'desktop-local' || !grant.devices.includes('*') || parameters[localInstanceHeader] !== instanceId)
+        throw new ApiError(403, 'FORBIDDEN');
+      if (inFlight !== 1 || !runs.beginIdleShutdown()) throw new ApiError(409, 'SERVICE_BUSY');
+      draining = true;
+      send(204);
+      setImmediate(() => { void close().catch(() => {}); });
+    },
     async listDevices({ grant, parameters, send }) {
       const items = (await runs.listDevices(parameters.refresh === true)).filter((item) => canUseDevice(grant!, item.id));
       send(200, paginate(items, parameters, 'devices', byId, true));
@@ -293,13 +339,21 @@ export async function createApiServer(options: ApiServerOptions) {
       send(terminal.has(summary.status) ? 200 : 202, summary, { Location: '/api/runs/' + summary.id });
     },
     listRuns({ grant, parameters, send }) {
-      const items = runs.listRuns().filter((item) =>
-        canUseDevice(grant!, item.deviceId) && (hasPermission(grant!, '*') || runs.getRunOwner(item.id) === grant!.subject) &&
-        (!parameters.deviceId || parameters.deviceId === item.deviceId) && (!parameters.status || parameters.status === item.status));
-      send(200, paginate(items, parameters, 'runs/' + (parameters.deviceId ?? '') + '/' + (parameters.status ?? ''), newest));
+      const scope = 'runs/' + (parameters.deviceId ?? '') + '/' + (parameters.status ?? '') +
+        (parameters.view || parameters.activeOnly ? '/' + (parameters.view ?? '') + '/' + !!parameters.activeOnly : '');
+      const items = runs.listRuns({
+        ...historyAccess(grant!), ...historyPage(parameters, scope),
+        deviceId: parameters.deviceId as string | undefined,
+        status: parameters.status as string | undefined,
+        view: parameters.view as 'scripts' | 'workbench' | undefined,
+        activeOnly: parameters.activeOnly === true,
+      });
+      send(200, pageResult(items, parameters, scope, newest));
     },
     getRun({ grant, parameters, send }) {
-      const run = requireRunAccess(data, runs, grant!, String(parameters.runId));
+      const id = String(parameters.runId);
+      requireRunAccess(data, runs, grant!, id);
+      const run = runs.getRun(id);
       send(200, hasPermission(grant!, 'artifacts:read') ? run : { ...run, artifacts: [] });
     },
     async cancelRun({ grant, parameters, send }) {
@@ -330,8 +384,9 @@ export async function createApiServer(options: ApiServerOptions) {
       send(200, result.data, { 'Content-Type': result.mediaType });
     },
     listScripts({ grant, parameters, send }) {
-      send(200, paginate(data.listScripts(grant!, parameters.includeArchived === true), parameters,
-        'scripts/' + Boolean(parameters.includeArchived), newest));
+      const scope = 'scripts/' + Boolean(parameters.includeArchived);
+      const items = data.listScripts(grant!, parameters.includeArchived === true, historyPage(parameters, scope));
+      send(200, pageResult(items, parameters, scope, newest));
     },
     async createScript({ grant, body, send }) {
       const input = body as { title: string; source: string; script?: unknown; runId?: string; artifactId?: string;
@@ -372,7 +427,9 @@ export async function createApiServer(options: ApiServerOptions) {
     },
     listConversations({ grant, parameters, send }) {
       const deviceId = parameters.deviceId === undefined ? undefined : String(parameters.deviceId);
-      send(200, paginate(data.listConversations(grant!, deviceId), parameters, 'conversations/' + (deviceId ?? ''), newest));
+      const scope = 'conversations/' + (deviceId ?? '');
+      const items = data.listConversations(grant!, deviceId, historyPage(parameters, scope));
+      send(200, pageResult(items, parameters, scope, newest));
     },
     createConversation({ grant, body, send }) {
       const input = body as { deviceId: string; title?: string; sourceScriptId?: string; sourceScriptETag?: string };
@@ -398,8 +455,16 @@ export async function createApiServer(options: ApiServerOptions) {
     },
     listMessages({ grant, parameters, send }) {
       const id = String(parameters.conversationId);
-      send(200, paginate(data.listMessages(grant!, id), parameters, 'messages/' + id,
-        (item) => String(item.sequence).padStart(16, '0'), true));
+      const scope = 'messages/' + id;
+      const items = data.listMessages(grant!, id, sequenceCursor(parameters, scope), Number(parameters.limit ?? 50) + 1);
+      send(200, pageResult(items, parameters, scope, item => String(item.sequence).padStart(16, '0')));
+    },
+    listTurns({ grant, parameters, send }) {
+      const id = String(parameters.conversationId);
+      const scope = 'turns/' + id;
+      const items = data.listTurns(grant!, id, sequenceCursor(parameters, scope) ?? Number.MAX_SAFE_INTEGER,
+        Number(parameters.limit ?? 50) + 1);
+      send(200, pageResult(items, parameters, scope, item => String(item.turn)));
     },
     downloadConversationRecording({ grant, parameters, send }) {
       send(200, data.conversationRecording(grant!, String(parameters.conversationId), parameters.throughTurn as number | undefined));
@@ -410,6 +475,17 @@ export async function createApiServer(options: ApiServerOptions) {
     throw new Error('API_CONTRACT_ROUTING_MISMATCH');
 
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
+    inFlight++;
+    // A response (especially a PNG) may still be flushing after its handler
+    // returns. A disconnected client can also leave an async handler running.
+    let handled = false, flushed = false;
+    const complete = () => {
+      if (flushed) return;
+      flushed = true;
+      if (handled) inFlight--;
+    };
+    response.once('finish', complete);
+    response.once('close', complete);
     const started = Date.now();
     const method = request.method ?? 'GET';
     let operationId: string | undefined;
@@ -424,6 +500,7 @@ export async function createApiServer(options: ApiServerOptions) {
       response.end(body === undefined || Buffer.isBuffer(body) ? body : JSON.stringify(body));
     };
     try {
+      if (draining) throw new ApiError(503, 'SERVICE_DRAINING');
       const origin = header(request, 'origin');
       if (origin) {
         if (!options.origins?.includes(origin)) throw new ApiError(403, 'ORIGIN_FORBIDDEN');
@@ -471,6 +548,8 @@ export async function createApiServer(options: ApiServerOptions) {
         detail: status !== 500 && issue.message !== code ? issue.message : undefined,
       }, headers);
     } finally {
+      handled = true;
+      if (flushed) inFlight--;
       request.resume();
       options.logger?.({ method, operation: operationId, status: response.statusCode, subject: grant?.subject, durationMs: Date.now() - started });
     }
@@ -478,7 +557,6 @@ export async function createApiServer(options: ApiServerOptions) {
 
   const server = options.tls ? httpsServer(options.tls, handle) : httpServer(handle);
   server.requestTimeout = 30_000;
-  let announcedUrl: string | undefined;
   try {
     await new Promise<void>((done, reject) => {
       server.once('error', reject);
@@ -506,26 +584,26 @@ export async function createApiServer(options: ApiServerOptions) {
     throw error;
   }
 
-  let closing: Promise<void> | undefined;
+  function close() {
+    return closing ??= (async () => {
+      draining = true;
+      const stopped = new Promise<void>((done) => server.close(() => done()));
+      try {
+        await runs.close();
+      } finally {
+        server.closeAllConnections();
+        await stopped;
+        if (announcedUrl) await clearConnection(options.directory, instanceId);
+        try { data.close(); }
+        finally { instanceLock.close(); }
+      }
+    })();
+  }
   return {
     server,
     url: announcedUrl ?? (options.tls ? 'https://' : 'http://') + (host.includes(':') ? '[' + host + ']' : host) +
       ':' + (server.address() as { port: number }).port,
-    close() {
-      return closing ??= (async () => {
-        draining = true;
-        const stopped = new Promise<void>((done) => server.close(() => done()));
-        try {
-          await runs.close();
-        } finally {
-          server.closeAllConnections();
-          await stopped;
-          if (announcedUrl) await clearConnection(options.directory, instanceId);
-          try { data.close(); }
-          finally { instanceLock.close(); }
-        }
-      })();
-    },
+    close,
   };
 }
 
@@ -537,7 +615,7 @@ function profilesFromEnvironment() {
   if (configuredKey) privateVariables.add(configuredKey);
   try {
     if (raw !== undefined) {
-      type Entry = { id: string; baseURL?: string; model?: string; apiKeyEnv?: string; allowsImages?: boolean };
+      type Entry = Parameters<typeof modelConfig>[0] & { id: string; allowsImages?: boolean };
       let entries: unknown;
       try { entries = JSON.parse(raw); }
       catch { throw new ApiError(400, 'INVALID_MODEL_PROFILES'); }
@@ -556,8 +634,10 @@ function profilesFromEnvironment() {
       return profiles;
     }
     if (process.env.OMU_MODEL_BASE_URL || process.env.OMU_MODEL || process.env.DEEPSEEK_API_KEY || configuredKey) {
+      const tokens = process.env.OMU_MODEL_CONTEXT_TOKENS;
       const config = modelConfig({
         baseURL: process.env.OMU_MODEL_BASE_URL, model: process.env.OMU_MODEL, apiKeyEnv: configuredKey,
+        contextTokens: tokens === undefined ? undefined : Number(tokens),
       });
       if (config.keyEnv) privateVariables.add(config.keyEnv);
       return [{ id: 'default', allowsImages: process.env.OMU_ALLOW_MODEL_IMAGES === 'true', config }];
@@ -609,7 +689,7 @@ export async function serveFromArgs(args: string[]) {
   const service = await createApiServer({
     directory: apiStateDir(values['state-dir']), lockDirectory: sharedStateDir(),
     host: values.host ?? process.env.OMU_API_HOST, port, bootstrapToken, profiles,
-    announceLocalConnection: true,
+    announceLocalConnection: true, desktopManaged: process.env.OMU_DESKTOP_MANAGED === '1',
     driverOptions: { appiumMode, appiumUrl: values['appium-url'] ?? process.env.OMU_APPIUM_URL },
     limits: limitsFromEnvironment(),
     logger: process.env.OMU_API_LOG_REQUESTS === 'true' ? (entry) => console.error(JSON.stringify(entry)) : undefined,

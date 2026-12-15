@@ -57,6 +57,13 @@ test('an already paused player is verified without a toggle', async () => {
   assert.equal(phoneDevice.clicks.length, 0);
 });
 
+test('a locked phone showing a stale video frame cannot be tapped on replay', async () => {
+  const device = phone([playing]);
+  device.isLocked = async () => true;
+  await assert.rejects(pauseVideoCenter(device, identity, playing, item(), signal), /DEVICE_LOCKED/);
+  assert.equal(device.clicks.length, 0);
+});
+
 test('a sheet covering a still-visible player or a switch of work blocks dispatch', async () => {
   assert.equal(readVideoPlayer(sheet), undefined);
   const systemOverlay = frame({ overlay: '<node class="android.view.View" package="android" bounds="[0,140][200,400]"/>' });

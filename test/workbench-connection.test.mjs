@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { ApiError } from '../dist/api-client.js';
+import { serviceVersion } from '../dist/service-version.js';
 import { Preferences } from '../desktop/preferences.mjs';
 import { Workbench } from '../desktop/workbench.mjs';
 
@@ -118,6 +119,42 @@ test('Explicit environment and previously saved addresses remain manual, includi
   await bench.checkLocal();
   assert.equal(bench.config().mode, 'custom');
   assert.equal(bench.config().connectionStatus, 'online');
+  assert.equal(bench.config().serviceWarning, undefined);
+});
+
+test('Automatic services report build skew without disconnecting, and clear the warning after an upgrade', async t => {
+  const { directory } = await settingsDir(t);
+  const prefs = new Preferences(tokenStore);
+  await prefs.load();
+  let version = {};
+  const warnings = [];
+  const bench = new Workbench(event => {
+    if (event.type === 'connection') warnings.push(event.config.serviceWarning);
+  }, {
+    preferences: prefs,
+    ensureLocalService: async () => ({ baseURL: autoAddress, token: autoToken, stateDirectory: join(directory, 'api') }),
+    createClient: () => ({
+      async json(path) {
+        if (path.startsWith('/api/devices?')) return { items: [] };
+        return { ...version, drivers: [], modelProfiles: [] };
+      },
+    }),
+  });
+  t.after(() => bench.shutdown());
+  await bench.devices();
+  assert.equal(warnings.at(-1), 'SERVICE_VERSION_UNKNOWN');
+  version = { ...serviceVersion, buildId: 'old-build' };
+  await bench.devices();
+  assert.equal(warnings.at(-1), 'SERVICE_BUILD_MISMATCH');
+  assert.equal(bench.config().connectionStatus, 'online');
+  version = { ...serviceVersion, protocolVersion: 50 };
+  const checks = await bench.diagnoseService();
+  assert.equal(warnings.at(-1), 'SERVICE_PROTOCOL_MISMATCH');
+  assert.ok(checks.some(check => check.status === 'SERVICE_PROTOCOL_MISMATCH'));
+  version = serviceVersion;
+  await bench.devices();
+  assert.equal(warnings.at(-1), undefined);
+  assert.equal(bench.config().connectionStatus, 'online');
 });
 
 test('An unavailable keychain keeps the automatic credential in memory alone', async (t) => {
@@ -148,6 +185,7 @@ test('Automatic startup coalesces requests and recovers a crashed service withou
     ensureLocalService: async (settings, options) => {
       assert.equal(options.secure, tokenStore);
       assert.ok(!options.signal.aborted);
+      assert.equal(options.allowUpgrade, starts === 0);
       if (++starts === 2) assert.equal(settings.clientConfig().stateDirectory, stateDirectory);
       return { baseURL: connectedAddress, token: autoToken, stateDirectory };
     },

@@ -1,8 +1,9 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const deepseek = 'https://api.deepseek.com';
+const maxReplyTokens = 1536;
 export function modelConfig(
-  options: { baseURL?: string; model?: string; apiKeyEnv?: string },
+  options: { baseURL?: string; model?: string; apiKeyEnv?: string; contextTokens?: number },
   env = process.env,
 ) {
   const base = new URL(options.baseURL ?? deepseek);
@@ -21,7 +22,11 @@ export function modelConfig(
     throw new Error('Missing model credential environment variable: ' + keyEnv);
   const model = options.model ?? 'deepseek-flash';
   if (!model.trim()) throw new Error('Empty model ID');
-  return { model, baseURL, keyEnv, key: keyEnv ? env[keyEnv] : undefined };
+  const { contextTokens } = options;
+  if (contextTokens !== undefined && (!Number.isSafeInteger(contextTokens) || contextTokens <= maxReplyTokens))
+    throw new Error('Invalid model context size');
+  return { model, baseURL, keyEnv, key: keyEnv ? env[keyEnv] : undefined,
+    ...(contextTokens === undefined ? {} : { contextTokens }) };
 }
 
 type Call = { id: string; type: 'function'; function: { name: string; arguments: string } };
@@ -48,7 +53,7 @@ export interface Tool {
       type: 'object';
       properties: Record<
         string,
-        | { type: 'string'; enum?: string[]; maxLength?: number }
+        | { type: 'string'; enum?: string[]; maxLength?: number; pattern?: string }
         | { type: 'number'; minimum: 0; maximum: 1 }
       >;
       required: string[];
@@ -56,12 +61,38 @@ export interface Tool {
     };
   };
 }
-export type Decide = (
-  messages: Message[],
-  tools: Tool[],
-  deadline: number,
-  count: () => void,
-) => Promise<Reply>;
+export interface Decide {
+  (messages: Message[], tools: Tool[], deadline: number, count: () => void): Promise<Reply>;
+  contextBytes?: number;
+}
+
+export type PromptImage = { url: string; text: string; width: number; height: number };
+
+function imageMessage(text: string, url: string): Message {
+  return {
+    role: 'user',
+    content: [{ type: 'text', text }, { type: 'image_url', image_url: { url } }],
+  };
+}
+
+// Charge for the image at model resolution, not the base64 transport encoding.
+// Tile cost is a host-side estimate. The endpoint controls actual tokenization.
+function prompt(system: string, current: object, tools: Tool[], image?: PromptImage) {
+  const first: Message = { role: 'system', content: system };
+  const last: Message = { role: 'user', content: JSON.stringify(current) };
+  const messages: Message[] = [first, last];
+  let vision = 0;
+  if (image) {
+    messages.push(imageMessage(image.text, ''));
+    const tiles = Math.ceil(image.width / 512) * Math.ceil(image.height / 512);
+    vision = (128 + tiles * 256) * 3;
+  }
+  return { first, last, bytes: Buffer.byteLength(JSON.stringify([messages, tools])) + vision };
+}
+
+export function promptBytes(system: string, current: object, tools: Tool[], image?: PromptImage) {
+  return prompt(system, current, tools, image).bytes;
+}
 
 // Keep assistant calls, reasoning, and their tool results as one group when pruning.
 export function messagesFor(
@@ -70,19 +101,35 @@ export function messagesFor(
   current: object,
   tools: Tool[],
   limit: number | { historyBytes: number } = 32000,
+  image?: PromptImage,
 ) {
-  const first: Message = { role: 'system', content: system };
-  const last: Message = { role: 'user', content: JSON.stringify(current) };
-  const maxBytes =
-    typeof limit === 'number'
-      ? limit
-      : Buffer.byteLength(JSON.stringify([[first, last], tools])) + limit.historyBytes;
-  while (true) {
-    const messages = [first, ...history.flat(), last];
-    if (Buffer.byteLength(JSON.stringify([messages, tools])) <= maxBytes) return messages;
-    if (!history.length) throw new Error('CONTEXT_BUDGET');
-    history.shift();
+  const { first, last, bytes } = prompt(system, current, tools, image);
+  let remaining = typeof limit === 'number'
+    ? limit - bytes
+    : limit.historyBytes;
+  // Replacing a group's array brackets with a message separator saves one byte.
+  const groupBytes = (group: Message[]) => Buffer.byteLength(JSON.stringify(group)) - 1;
+  const latest = history.length ? groupBytes(history[history.length - 1]) : 0;
+  if (typeof limit === 'number' && remaining < latest && 'dialogue' in current && Array.isArray(current.dialogue)) {
+    // Prioritize the latest request and tool result over older dialogue nested in the user message.
+    const turns = current.dialogue;
+    let start = 0;
+    while (remaining < latest && start < turns.length - 1) {
+      remaining += Buffer.byteLength(JSON.stringify(JSON.stringify(turns[start++]))) - 1;
+    }
+    last.content = JSON.stringify({ ...current, dialogue: turns.slice(start) });
   }
+  if (remaining < 0) throw new Error('CONTEXT_BUDGET');
+  let start = history.length;
+  while (start > 0) {
+    remaining -= start === history.length ? latest : groupBytes(history[start - 1]);
+    if (remaining < 0) break;
+    start--;
+  }
+  history.splice(0, start);
+  const messages = [first, ...history.flat(), last];
+  if (image) messages.push(imageMessage(image.text, image.url));
+  return messages;
 }
 export type History = Message[][];
 export function remember(history: History, observation: object, reply: Reply, results: string[]) {
@@ -151,26 +198,28 @@ function parseReply(
   };
 }
 export function chatClient(
-  config: ReturnType<typeof modelConfig> & { requestTimeoutMs?: number; maxRetries?: number },
+  config: ReturnType<typeof modelConfig> & { requestTimeoutMs?: number | ((bytes: number) => number); maxRetries?: number },
   transport: typeof fetch = fetch,
   onServedModel?: (model: string) => void,
   cancellation?: AbortSignal,
   allowText = false,
 ): Decide {
   const maxRetries = config.maxRetries ?? 2;
-  return async (messages, tools, deadline, count) => {
+  const decide: Decide = async (messages, tools, deadline, count) => {
     const body = JSON.stringify({
       model: config.model,
       messages,
       tools,
       stream: false,
-      max_tokens: 1536,
+      max_tokens: maxReplyTokens,
     });
+    const requestTimeoutMs = typeof config.requestTimeoutMs === 'function'
+      ? config.requestTimeoutMs(Buffer.byteLength(body)) : config.requestTimeoutMs;
     for (let attempt = 0; ; attempt++) {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('TIME_BUDGET');
       if (cancellation?.aborted) throw new Error('CANCELLED');
-      const timeoutMs = Math.min(remaining, config.requestTimeoutMs ?? remaining);
+      const timeoutMs = Math.min(remaining, requestTimeoutMs ?? remaining);
       const timeout = AbortSignal.timeout(timeoutMs);
       const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
       let res: Response | undefined;
@@ -228,4 +277,7 @@ export function chatClient(
       }
     }
   };
+  // Estimate text at three UTF-8 bytes per token. The provider applies its own tokenizer.
+  if (config.contextTokens) decide.contextBytes = (config.contextTokens - maxReplyTokens) * 3;
+  return decide;
 }

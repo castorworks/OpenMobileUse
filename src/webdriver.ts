@@ -1,10 +1,12 @@
 import { bluetoothDefinition } from './bluetooth-task.js';
+import { verifyForeground } from './action-executor.js';
 import { commentCloseTarget, commentTapPoint, commentVideo, verifyCommentClose, type CommentVideo } from './comment-panel.js';
 import { adbPath, run } from './host.js';
 import { nodeXPath, parseXmlLayout, xmlControls } from './native-layout.js';
 import { isTransientObservation, reason } from './observation.js';
 import {
   cardPoint,
+  checkDeviceLock,
   containsPoint,
   guardObservation,
   isAppIdentifier,
@@ -12,15 +14,15 @@ import {
   pointInView,
   resolveControl,
   screenAvailable,
-  verifyForeground,
   visibleCenter,
   type Bounds,
   type Control,
+  type InstalledApp,
   type LaunchStep,
   type Selector,
   type Step,
   type View as StepView,
-} from './steps.js';
+} from './step-model.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Device, Move, Screen } from './navigation.js';
 import { ActionRejected, type Dispatch } from './session.js';
@@ -329,6 +331,8 @@ export class WebDriver implements Device {
     if (platform === 'android' && idleTimeout !== undefined)
       caps['appium:settings[waitForIdleTimeout]'] = idleTimeout;
     if (mode === 'foreground' || options.disableAutoLaunch) caps['appium:autoLaunch'] = false;
+    // UiAutomator2 otherwise attempts to unlock the phone during session setup.
+    if (platform === 'android') caps['appium:skipUnlock'] = true;
     if (platform === 'ios') {
       if (mode === 'settings') caps['appium:bundleId'] = iosSettings;
       // Foreground visual taps use positive XCTest hit testing before calibrating an icon.
@@ -369,6 +373,33 @@ export class WebDriver implements Device {
   private mobile<T>(name: string, args: object = {}) {
     return request<T>(this.url + '/execute/sync', 'POST', { script: 'mobile: ' + name, args: [args] });
   }
+  async isLocked() {
+    return (await this.mobile<unknown>('isLocked')) === true;
+  }
+  async listApps(): Promise<InstalledApp[]> {
+    // XCUITest defaults to user apps only. Request both kinds from the
+    // installation proxy, restricting the response to identifiers and names.
+    const options = this.platform === 'ios' ? {
+      applicationType: 'Any',
+      returnAttributes: ['CFBundleIdentifier', 'CFBundleDisplayName', 'CFBundleName'],
+    } : { user: 'current' };
+    type AppInfo = { CFBundleDisplayName?: string; CFBundleName?: string };
+    const result = await this.mobile<Record<string, AppInfo> | string[]>('listApps', options);
+    const apps: InstalledApp[] = [];
+    if (Array.isArray(result)) {
+      // Older UiAutomator2 drivers return just the package names.
+      for (const id of new Set(result)) if (isAppIdentifier(id)) apps.push({ id });
+    } else if (result && typeof result === 'object') {
+      for (const [id, info] of Object.entries(result)) {
+        if (!isAppIdentifier(id) || !info || typeof info !== 'object') continue;
+        const name = [info.CFBundleDisplayName, info.CFBundleName]
+          .find((label) => typeof label === 'string' && label.trim())?.trim();
+        apps.push(name ? { id, name } : { id });
+      }
+    }
+    if (!apps.length) throw Error('APP_LIST_UNAVAILABLE');
+    return apps;
+  }
   async foregroundApp() {
     const app =
       this.platform === 'ios'
@@ -397,6 +428,7 @@ export class WebDriver implements Device {
     ]);
     const [app, activity] = component.split('/');
     if (!isAppIdentifier(app) || !activity || app === 'android') throw new Error('HOME_UNAVAILABLE');
+    signal?.throwIfAborted();
     await this.dispatch('goHome',
       () => run(this.adb, ['-s', this.id, 'shell', 'input', 'keyevent', 'KEYCODE_HOME']),
       () => this.confirmForeground(app, signal),
@@ -410,6 +442,7 @@ export class WebDriver implements Device {
       if (!(await this.mobile<boolean>('isAppInstalled', { bundleId: app })))
         throw new Error('APP_NOT_INSTALLED');
       guard?.(app);
+      signal?.throwIfAborted();
       // WDA launches a stopped app and activates an already running one.
       await this.dispatch('launch', () => this.mobile('launchApp', { bundleId: app }),
         () => this.confirmForeground(app, signal));
@@ -431,6 +464,7 @@ export class WebDriver implements Device {
       throw new Error('APP_NOT_LAUNCHABLE');
     }
     guard?.(app);
+    signal?.throwIfAborted();
     await this.dispatch('launch', async () => {
       const response = await shell(
         'am',
@@ -684,6 +718,7 @@ export class WebDriver implements Device {
     await checkField();
     if (this.platform === 'android' && !field.focused) {
       await this.dispatch('tap', () => this.click(url));
+      await checkDeviceLock(this);
       await checkField();
     }
     const sameId = (n: Control) => n.id === field.id && n.role === field.role;
@@ -737,7 +772,12 @@ export class WebDriver implements Device {
             text: expected,
           });
         } else {
-          if (field.value || step.replace) await request(url + '/clear', 'POST', {});
+          if (field.value || step.replace) {
+            await request(url + '/clear', 'POST', {});
+            signal?.throwIfAborted();
+            if (expected) await checkDeviceLock(this);
+          }
+          signal?.throwIfAborted();
           if (expected)
             await request(url + '/value', 'POST', { text: expected, value: Array.from(expected) });
         }

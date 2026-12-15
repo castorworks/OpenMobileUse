@@ -41,13 +41,19 @@ export function decode(tools: Tool[], name: string, raw: string) {
     return 'INVALID_ARGUMENTS';
   if (args.observationId !== (schema.properties.observationId as { enum: string[] }).enum[0])
     return 'STALE_OBSERVATION';
-  return Object.keys(args).every((k) =>
-    schema.properties[k].type === 'number'
-      ? typeof args[k] === 'number' && Number.isFinite(args[k]) && args[k] >= 0 && args[k] <= 1
-      : typeof args[k] === 'string' &&
-        (schema.properties[k].enum?.includes(args[k]) ??
-          args[k].length <= (schema.properties[k].maxLength ?? 0)),
-  )
-    ? null
-    : 'INVALID_ARGUMENTS';
+  // Providers can ignore JSON Schema. Enforce the same constraints locally
+  // before invoking a device method, including read-only app discovery.
+  for (const [key, value] of Object.entries(args)) {
+    const field = schema.properties[key];
+    if (field.type === 'number') {
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < field.minimum || value > field.maximum)
+        return 'INVALID_ARGUMENTS';
+    } else if (typeof value !== 'string' ||
+        (field.enum && !field.enum.includes(value)) ||
+        (field.maxLength !== undefined && value.length > field.maxLength) ||
+        (field.pattern && !new RegExp(field.pattern).test(value))) {
+      return 'INVALID_ARGUMENTS';
+    }
+  }
+  return null;
 }

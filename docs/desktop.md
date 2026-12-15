@@ -4,6 +4,8 @@ English · [简体中文](zh-CN/desktop.md)
 
 By default, the workbench starts or reuses a local `omu serve` process that runs independently and configures its own access token. On macOS, you can double-click `Open Mobile Use.app`. On Windows and macOS, you can run `npm run desktop` from the repository root. The service and any accepted runs continue after the workbench closes. Reopen it to review history or follow runs still in progress. [Installation and device setup](setup.md)
 
+On startup the workbench checks its local service version. It can restart a desktop-managed service with a different build of the same protocol when no requests or runs are active or queued. If busy, reopen the workbench after the task finishes. For legacy or manually started services, update and restart the service on its host.
+
 ## Getting started
 
 1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.
@@ -26,9 +28,15 @@ The service sends the task, foreground app, and a summary of visible controls to
 
 Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
 
+When chat detects a locked phone, unlock it on the device and reply “continue” in the same conversation. After three consecutive actions or waits with no visible change, the service prompts the model to try another route. After five, the turn can only verify the result, summarize progress or ask you for help.
+
+To open an app by name, the service matches the name locally against the phone’s list of installed apps. If several apps share a name, reply with the package or bundle ID. Some devices return only identifiers. The service recognizes a few common aliases on these devices. If the name cannot be matched, supply the ID or show the app icon on the home screen. A confirmed launch is recorded using its identifier.
+
 When closing the comments panel in Douyin, the service taps once inside the button, clear of the system gesture area, then checks the panel and the original video. When explicitly asked to swipe up once and check whether the video changed, it sends just one swipe and reports the result using the observed author or title before and after the gesture. The workbench marks the result for review if the evidence is insufficient or the device acknowledgment is missing.
 
 Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Add manual actions to this chat recording** to append confirmed manual actions to the selected chat.
+
+Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire. Missing status on older services appears as unknown. A locked or protected screen stays readable. Refresh after unlocking before sending an action.
 
 ### Recording
 

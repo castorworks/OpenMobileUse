@@ -141,7 +141,7 @@ export async function runAgent(
         remaining: missing(),
       };
       const reply = await decide(
-        messagesFor(instruction, history, observation, tools),
+        messagesFor(instruction, history, observation, tools, decide.contextBytes),
         tools,
         deadline,
         () => {

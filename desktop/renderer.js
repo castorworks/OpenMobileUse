@@ -17,6 +17,7 @@ let workspaceMode = 'chat',
   scriptsVersion = 0,
   managedScript = null;
 const runActive = (run) => ['queued', 'starting', 'running', 'cancelling'].includes(run?.status);
+const blockedScreens = new Set(['DEVICE_LOCKED', 'SENSITIVE_OR_BLOCKED_SCREEN']);
 function state(id = selected) {
   if (!states.has(id))
     states.set(id, {
@@ -25,6 +26,9 @@ function state(id = selected) {
       chat: null,
       draft: '',
       libraryVersion: 0,
+      historyVersion: 0,
+      runVersion: 0,
+      completedRuns: new Set(),
       loadingChat: false,
       recordManual: false,
       frame: null,
@@ -63,7 +67,7 @@ function renderDevices() {
         ? 'running'
         : !device.available
           ? 'offline'
-          : s.diagnostic?.controllable === false
+          : s.blockedReason || s.diagnostic?.controllable === false
             ? 'warning'
             : s.frame
               ? 'ready'
@@ -92,7 +96,7 @@ function renderDevices() {
               offline: t(
                 ['unauthorized', 'offline'].includes(device.state) ? device.state : 'unavailable',
               ),
-              warning: t('probeFailed'),
+              warning: t(s.blockedReason ? 'readOnlyScreen' : 'probeFailed'),
               ready: t('ready'),
               discovered: t('discovered'),
             }[status],
@@ -202,7 +206,16 @@ async function prepareAndroid() {
 function markFrame(id, frame) {
   const s = state(id);
   s.frame = frame;
-  if (frame?.observationId || frame?.gestureObservationId) s.diagnostic = { controllable: true };
+  if (frame?.blockedReason || frame?.observationId || frame?.gestureObservationId) {
+    s.blockedReason = frame.blockedReason;
+    s.diagnostic = { controllable: !s.blockedReason };
+  }
+  clearTimeout(s.expiryTimer);
+  const remaining = frameLifetime(frame);
+  if (Number.isFinite(remaining) && remaining > 0)
+    s.expiryTimer = setTimeout(() => {
+      if (selected === id && s.frame === frame) renderFrame();
+    }, remaining + 1);
   s.hit = null;
   s.point = null;
   if (id === selected) renderFrame();
@@ -214,22 +227,30 @@ async function selectDevice(t) {
   $('text').value = '';
   render();
   const s = state(t.id);
+  const historyVersion = ++s.historyVersion, runVersion = s.runVersion;
   const chats = refreshLibrary(t.id, s.chat?.id);
   const history = api
     .history(t.id, true)
     .then((data) => {
-      s.history = data.history;
-      if (runActive(data.current)) {
-        s.active = data.current;
-        if (s.active.mode === 'chat' && s.chat?.id !== s.active.chatId)
-          refreshLibrary(t.id, s.active.chatId);
+      if (historyVersion !== s.historyVersion) return;
+      if (runVersion === s.runVersion) {
+        s.history = data.history;
+        if (runActive(data.current) && !s.completedRuns.has(data.current.id)) s.active = data.current;
+      } else {
+        // Keep terminal records received while loading history.
+        for (const row of data.history)
+          if (!s.history.some(x => x.id === row.id)) displayRun(s, row);
       }
+      if (s.active?.mode === 'chat' && s.chat?.id !== s.active.chatId)
+        refreshLibrary(t.id, s.active.chatId);
       if (!s.current) s.current = s.active?.mode === 'script' ? s.active : s.history[0];
       if (selected === t.id) render();
     })
     .catch((e) => message(t.id, () => describe(e.message)));
   await history;
-  if (!s.busy && !s.active && t.available && !t.busy) await refresh(t.id);
+  if (historyVersion === s.historyVersion && runVersion === s.runVersion &&
+      !s.busy && !s.active && t.available && !t.busy && !s.watchError)
+    await refresh(t.id);
   await chats;
 }
 function message(id, value, tone = 'error') {
@@ -258,11 +279,15 @@ function renderNotice() {
   const s = state();
   const count = selected ? s.pendingActions.length : 0;
   const pending = count ? counted('pendingActions', count) : '';
-  const note = selected ? resolveText(s.notice) || pending : '';
+  const note = selected ? describe(s.watchError) || resolveText(s.notice) || pending : '';
   $('notice').hidden = !note;
-  feedback('notice', note, (s.notice ? s.noticeTone : count ? 'warning' : 'info') || 'info');
+  feedback('notice', note, (s.watchError ? 'warning' : s.notice ? s.noticeTone : count ? 'warning' : 'info') || 'info');
 }
-function canAct() {
+function frameLifetime(frame) {
+  if (!frame?.observationTtlMs || !frame.observedAt) return Infinity;
+  return Date.parse(frame.observedAt) + frame.observationTtlMs - Date.now();
+}
+function canReadFrame() {
   const s = state(),
     t = devices.find((x) => x.id === selected);
   return !!(
@@ -273,15 +298,31 @@ function canAct() {
     !t.needsReview &&
     !s.busy &&
     !s.active &&
+    frameLifetime(s.frame) > 0 &&
     (s.frame.observationId || s.frame.gestureObservationId)
   );
+}
+function canAct() {
+  return canReadFrame() && !state().blockedReason && !state().frame.blockedReason;
+}
+function hasCurrentChatFrame(run) {
+  const s = state(), frame = s.frame, final = run.result?.frame;
+  const review = run.status === 'needs_review' &&
+    (run.reason === 'DEVICE_LOCKED' || run.reason === 'NO_PROGRESS' || (!run.reason && run.result?.replyRequested));
+  if (run.mode !== 'chat' || (run.status !== 'succeeded' && !review) || run.cleanupError ||
+      s.reviewAfterRun || s.pendingActions.length || !canReadFrame() || !final?.stable ||
+      !frame?.observationId || frame.observationId !== final.observationId || !frame.observationTtlMs) return false;
+  // Each verified capture has its own token. A delayed terminal event after
+  // reconnecting must not suppress a refresh, even if the token is still valid.
+  const age = Date.now() - Date.parse(frame.observedAt);
+  return age >= 0 && age < Math.min(5000, frame.observationTtlMs);
 }
 function renderButtons() {
   const s = state(),
     device = devices.find((x) => x.id === selected),
     enabled = canAct(),
     free = device?.available && !s.busy && !s.active && !['offline', 'connecting'].includes(model?.connectionStatus),
-    writable = free && !device.needsReview,
+    writable = free && !device.needsReview && !s.blockedReason,
     stopping = s.stopping || s.active?.status === 'cancelling';
   $('diagnose').disabled = !device || s.busy || !!s.active;
   $('refresh').disabled = !free;
@@ -302,7 +343,7 @@ function renderButtons() {
   $('new-chat').disabled = !selected || !free || s.loadingChat;
   $('chats').disabled = !selected || !free || s.loadingChat;
   $('prompt').disabled = !device?.available;
-  $('manual-record').disabled = !free;
+  $('manual-record').disabled = !writable;
   if (workspaceMode === 'script') {
     $('script-target').textContent = device?.available
       ? t('runTarget', { device: label(device) })
@@ -364,6 +405,7 @@ function requireReview(id) {
   markFrame(id, null);
 }
 function showRefresh(id, { frame, unconfirmed, reviewError }) {
+  state(id).watchError = undefined;
   const device = devices.find(t => t.id === id);
   if (unconfirmed) {
     state(id).pendingActions = unconfirmed;
@@ -469,15 +511,14 @@ function renderFrame() {
     p.style.left = 100 * s.point.x + '%';
     p.style.top = 100 * s.point.y + '%';
   }
-  $('manual-hint').textContent = s.active
-    ? t('showingLatestFrame')
-    : mode === 'swipe'
-      ? t('swipeInstructions')
-      : control
-        ? control.id || control.role
-        : s.point
-          ? t('tapInstructions')
-          : '';
+  let hint = '';
+  if (s.active) hint = t('showingLatestFrame');
+  else if (s.blockedReason) hint = withDetail(describe(s.blockedReason), t('refreshToControl'));
+  else if (frameLifetime(f) <= 0) hint = t('expiredFrame');
+  else if (mode === 'swipe') hint = t('swipeInstructions');
+  else if (control) hint = control.id || control.role;
+  else if (s.point) hint = t('tapInstructions');
+  $('manual-hint').textContent = hint;
   renderButtons();
 }
 function coords(e) {
@@ -615,6 +656,10 @@ async function action(raw) {
         if (workspaceMode === 'script') await refreshScripts();
       }
     } catch (e) {
+      if (blockedScreens.has(e.message)) {
+        s.blockedReason = e.message;
+        s.diagnostic = { controllable: false };
+      }
       if (
         [
           'STALE_OBSERVATION',
@@ -664,104 +709,7 @@ $('input').onclick = () => {
   action({ action: 'input', ...selector(c), text: $('text').value });
 };
 $('text').oninput = renderButtons;
-async function refreshLibrary(id, requested) {
-  const s = state(id),
-    version = ++s.libraryVersion;
-  s.loadingChat = true;
-  if (id === selected) renderButtons();
-  try {
-    const chats = await api.library(id);
-    const chat =
-      requested && chats.some((c) => c.id === requested) ? await api.conversation(id, requested) : null;
-    if (version !== s.libraryVersion) return;
-    s.chats = chats;
-    s.chat = chat;
-    if (chat?.turns.some((turn) => s.lastChatRun && turn.runId === s.lastChatRun.id))
-      s.lastChatRun = null;
-    if (id === selected) {
-      drawChat();
-      renderButtons();
-    }
-  } catch (e) {
-    message(id, () => describe(e.message));
-  } finally {
-    if (version === s.libraryVersion) {
-      s.loadingChat = false;
-      if (id === selected) renderButtons();
-    }
-  }
-}
-function drawChat() {
-  const s = state();
-  const chat = s.chat;
-  $('chats').replaceChildren(
-    new Option(t('newChat'), ''),
-    ...s.chats.map((c) => new Option(c.title + ' · ' + counted('stepCount', c.stepCount), c.id)),
-  );
-  $('chats').value = chat?.id || '';
-  if ($('prompt').value !== s.draft) $('prompt').value = s.draft;
-  const run = s.active?.mode === 'chat' ? s.active : s.lastChatRun;
-  const turns = [...(chat?.turns || [])];
-  if (run && (!chat || chat.id === run.chatId)) {
-    const overlay = {
-      runId: run.id,
-      user: run.user || runTitle(run),
-      events: run.events,
-      started: run.started,
-      ended: run.ended,
-      activity: run.activity,
-      status: run.status,
-      reason: run.reason,
-      assistant: run.result?.answer,
-      replyRequested: run.result?.replyRequested,
-      historyError: run.historyError || run.cleanupError,
-    };
-    const index = turns.findIndex((t) => t.runId === run.id);
-    if (index < 0) turns.push(overlay);
-    else turns[index] = { ...turns[index], ...overlay };
-  }
-  const stream = $('chat-stream'),
-    transcript = $('transcript');
-  const chatKey = selected + '/' + (chat?.id || run?.chatId || '');
-  const changed = stream.dataset.chat !== chatKey;
-  const follow = changed || stream.scrollHeight - stream.clientHeight - stream.scrollTop < 40;
-  if (changed) transcript.replaceChildren();
-  stream.dataset.chat = chatKey;
-  for (const [i, saved] of turns.entries()) {
-    const turn =
-      runActive(saved) && (!s.active || saved.runId !== s.active.id)
-        ? { ...saved, status: 'interrupted' }
-        : saved;
-    const key = turn.runId || String(i);
-    let row = transcript.children[i];
-    if (!row || row.dataset.key !== key) {
-      const newRow = element('article', undefined, 'chat-turn');
-      newRow.dataset.key = key;
-      if (row) row.replaceWith(newRow);
-      else transcript.append(newRow);
-      row = newRow;
-    }
-    updateTurn(row, turn, i < turns.length - 1);
-  }
-  while (transcript.children.length > turns.length) transcript.lastChild.remove();
-  $('chat-empty').hidden = !!turns.length;
-  const last = turns.at(-1);
-  $('prompt').placeholder = s.active
-    ? t('draftNextMessage')
-    : last?.replyRequested
-      ? t('promptReply')
-      : last
-        ? t('continueChat')
-        : t('prompt');
-  $('chat-empty-hint').textContent = selected
-    ? t('describeTask')
-    : t('chooseDeviceToChat');
-  if (follow) stream.scrollTop = stream.scrollHeight;
-  $('open-recording').hidden = !chat?.recordingId || !chat.stepCount;
-  $('open-recording').textContent = t('saveRecording', { steps: counted('stepCount', chat?.stepCount || 0) });
-  $('manual-record-label').hidden = !chat?.id || workspaceMode !== 'chat';
-  $('manual-record').checked = !!s.recordManual;
-}
+$('older-turns').onclick = () => loadOlderTurns();
 $('chats').onchange = () => {
   const s = state();
   s.draft = '';
@@ -997,6 +945,7 @@ $('confirm-remove').onclick = () => manageScript('remove');
 function setJournal(expanded) {
   $('journal-content').hidden = !expanded;
   $('journal-toggle').setAttribute('aria-expanded', String(expanded));
+  if (expanded) renderJournal();
 }
 $('journal-toggle').onclick = () => setJournal($('journal-content').hidden);
 function displayRun(s, r) {
@@ -1005,69 +954,10 @@ function displayRun(s, r) {
   records.set(r.id, r);
   s.history = [...records.values()].sort((a, b) => b.started.localeCompare(a.started)).slice(0, 30);
 }
-function renderJournal() {
-  const s = state(),
-    r = s.current;
-  const options = s.history.filter((x) => x.id !== s.active?.id);
-  if (s.active && s.active.mode !== 'chat') options.unshift(s.active);
-  $('history').hidden = !options.length;
-  $('history').replaceChildren(
-    ...options.map((x) => new Option(clock(x.started) + ' · ' + runTitle(x), x.id)),
-  );
-  if (r) $('history').value = r.id;
-  $('run-status').textContent = r ? nice(r.status) : t('idle');
-  $('run-status').dataset.status = r?.status || '';
-  const es = r?.events || [],
-    result = r?.result;
-  const lastPage = result?.evidence?.at(-1)?.page;
-  $('result-message').textContent = r
-    ? [
-        r.reason
-          ? describe(r.reason)
-          : lastPage === 'home'
-            ? t('returnedToSettings')
-            : runActive(r)
-              ? t('executingRun', { title: runTitle(r) })
-              : runTitle(r),
-        result?.failedStep ? t('failedStep', { step: result.failedStep }) : '',
-        result?.modelCalls !== undefined ? counted('modelCalls', result.modelCalls) : '',
-        describe(r.historyError || r.cleanupError),
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    : '';
-  const reads = ['preflight', 'execution', 'verification'].map(
-    (phase) =>
-      es.find((e) => e.kind === 'evidence' && e.phase === phase && typeof e.bluetooth === 'boolean')
-        ?.bluetooth,
-  );
-  $('readings').hidden = !reads.some((v) => v !== undefined);
-  $('readings')
-    .querySelectorAll('b')
-    .forEach((b, i) => (b.textContent = reads[i] === undefined ? '—' : reads[i] ? t('on') : t('off')));
-  $('events').replaceChildren(
-    ...es
-      .slice()
-      .reverse()
-      .map((e) => {
-        const li = element('li');
-        li.append(
-          element(
-            'span',
-            [e.phase ? nice(e.phase) : '', nice(e.name), e.status ? nice(e.status) : '']
-              .filter(Boolean)
-              .join(' · '),
-          ),
-          element('time', clock(e.at)),
-        );
-        return li;
-      }),
-  );
-  $('journal-empty').hidden = !!r;
-}
 $('history').onchange = () => {
   const s = state();
   s.current = [s.active, ...s.history].find((x) => x?.id === $('history').value);
+  if (s.current?.summaryOnly) s.current.historyError = undefined;
   renderJournal();
 };
 $('start').onclick = async () => {
@@ -1097,6 +987,34 @@ $('stop').onclick = $('chat-stop').onclick = async () => {
     renderButtons();
   }
 };
+function acceptRun(s, r) {
+  if (runActive(r)) {
+    if (s.completedRuns.has(r.id)) return false;
+    if (s.active?.id === r.id && r.lastEventId < s.active.lastEventId) return false;
+    if (s.active?.id !== r.id && s.frame) {
+      // Keep the previous image visible while running, without retaining
+      // manual write credentials if the next capture fails.
+      s.frame = { ...s.frame, observationId: undefined, gestureObservationId: undefined };
+      s.hit = s.point = null;
+    }
+    s.active = r;
+  } else {
+    s.completedRuns.add(r.id);
+    if (s.completedRuns.size > 32) s.completedRuns.delete(s.completedRuns.values().next().value);
+    if (r.mode !== 'chat') displayRun(s, r);
+    if (s.active && s.active.id !== r.id) return false;
+    s.active = null;
+    if (r.mode === 'chat') s.lastChatRun = r;
+    if (blockedScreens.has(r.reason) || r.result?.frame?.blockedReason) {
+      s.blockedReason = r.result?.frame?.blockedReason || r.reason;
+      s.diagnostic = { controllable: false };
+    }
+  }
+  s.runVersion++;
+  s.watchError = undefined;
+  if (r.mode !== 'chat') s.current = r;
+  return true;
+}
 api.onEvent((event) => {
   if (event.type === 'setup') {
     const detail = () => event.messageKey && Object.hasOwn(uiMessages, event.messageKey)
@@ -1124,11 +1042,8 @@ api.onEvent((event) => {
   const s = state(event.device);
   if (event.type === 'run') {
     const r = event.record;
-    s.active = runActive(r) ? r : null;
-    if (r.mode !== 'chat') s.current = r;
+    if (!acceptRun(s, r)) return;
     if (!s.active) {
-      if (r.mode !== 'chat') displayRun(s, r);
-      else s.lastChatRun = r;
       if (r.mode === 'chat') {
         refreshLibrary(event.device, r.chatId);
         if (workspaceMode === 'script') refreshScripts();
@@ -1141,7 +1056,8 @@ api.onEvent((event) => {
         if (selected === event.device) void refresh(event.device);
       } else if (selected === event.device) {
         setTimeout(() => {
-          if (selected === event.device && !state().active && !state().busy) refresh(event.device);
+          if (selected === event.device && !state().active && !state().busy && !hasCurrentChatFrame(r))
+            refresh(event.device);
         }, 200);
       }
     }
@@ -1151,7 +1067,18 @@ api.onEvent((event) => {
     if (event.type === 'frameError') {
       message(event.device, () => withDetail(t('frameError'), describe(event.error)));
     }
-    if (event.type === 'runConnectionError') message(event.device, () => describe(event.error), 'warning');
+    if (event.type === 'runConnectionError') {
+      s.watchError = event.error;
+      if (event.stopped) {
+        s.runVersion++;
+        if (s.current?.id === event.runId)
+          s.current = { ...s.current, status: 'disconnected', reason: event.error };
+        s.active = null;
+        s.stopping = false;
+        markFrame(event.device, null);
+      }
+      if (selected === event.device) render();
+    }
   }
 });
 function dialog(title, settings = false) {
@@ -1227,7 +1154,7 @@ function showModel() {
   if (model.local) showPlatformTools();
   $('key').value = '';
   showConnectionFields();
-  setStatus('settings-status', () => describe(model.storageWarning || model.connectionError));
+  setStatus('settings-status', () => describe(model.storageWarning || model.connectionError || model.serviceWarning));
   $('display-language').focus();
 }
 
@@ -1283,6 +1210,8 @@ $('diagnose-service').onclick = async () => {
   }
 };
 function showConnection() {
+  $('service-warning').textContent = model.serviceWarning && model.connectionStatus === 'online'
+    ? localized(issueMessages, model.serviceWarning, model.serviceWarning) : '';
   $('service-location').textContent = model.mode === 'local'
     ? t('automaticLocal')
     : model.local ? t('customLocal') : t('remoteService');
@@ -1333,6 +1262,8 @@ $('diagnose').onclick = () => {
   busy(id, async (s) => {
     const report = await api.probe(id);
     s.diagnostic = report;
+    const blocked = report.probes.find(p => blockedScreens.has(p.error));
+    if (blocked) s.blockedReason = blocked.error;
     if (selected !== id) return;
     dialog(t('diagnostics'));
     const rows = [

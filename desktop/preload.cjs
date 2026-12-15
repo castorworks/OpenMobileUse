@@ -8,6 +8,7 @@ for (const method of [
   'start',
   'stop',
   'history',
+  'runDetails',
   'config',
   'setLanguage',
   'saveSettings',

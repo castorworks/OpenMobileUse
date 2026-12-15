@@ -63,6 +63,7 @@ function startWorkbench(options) {
       'start',
       'stop',
       'history',
+      'runDetails',
       'config',
       'setLanguage',
       'saveSettings',

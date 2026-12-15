@@ -2,18 +2,19 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { ApiClient, terminalRunStatus } from '../dist/api-client.js';
 import { discoverLocalConnection } from '../dist/local-connection.js';
-import { isScreenContainer } from '../dist/steps.js';
+import { serviceVersionWarning } from '../dist/service-version.js';
+import { isScreenContainer, screenAvailable } from '../dist/steps.js';
 import { androidSetupStatus, androidToolchain } from './android-sdk.mjs';
 import { DesktopEmulator } from './emulator.mjs';
+import { chatOverview, conversationPath, readConversation, runSummaries } from './history.mjs';
 import { nativeText } from './native-i18n.mjs';
 import { Preferences } from './preferences.mjs';
+import { RunPreview } from './preview.mjs';
 import { listItems, ScriptLibrary } from './script-library.mjs';
 
 const devicePath = (id) => '/api/devices/' + encodeURIComponent(id);
-const conversationPath = (id) => '/api/conversations/' + encodeURIComponent(id);
 const runPath = (id) => '/api/runs/' + encodeURIComponent(id);
 const runTitles = { chat: 'runChat', script: 'runScript', agent: 'runAgent' };
-const visibleRun = (run) => Object.hasOwn(runTitles, run.kind);
 const recoverableConnectionErrors = new Set([
   'API_UNREACHABLE', 'API_TIMEOUT', 'UNAUTHORIZED', 'API_TOKEN_REQUIRED', 'SERVICE_DRAINING', 'SERVICE_UNAVAILABLE',
 ]);
@@ -56,6 +57,7 @@ function runView(language, run, events = [], display = {}) {
   const titleKey = !title ? runTitles[run.kind] : undefined;
   return {
     id: run.id,
+    lastEventId: Math.max(run.lastEventId || 0, events.at(-1)?.sequence || 0),
     status: run.status,
     mode: run.kind === 'agent' ? 'script' : run.kind,
     title: titleKey ? nativeText(language, titleKey) : title,
@@ -72,12 +74,21 @@ function runView(language, run, events = [], display = {}) {
   };
 }
 
-function chatOverview(chat) {
-  return { ...chat, updated: chat.updatedAt, stepCount: chat.recordedStepCount };
+function blockedReason(metadata) {
+  if (metadata?.blockedReason) return metadata.blockedReason;
+  // Legacy services expose native markers without the explicit read-only flag.
+  if (metadata?.controls) {
+    try {
+      screenAvailable(metadata);
+    } catch (error) {
+      return errorCode(error);
+    }
+  }
 }
 
 export class Workbench {
   watchers = new Map();
+  runVersions = new Map();
   pendingSubmissions = new Map();
   lifecycle = new AbortController();
   closing = false;
@@ -118,7 +129,19 @@ export class Workbench {
     return {
       ...this.preferences.config(), modelProfiles: this.capabilities?.modelProfiles || [],
       connectionStatus: this.connectionStatus, connectionError: this.connectionError,
+      serviceWarning: this.serviceWarning,
     };
+  }
+
+  get serviceWarning() {
+    if (this.capabilities && this.automatic()) return serviceVersionWarning(this.capabilities);
+  }
+
+  updateCapabilities(capabilities) {
+    const previous = this.serviceWarning;
+    this.capabilities = capabilities;
+    if (previous !== this.serviceWarning && this.connectionStatus === 'online')
+      this.emit({ type: 'connection', config: this.config() });
   }
 
   async setLanguage(language) {
@@ -144,10 +167,14 @@ export class Workbench {
     if (!this.connecting) {
       const signal = this.lifecycle.signal;
       const reconnected = this.localReady || this.connectionStatus === 'offline';
+      // Reconnecting an older window must not undo another window's upgrade.
+      const allowUpgrade = !this.localReady && this.connectionStatus === 'idle';
       this.connection('connecting');
       const attempt = (async () => {
         try {
-          const local = await this.launchLocal(this.preferences, { ...this.localOptions, secure: this.secure, signal });
+          const local = await this.launchLocal(this.preferences, {
+            ...this.localOptions, allowUpgrade, secure: this.secure, signal,
+          });
           signal.throwIfAborted();
           const previous = this.preferences.clientConfig();
           if (this.localReady && previous.stateDirectory && local.stateDirectory !== previous.stateDirectory)
@@ -218,6 +245,7 @@ export class Workbench {
       this.lifecycle.abort(Error('CANCELLED'));
       this.lifecycle = new AbortController();
       this.watchers.clear();
+      this.runVersions.clear();
       this.pendingSubmissions.clear();
       this.http = undefined;
       this.capabilities = null;
@@ -249,7 +277,8 @@ export class Workbench {
         const result = await api.json(path, { signal });
         const rows = [{ label, labelKey, status: result.status || 'ok' }];
         if (path === '/api/capabilities') {
-          this.capabilities = result;
+          this.updateCapabilities(result);
+          if (this.serviceWarning) rows.push({ labelKey: 'serviceVersion', status: this.serviceWarning });
           for (const driver of result.drivers) rows.push({
             label: driver.platform, status: driver.available ? 'ok' : driver.code || 'TOOL_NOT_FOUND',
           });
@@ -283,7 +312,7 @@ export class Workbench {
         throw retryError;
       }
     }
-    this.capabilities = capabilities;
+    this.updateCapabilities(capabilities);
     this.connection('online');
     const unavailable = capabilities.drivers.filter((driver) => !driver.available);
     return {
@@ -301,48 +330,9 @@ export class Workbench {
     return rows.map(chatOverview);
   }
 
-  async conversation(id, chatId) {
+  async conversation(id, chatId, cursor) {
     const { api, signal } = this.context();
-    const path = conversationPath(chatId);
-    const response = await api.request(path, { signal });
-    const revision = response.headers.get('etag');
-    if (!revision) throw Error('API_INVALID_RESPONSE');
-    const chat = await response.json();
-    if (chat.deviceId !== id) throw Error('UNKNOWN_CONVERSATION');
-    const messages = await listItems(api, path + '/messages', { signal });
-    const turns = new Map();
-    for (const { turn, role, runId, content, createdAt, replyRequested } of messages) {
-      if (turn > chat.lastTurn) break;
-      const item = turns.get(turn) || { runId, started: createdAt };
-      if (role === 'user') item.user = content;
-      else Object.assign(item, { assistant: content, replyRequested, ended: createdAt });
-      turns.set(turn, item);
-    }
-    const items = [...turns.values()];
-    for (let index = 0; index < items.length; index += 8) {
-      await Promise.all(items.slice(index, index + 8).map(async (turn) => {
-        try {
-          const run = turn.runId && await api.getRun(turn.runId, signal);
-          if (!run) return;
-          const events = await this.events(api, run.id, signal);
-          const view = runView(this.language, run, events, { user: turn.user });
-          Object.assign(turn, {
-            ...view, runId: run.id,
-            assistant: view.result?.answer ?? turn.assistant,
-            replyRequested: view.result?.replyRequested ?? turn.replyRequested,
-          });
-        } catch (error) {
-          if (error.status !== 404 && error.status !== 410) throw error;
-        } finally {
-          turn.status ??= turn.replyRequested ? 'needs_review' : turn.assistant ? 'succeeded' : 'interrupted';
-        }
-      }));
-    }
-    return {
-      ...chatOverview(chat), turns: items.filter((turn) => turn.user !== undefined),
-      recordingId: chat.recordedStepCount ? chat.id : undefined,
-      revision,
-    };
+    return readConversation(api, signal, id, chatId, cursor);
   }
 
   async conversationTag(api, signal, id, deviceId) {
@@ -439,17 +429,26 @@ export class Workbench {
     return run;
   }
 
-  async frame(api, signal, run, artifact, metadata) {
+  async image(api, signal, run, artifact) {
     if (!artifact || artifact.mediaType !== 'image/png') throw Error('SCREENSHOT_UNAVAILABLE');
     const path = runPath(run.id) + '/artifacts/' + encodeURIComponent(artifact.id);
     const response = await api.request(path, { headers: { Accept: 'image/png' }, signal });
     if (!response.headers.get('content-type')?.startsWith('image/png')) throw Error('API_INVALID_RESPONSE');
-    const image = Buffer.from(await response.arrayBuffer());
+    return 'data:image/png;base64,' + Buffer.from(await response.arrayBuffer()).toString('base64');
+  }
+
+  async frame(api, signal, run, artifact, metadata) {
+    return this.formatFrame(await this.image(api, signal, run, artifact), artifact, metadata);
+  }
+
+  formatFrame(image, artifact, metadata) {
     const geometry = { width: metadata?.actionWidth, height: metadata?.actionHeight };
     return {
       ...metadata,
+      blockedReason: blockedReason(metadata),
       observedAt: metadata?.observedAt || artifact.observedAt || artifact.createdAt,
-      image: 'data:image/png;base64,' + image.toString('base64'),
+      observationTtlMs: this.capabilities?.limits?.observationTtlMs,
+      image,
       controls: (metadata?.controls || []).filter((control) => !control.secret && !isScreenContainer(geometry, control)).map((control) => ({
         ...control, id: control.id || '',
       })),
@@ -580,23 +579,26 @@ export class Workbench {
 
   async history(id, scriptsOnly = false) {
     const { api, signal } = this.context();
-    const runs = (await listItems(api, '/api/runs', { query: { deviceId: id }, signal })).filter(visibleRun);
-    const active = runs.find((run) => ['running', 'starting', 'cancelling'].includes(run.status)) ||
-      runs.find((run) => run.status === 'queued');
-    const current = active ? this.watch(api, signal, active) : undefined;
-    const recent = runs.filter((run) => run.id !== active?.id && (!scriptsOnly || run.kind !== 'chat')).slice(0, 30);
-    const history = await Promise.all(recent.map(async (summary) => {
-      try {
-        const [run, events] = await Promise.all([
-          api.getRun(summary.id, signal), this.events(api, summary.id, signal),
-        ]);
-        return runView(this.language, run, events);
-      } catch (error) {
-        if (error.status !== 404 && error.status !== 410) throw error;
-        return runView(this.language, summary);
-      }
-    }));
-    return { history, current };
+    const version = this.runVersions.get(id);
+    const { current: active, history: recent } = await runSummaries(api, signal, id, scriptsOnly);
+    // A completed watcher must not be recreated by an older list response.
+    if (active && version === this.runVersions.get(id)) this.watch(api, signal, active);
+    const history = recent.map(summary => ({ ...runView(this.language, summary), summaryOnly: true }));
+    const entry = active && this.watchers.get(active.id);
+    return { history, current: entry && !terminalRunStatus(entry.run.status)
+      ? runView(this.language, entry.run, entry.events, entry.display) : undefined };
+  }
+
+  async runDetails(deviceId, runId) {
+    const { api, signal } = this.context();
+    try {
+      const run = await api.getRun(runId, signal);
+      if (run.deviceId !== deviceId || run.id !== runId) throw Error('UNKNOWN_RUN');
+      return runView(this.language, run, await this.events(api, runId, signal));
+    } catch (error) {
+      if (error.status !== 404 && error.status !== 410) throw error;
+      return { historyError: 'RUN_DETAILS_EXPIRED', events: [] };
+    }
   }
 
   async start(id, kind, choice) {
@@ -638,39 +640,34 @@ export class Workbench {
   watch(api, signal, run, display) {
     const old = this.watchers.get(run.id);
     if (old) return runView(this.language, old.run, old.events, old.display);
-    const entry = { run, events: [], last: 0, display, renderedArtifact: undefined };
+    const target = { device: run.deviceId, runId: run.id };
+    const preview = new RunPreview(signal,
+      (api, signal, artifact) => this.image(api, signal, run, artifact),
+      (image, artifact, metadata) => this.emit({ type: 'frame', ...target, frame: this.formatFrame(image, artifact, metadata) }),
+      error => this.emit({ type: 'frameError', ...target, error: errorCode(error) }),
+    );
+    const entry = { run, events: [], last: 0, display, preview };
     this.watchers.set(run.id, entry);
     const announce = () => {
       const record = runView(this.language, entry.run, entry.events, entry.display);
-      if (!signal.aborted) this.emit({ type: 'run', device: run.deviceId, record });
+      if (!signal.aborted) {
+        this.runVersions.set(run.deviceId, (this.runVersions.get(run.deviceId) || 0) + 1);
+        this.emit({ type: 'run', device: run.deviceId, record });
+      }
       return record;
     };
     const record = announce();
     entry.done = this.follow(api, signal, entry, announce).finally(() => {
+      preview.close();
       if (this.watchers.get(run.id) === entry) this.watchers.delete(run.id);
     });
     return record;
   }
 
-  async preview(api, signal, entry, artifact) {
-    if (artifact?.kind !== 'screenshot') return;
-    const final = terminalRunStatus(entry.run.status) ? entry.run.result?.frame : undefined;
-    const metadata = final && final.observedAt === artifact.observedAt ? final : undefined;
-    const version = metadata ? artifact.id + '/capture' : artifact.id;
-    if (entry.renderedArtifact === version) return;
-    entry.renderedArtifact = version;
-    const { id, deviceId } = entry.run;
-    try {
-      const frame = await this.frame(api, signal, entry.run, artifact, metadata);
-      if (!signal.aborted) this.emit({ type: 'frame', device: deviceId, runId: id, frame });
-    } catch (error) {
-      if (!signal.aborted) this.emit({ type: 'frameError', device: deviceId, runId: id, error: errorCode(error) });
-    }
-  }
-
   async follow(api, signal, entry, announce) {
     const { id, deviceId } = entry.run;
     let disconnected = false;
+    let retriedAuth = false;
     while (!signal.aborted) {
       try {
         api = this.context().api;
@@ -682,34 +679,48 @@ export class Workbench {
         entry.run = await api.getRun(id, signal);
         disconnected = false;
         if (terminalRunStatus(entry.run.status)) {
-          await this.preview(api, signal, entry, entry.run.artifacts.findLast((value) => value.kind === 'screenshot'));
+          await entry.preview.finish(api, entry.run.artifacts.findLast(value => value.kind === 'screenshot'), entry.run.result?.frame);
           announce();
           return;
         }
         announce();
         const recovered = backlog.findLast((event) => event.type === 'artifact.available' && event.data.kind === 'screenshot');
-        await this.preview(api, signal, entry, recovered?.data);
+        entry.preview.show(api, recovered?.data);
+        let terminalSeen = false;
         for await (const event of api.events(id, { signal, after: entry.last })) {
+          retriedAuth = false;
           if (event.sequence <= entry.last) continue;
           entry.last = event.sequence;
           entry.events.push(event);
           if (event.type === 'run.status') {
-            if (terminalRunStatus(event.data.status)) break;
+            if (terminalRunStatus(event.data.status)) {
+              terminalSeen = true;
+              break;
+            }
             entry.run = { ...entry.run, ...event.data };
           }
-          if (event.type === 'artifact.available') await this.preview(api, signal, entry, event.data);
+          if (event.type === 'artifact.available') entry.preview.show(api, event.data);
           if (event.type !== 'artifact.available') announce();
         }
+        if (terminalSeen) continue;
       } catch (error) {
         if (signal.aborted) return;
         if (error.status === 410) {
           entry.last = (await api.getRun(id, signal).catch(() => entry.run)).lastEventId;
         } else {
-          if (!disconnected) this.emit({ type: 'runConnectionError', device: deviceId, runId: id, error: errorCode(error) });
+          const auth = error.status === 401;
+          const recoverable = this.automatic() && recoverableConnectionErrors.has(errorCode(error)) &&
+            !(auth && retriedAuth);
+          const stopped = !recoverable && [401, 403, 404].includes(error.status);
+          if (stopped) this.runVersions.set(deviceId, (this.runVersions.get(deviceId) || 0) + 1);
+          if (!disconnected || stopped)
+            this.emit({ type: 'runConnectionError', device: deviceId, runId: id, error: errorCode(error), stopped });
+          if (stopped) return;
           disconnected = true;
-          if (this.automatic() && recoverableConnectionErrors.has(errorCode(error))) {
+          if (recoverable) {
+            if (auth) retriedAuth = true;
             await this.recoverConnection(api, signal, error).catch(() => {});
-          } else if ([401, 403, 404].includes(error.status)) return;
+          }
         }
       }
       await wait(400, undefined, { signal }).catch(() => {});

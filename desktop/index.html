@@ -12,6 +12,7 @@
     <link rel="stylesheet" href="style.css" />
     <script src="renderer-i18n.js" defer></script>
     <script src="timeline.js" defer></script>
+    <script src="renderer-history.js" defer></script>
     <script src="renderer.js" defer></script>
   </head>
   <body>
@@ -51,6 +52,7 @@
         </div>
         <nav id="devices" aria-label="Target devices" data-i18n-aria-label="targetDevices"></nav>
         <p id="scan-status" class="rail-note" role="status"></p>
+        <p id="service-warning" class="rail-note" role="status"></p>
         <button id="prepare-android" class="primary rail-android" hidden>Set up Android</button>
         <button
           id="emulator"
@@ -85,6 +87,7 @@
               <h2 data-i18n="chatQuestion">What should your phone do?</h2>
               <p class="muted" id="chat-empty-hint">Select a device, then enter a task below.</p>
             </div>
+            <button class="text-button" id="older-turns" data-i18n="olderTurns" hidden>Load earlier messages</button>
             <div id="transcript" role="log" aria-live="polite"></div>
           </div>
           <div class="compose-box">

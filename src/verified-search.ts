@@ -1,16 +1,16 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { DOMParser, type Element as XmlElement } from '@xmldom/xmldom';
+import { executeStep } from './action-executor.js';
 import { conversationText, type ConversationLanguage } from './conversation-i18n.js';
-import { bounds } from './native-layout.js';
+import { deviceCapabilities, layoutTree, type LayoutNode } from './native-layout.js';
 import { isTransientObservation, reason } from './observation.js';
 import {
-  executeStep, guardObservation, screenAvailable, uniqueSelector,
+  guardObservation, screenAvailable, uniqueSelector,
   type Control, type StepDevice, type View,
-} from './steps.js';
+} from './step-model.js';
 
 export type SearchRequest = { query: string; firstResult: boolean };
 export type SearchEvidence = { query: string; first?: string };
-type SearchFailure = { reason: 'SEARCH_NOT_SUBMITTED' | 'SEARCH_RESULTS_UNVERIFIED'; actual?: string };
+type SearchFailure = { reason: 'SEARCH_LAYOUT_UNAVAILABLE' | 'SEARCH_NOT_SUBMITTED' | 'SEARCH_RESULTS_UNVERIFIED'; actual?: string };
 const openingQuote: Record<string, string> = { '」': '「', '”': '“', '』': '『', '"': '"', "'": "'" };
 
 function asksToSubmit(after: string) {
@@ -81,60 +81,48 @@ export function searchForm(view: View) {
   if (input && submit) return { field, input, submit };
 }
 
-function boxOf(el: XmlElement) {
-  if (el.getAttribute('displayed') === 'false' || el.getAttribute('visible') === 'false') return;
-  if (el.hasAttribute('bounds')) return bounds(el.getAttribute('bounds'));
-  if (el.hasAttribute('width')) return { x: Number(el.getAttribute('x')), y: Number(el.getAttribute('y')),
-    width: Number(el.getAttribute('width')), height: Number(el.getAttribute('height')) };
+function* descendants(node: LayoutNode): Generator<LayoutNode> {
+  yield node;
+  for (const child of node.children) yield* descendants(child);
 }
 
-// Use the order of result cards, not the order of all labels on the screen.
+// Use the order of visible cards in a single outer list, never that of loose labels.
 function resultCards(view: View, field: Control) {
-  if (typeof view.layout !== 'string') return;
-  const doc = new DOMParser().parseFromString(view.layout, 'application/xml');
-  const nativeId = (el: XmlElement) => (el.getAttribute('resource-id') || el.getAttribute('name') || '').split('/').at(-1)!;
-  const role = (el: XmlElement) => el.getAttribute('class') || el.getAttribute('type') || '';
-  function visibleBox(el: XmlElement) {
-    const box = boxOf(el);
-    if (!box || box.width <= 0 || box.height <= 0 || box.y >= view.height || box.x >= view.width ||
-      box.y + box.height <= 0 || box.x + box.width <= 0) return;
-    for (let p: XmlElement | null = el; p; p = p.parentElement)
-      if (p.getAttribute('displayed') === 'false' || p.getAttribute('visible') === 'false' ||
-        (p.hasAttribute('package') && p.getAttribute('package') !== view.app)) return;
-    return box;
-  }
+  const root = layoutTree(view);
+  if (!root) return;
   const tabs = new Set(view.controls.filter(c => /Button|Tab/.test(c.role)).flatMap(c => c.labels)
     .filter(l => /^(?:综合|视频|用户|商品|直播|Top|Videos|Users|Shop)$/i.test(l)));
-  const elements = Array.from(doc.getElementsByTagName('*'));
   const suggestions = /(?:^|[_-])(?:sug|suggest(?:ions?)?|autocomplete|history)(?:$|[_-])/i;
-  if (elements.some(el => suggestions.test(nativeId(el)) && visibleBox(el))) return;
-  const lists = elements.filter(el => {
-    if (!/(?:RecyclerView|ListView|GridView|CollectionView|Table)$/.test(role(el))) return false;
-    const box = visibleBox(el);
-    if (!box || box.y < field.bounds.y + field.bounds.height) return false;
-    return /results?(?:[_-]?(?:list|container|recycler))?$|results?[_-]?view/i.test(nativeId(el)) ||
-      (tabs.size >= 2 && box.height > view.height / 4);
-  });
-  const outer = lists.filter(list => !lists.some(other => other !== list && other.contains(list)));
-  if (outer.length !== 1) return;
-  const list = outer[0], listBox = boxOf(list)!;
-  const rows = Array.from(list.childNodes).filter((el): el is XmlElement => el.nodeType === 1)
-    .flatMap(el => {
-      const box = visibleBox(el);
-      return box && box.y + box.height > listBox.y && box.y < listBox.y + listBox.height ? [{ el, box }] : [];
-    }).sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
+  for (const node of descendants(root)) if (node.box && suggestions.test(node.id)) return;
+
+  const lists: LayoutNode[] = [];
+  function collect(node: LayoutNode) {
+    const { box } = node;
+    if (node.kind === 'list' && box && box.y >= field.bounds.y + field.bounds.height &&
+        (/results?(?:[_-]?(?:list|container|recycler))?$|results?[_-]?view/i.test(node.id) ||
+         (tabs.size >= 2 && box.height > view.height / 4))) {
+      lists.push(node);
+      return;
+    }
+    node.children.forEach(collect);
+  }
+  collect(root);
+  if (lists.length !== 1) return;
+  const list = lists[0], listBox = list.box!;
+  const rows = list.children.flatMap(el => {
+    const box = el.box;
+    return box && box.y + box.height > listBox.y && box.y < listBox.y + listBox.height &&
+      box.x + box.width > listBox.x && box.x < listBox.x + listBox.width ? [{ el, box }] : [];
+  }).sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
   const titles = rows.slice(0, 2).map(row => {
-    for (const el of [row.el, ...Array.from(row.el.getElementsByTagName('*'))]) {
-      // A live card names the room on its cover; the audience count and the embedded product can change.
-      const room = /^(.+?的直播间)[，,]\s*(?:正在直播|直播中)(?:[，,]|$)/u.exec(el.getAttribute('content-desc') || '');
-      if (room) {
-        const cover = visibleBox(el);
-        if (cover && cover.width >= row.box.width / 2 && cover.y < row.box.y + row.box.height / 2) return room[1];
-      }
-      if (!/(?:TextView|StaticText)$/.test(role(el)) || !/^(?:desc|(?:result_|item_|media_|video_)?title|caption)$/i.test(nativeId(el)) ||
-        !visibleBox(el)) continue;
-      const text = (el.getAttribute('text') || el.getAttribute('label') || '').trim();
-      if (text) return text;
+    for (const el of descendants(row.el)) {
+      if (!el.box) continue;
+      // A live card names the room on its cover. Its audience count can change.
+      const room = /^(.+?的直播间)[，,]\s*(?:正在直播|直播中)(?:[，,]|$)/u.exec(el.description);
+      if (room && el.box.width >= row.box.width / 2 && el.box.y < row.box.y + row.box.height / 2)
+        return room[1];
+      if (el.kind === 'text' && /^(?:desc|(?:result[_-]?|item[_-]?|media[_-]?|video[_-]?)?title|caption)$/i.test(el.id)
+          && el.text) return el.text;
     }
     return '';
   });
@@ -146,6 +134,7 @@ export function firstSearchResult(view: View, field: Control) {
 }
 
 export function searchFailureMessage(request: SearchRequest, failure: SearchFailure, language: ConversationLanguage = 'zh-CN') {
+  if (failure.reason === 'SEARCH_LAYOUT_UNAVAILABLE') return conversationText(language, 'searchLayoutUnavailable');
   const field = failure.actual === undefined ? conversationText(language, 'searchFieldUnreadable')
     : conversationText(language, 'searchFieldActual', { query: failure.actual });
   const outcome = failure.reason === 'SEARCH_NOT_SUBMITTED' ? 'searchNotSubmitted'
@@ -162,6 +151,8 @@ export function searchReport(evidence: SearchEvidence, language: ConversationLan
 export async function executeVerifiedSearch(device: StepDevice, identity: string, initial: View,
   request: SearchRequest, signal: AbortSignal): Promise<SearchEvidence | SearchFailure> {
   const { query, firstResult } = request;
+  if (firstResult && !deviceCapabilities(device, initial).structuredResults)
+    return { reason: 'SEARCH_LAYOUT_UNAVAILABLE' };
   let view = initial, actual: string | undefined;
   const original = searchField(initial);
   const alreadyMatched = original?.value === query;

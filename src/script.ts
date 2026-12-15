@@ -1,16 +1,15 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { ActionExecutor } from './action-executor.js';
+import { compileCommandStep } from './steps.js';
 import { isTargetUnavailable, isTransientObservation, reason } from './observation.js';
 import {
-  compileCommandStep,
-  executeStep,
   guardObservation,
   isAppIdentifier,
   matchingControls,
-  screenAvailable,
   type Control,
   type StepDevice,
   type View,
-} from './steps.js';
+} from './step-model.js';
 import type { Platform } from './host.js';
 
 export { reason };
@@ -90,15 +89,16 @@ export async function executeScriptStep(
   signal: AbortSignal,
 ) {
   const { step, observation } = command;
+  const executor = new ActionExecutor(device, identity, signal);
   const selector = 'selector' in step && step.selector;
   if (observation || step.kind === 'waitFor' || !selector || !(selector.id || selector.label))
-    return executeStep(device, identity, step, observation, signal);
+    return executor.execute(step, observation);
 
   let samePage: ((view: View) => void) | undefined;
   let original: Control | undefined;
   const validate = (view: View) => {
     if (samePage) samePage(view);
-    else samePage = guardObservation(identity, view, { kind: 'check' }, screenAvailable);
+    else samePage = guardObservation(identity, view, { kind: 'check' });
     const hits = matchingControls(view, selector);
     if (hits.length !== 1) return;
     const [target] = hits;
@@ -115,7 +115,7 @@ export async function executeScriptStep(
   };
   for (let attempt = 1; ; attempt++) {
     try {
-      return await executeStep(device, identity, step, validate, signal);
+      return await executor.execute(step, validate);
     } catch (error) {
       const code = reason(error);
       if (!samePage || attempt === 3 || (!isTargetUnavailable(code) && !isTransientObservation(code)))

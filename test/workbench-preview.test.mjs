@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { ApiClient } from '../dist/api-client.js';
 import { Workbench } from '../desktop/workbench.mjs';
+import { RunPreview } from '../desktop/preview.mjs';
 
 const at = '2026-11-25T10:00:00.000Z';
 const deviceId = 'b91310a8-dc0a-4aac-8c4c-82caedf242ac';
@@ -20,6 +23,155 @@ function sse(events) {
 const preferences = {
   config: () => ({ local: false, model: 'sample', useImages: true }),
 };
+
+test('A pending PNG does not block progress, and terminal verification reuses its image', { timeout: 4000 }, async t => {
+  const screenshot = { ...artifact, observedAt: at, observationId: 'token' };
+  const run = { id: runId, kind: 'chat', deviceId, status: 'running', artifacts: [screenshot] };
+  const download = Promise.withResolvers();
+  const progress = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  const frames = [];
+  let finished = false, requests = 0;
+  const api = {
+    json: async () => ({ items: [] }),
+    getRun: async () => finished ? { ...run, status: 'succeeded', result: {
+      frame: { observedAt: at, observationId: 'token', stable: true, controls: [] },
+    } } : run,
+    request: async () => { requests++; return download.promise; },
+    async *events() {
+      yield event(1, 'artifact.available', screenshot);
+      yield event(2, 'run.progress', { name: 'Next step' });
+      await delivered.promise;
+      finished = true;
+      yield event(3, 'run.status', { status: 'succeeded' });
+    },
+  };
+  const bench = new Workbench(message => {
+    if (message.type === 'frame') {
+      frames.push(message.frame);
+      delivered.resolve();
+    }
+    if (message.type === 'run' && message.record.events.length) progress.resolve();
+  }, { api, preferences });
+  t.after(() => bench.shutdown());
+  bench.watch(api, bench.context().signal, run);
+  const done = bench.watchers.get(runId).done;
+  await progress.promise;
+  assert.equal(requests, 1);
+  assert.equal(frames.length, 0);
+  download.resolve(new Response('png fixture', { headers: { 'Content-Type': 'image/png' } }));
+  await done;
+  assert.equal(requests, 1);
+  assert.equal(frames.length, 2);
+  assert.equal(frames[0].observationId, undefined);
+  assert.equal(frames[1].observationId, 'token');
+  assert.equal(frames[0].image, frames[1].image);
+});
+
+test('Preview coalesces queued frames and never upgrades a mismatched capture', async () => {
+  const read = [], shown = [];
+  const first = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const preview = new RunPreview(new AbortController().signal, (_api, _signal, item) => {
+    read.push(item.id);
+    if (item.id === 'first') {
+      first.resolve();
+      return pending.promise;
+    }
+    return Promise.resolve(item.id);
+  }, (image, _artifact, metadata) => shown.push({ image, metadata }), assert.fail);
+  const frame = id => ({ ...artifact, id, observedAt: at, observationId: id });
+  preview.show(null, frame('first'));
+  await first.promise;
+  preview.show(null, frame('intermediate'));
+  preview.show(null, frame('last'));
+  pending.resolve('first');
+  await preview.finish(null, frame('last'), { observedAt: at, observationId: 'different', stable: true });
+  assert.deepEqual(read, ['first', 'last']);
+  assert.deepEqual(shown, [{ image: 'last', metadata: undefined }]);
+});
+
+test('The final capture joins an in-flight download and drops late frames after disposal', async () => {
+  const pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const shown = [];
+  let reads = 0;
+  const preview = new RunPreview(new AbortController().signal, () => {
+    reads++;
+    started.resolve();
+    return pending.promise;
+  }, (_, __, metadata) => shown.push(metadata?.observationId), assert.fail);
+  const screen = { ...artifact, observedAt: at };
+  preview.show(null, screen);
+  await started.promise;
+  const done = preview.finish(null, screen, { observedAt: at, observationId: 'verified' });
+  pending.resolve('data');
+  await done;
+  preview.show(null, { ...screen, id: 'late' });
+  await Promise.resolve();
+  assert.deepEqual(shown, ['verified']);
+  assert.equal(reads, 1);
+});
+
+test('A stalled final PNG is aborted and cannot retain the watcher or deliver a stale frame', { timeout: 3000 }, async () => {
+  let signal;
+  const pending = Promise.withResolvers();
+  const shown = [];
+  const preview = new RunPreview(new AbortController().signal, (_api, downloadSignal) => {
+    signal = downloadSignal;
+    return pending.promise;
+  }, image => shown.push(image), assert.fail);
+  await preview.finish(null, artifact);
+  assert.equal(signal.aborted, true);
+  pending.resolve('late');
+  await Promise.resolve();
+  assert.deepEqual(shown, []);
+});
+
+test('Desktop skips the extra refresh only for the displayed, fresh and stable terminal chat frame', async () => {
+  const source = await readFile(new URL('../desktop/renderer.js', import.meta.url), 'utf8');
+  const refreshButton = {};
+  let emit, captures = 0;
+  // Exercise the terminal event handler without mounting Electron.
+  const show = runInNewContext(source + `
+    function changeLanguage() {}
+    function render() {}
+    function refreshLibrary() {}
+    function refresh() { capture(); }
+    selected = 'phone';
+    devices = [{ id: selected, available: true }];
+    (frame, loaded) => {
+      state().frame = frame;
+      displayedFrame = loaded ? frame : null;
+    };
+  `, {
+    window: { omu: { onEvent(fn) { emit = fn; }, config: () => new Promise(() => {}) } },
+    navigator: { language: 'en' },
+    document: { getElementById: id => id === 'refresh' ? refreshButton : {} },
+    ResizeObserver: class { observe() {} },
+    setTimeout: fn => fn(), capture() { captures++; },
+  });
+  const frame = { stable: true, observationId: 'final', observedAt: new Date().toISOString(), observationTtlMs: 60_000 };
+  const check = (record = {}, shown = frame, loaded = true) => {
+    const before = captures;
+    show(shown, loaded);
+    emit({ type: 'run', device: 'phone', record: {
+      id: runId, mode: 'chat', status: 'succeeded', result: { frame }, ...record,
+    } });
+    return captures - before;
+  };
+  assert.equal(check(), 0);
+  assert.equal(check({ status: 'needs_review', reason: 'DEVICE_LOCKED' }), 0);
+  refreshButton.onclick();
+  assert.equal(captures, 1); // manual refresh remains available after unlocking
+  assert.equal(check({ status: 'needs_review', result: { frame, replyRequested: true } }), 0);
+  assert.equal(check({ mode: 'script' }), 1);
+  assert.equal(check({ status: 'failed' }), 1);
+  assert.equal(check({ result: { captureError: 'SCREENSHOT_UNAVAILABLE' } }), 1);
+  assert.equal(check({ result: { frame: { ...frame, stable: false } } }), 1);
+  assert.equal(check({}, { ...frame, observationId: 'earlier' }), 1);
+  assert.equal(check({}, { ...frame, observationTtlMs: 1, observedAt: new Date(Date.now() - 100).toISOString() }), 1);
+  assert.equal(check({}, frame, false), 1);
+});
 
 test('Desktop watches HTTP chat progress, resumes SSE without duplication, and reads preview PNG separately', { timeout: 6000 }, async (t) => {
   const runPath = '/api/runs/' + runId;
@@ -107,8 +259,10 @@ test('Desktop capture uses stable tokens for manual steps and keeps success dist
   } });
   const workbench = new Workbench(() => {}, { api, preferences });
   t.after(() => workbench.shutdown());
+  workbench.capabilities = { limits: { observationTtlMs: 12_000 } };
   const { frame } = await workbench.refresh(deviceId);
   assert.equal(frame.observationId, observationId);
+  assert.equal(frame.observationTtlMs, 12_000);
   const step = { action: 'tap', x: 0.5, y: 0.5 };
   assert.deepEqual(await workbench.action(deviceId, step, frame.observationId, chatId), {
     result: { action: 'tap', status: 'succeeded' }, captureError: 'SCREENSHOT_UNAVAILABLE',

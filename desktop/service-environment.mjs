@@ -42,10 +42,13 @@ export async function serviceEnvironment(secure, {
       secret = decrypted.result;
     }
     if (saved.keyRequired && !secret) return child;
-    const config = modelConfig({ baseURL: saved.endpoint, model: saved.model, apiKeyEnv: secret ? savedKeyName : undefined },
-      secret ? { [savedKeyName]: secret } : {});
+    const config = modelConfig({
+      baseURL: saved.endpoint, model: saved.model, apiKeyEnv: secret ? savedKeyName : undefined,
+      contextTokens: saved.contextTokens,
+    }, secret ? { [savedKeyName]: secret } : {});
     child.OMU_MODEL_BASE_URL = config.baseURL;
     child.OMU_MODEL = config.model;
+    if (config.contextTokens) child.OMU_MODEL_CONTEXT_TOKENS ??= String(config.contextTokens);
     if (secret) {
       child.OMU_MODEL_KEY_ENV = savedKeyName;
       child[savedKeyName] = secret;

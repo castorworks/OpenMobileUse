@@ -12,7 +12,8 @@ import {
   resolveScriptTarget,
 } from './script.js';
 import type { ScreenTextRecognizer } from './screen-text.js';
-import type { StepDevice } from './steps.js';
+import { ActionExecutor } from './action-executor.js';
+import type { StepDevice } from './step-model.js';
 import { runTask, type Task } from './task.js';
 import type { Platform } from './host.js';
 
@@ -144,8 +145,10 @@ export async function executeRound(
   signal.throwIfAborted();
   if (plan.decide && plan.task)
     return runTask(device, identity, plan.task, plan.decide, !!plan.vision, signal, progress);
-  if (plan.decide) return runAgent(device, plan.decide, undefined, signal, progress);
-  if (plan.script?.kind === 'bluetooth') return roundTrip(device, plan.script.steps, signal, progress);
+  if (plan.decide)
+    return runAgent(ActionExecutor.settings(device, identity, signal), plan.decide, undefined, signal, progress);
+  if (plan.script?.kind === 'bluetooth')
+    return roundTrip(ActionExecutor.settings(device, identity, signal), plan.script.steps, signal, progress);
   if (plan.script?.kind === 'general')
     return runScript(device, identity, plan.script.steps, signal, progress, plan.recognizeText);
   throw new Error('MISSING_TASK_OR_SCRIPT');

@@ -126,6 +126,7 @@ test('launch waits for two consecutive matching foreground reads without launchi
   const reads = [app, Error('FOREGROUND_APP_UNAVAILABLE'), app, app];
   let launches = 0;
   const result = await script({
+    snapshot: async () => view([]),
     async launch() {
       launches++;
       return app;

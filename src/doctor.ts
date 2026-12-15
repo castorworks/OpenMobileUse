@@ -2,7 +2,7 @@ import { adbPath, hdcToolchain, agentToolchain, type Target } from './host.js';
 import { Harmony } from './harmony.js';
 import { WebDriver } from './webdriver.js';
 import { pending, withDevice, type Dispatch } from './session.js';
-import { observationId } from './steps.js';
+import { checkDeviceLock, screenAvailable, observationId, type StepDevice } from './step-model.js';
 import { diagnosticHint } from './diagnostic-hints.js';
 
 export function openDevice(
@@ -18,6 +18,7 @@ export function openDevice(
 }
 export function diagnose(error: unknown) {
   const msg = String((error as Error)?.message || '');
+  if (msg === 'SENSITIVE_OR_BLOCKED_SCREEN') return msg;
   if (/^APPIUM_[A-Z_]+$/.test(msg)) return msg;
   if (/DEVICE_BUSY/.test(msg)) return 'DEVICE_BUSY';
   if (/port #?\d+ is occupied|EADDRINUSE|address already in use/i.test(msg)) return 'PORT_IN_USE';
@@ -25,7 +26,7 @@ export function diagnose(error: unknown) {
     return 'DEVICE_UNAVAILABLE';
   if (/unauthorized|not authorized|untrusted|not trusted|not paired|pairing/i.test(msg))
     return 'AUTHORIZATION_REQUIRED';
-  if (/\blocked\b|passcode|\bunlock/i.test(msg)) return 'DEVICE_LOCKED';
+  if (msg === 'DEVICE_LOCKED' || /\blocked\b|passcode|\bunlock/i.test(msg)) return 'DEVICE_LOCKED';
   if (/provision|signing|certificate|development team|code.?sign/i.test(msg))
     return 'WDA_SIGNING_FAILED';
   if (/xcodebuild|WebDriverAgent/i.test(msg)) return 'WDA_SESSION_FAILED';
@@ -37,6 +38,12 @@ export function connectionError(target?: Target) {
   if (/unauth/i.test(target?.state ?? '')) return 'AUTHORIZATION_REQUIRED';
   if (target?.state === 'offline') return 'DEVICE_OFFLINE';
   return target?.issue ? diagnose(new Error(target.issue)) : 'DEVICE_UNAVAILABLE';
+}
+export async function diagnosticView(device: StepDevice) {
+  await checkDeviceLock(device);
+  const view = await device.snapshot();
+  screenAvailable(view);
+  return view;
 }
 export async function doctor(target: Target, runId: string, prepareAppium?: () => Promise<void>) {
   const report = {
@@ -99,7 +106,7 @@ export async function doctor(target: Target, runId: string, prepareAppium?: () =
       record(true);
       try {
         stage = 'observation';
-        const v = await device.snapshot();
+        const v = await diagnosticView(device);
         report.current = {
           app: v.app,
           page: device.settingsScreen(v).page,

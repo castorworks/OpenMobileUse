@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import sharp from 'sharp';
@@ -73,12 +74,14 @@ function mockDevices(image) {
 }
 
 async function modelServer() {
+  let dialogue;
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const data of req) raw += data;
     const { messages, tools } = JSON.parse(raw);
     const message = messages.findLast((entry) => entry.role === 'user' && typeof entry.content === 'string');
     const observation = JSON.parse(message.content);
+    dialogue = observation.dialogue;
     const isTask = tools.some((tool) => tool.function.name === 'act');
     const arguments_ = isTask ? { action: 'open' } :
       { evidence: observation.controls[0].ref, message: 'Settings visible.' };
@@ -94,10 +97,14 @@ async function modelServer() {
     } }] }));
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return { url: 'http://127.0.0.1:' + server.address().port, close: () => server.close() };
+  return {
+    url: 'http://127.0.0.1:' + server.address().port,
+    close: () => server.close(),
+    get dialogue() { return dialogue; },
+  };
 }
 
-async function setup(t) {
+async function setup(t, configs = { default: {} }, serverOptions = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'omu-api-service-'));
   const original = process.env.OMU_STATE_DIR;
   process.env.OMU_STATE_DIR = directory;
@@ -105,11 +112,14 @@ async function setup(t) {
   const { drivers, actions, blockUntil } = mockDevices(image);
   const model = await modelServer();
   const service = await createApiServer({
+    ...serverOptions,
     directory: join(directory, 'api'),
     port: 0,
     bootstrapToken: secret,
     drivers,
-    profiles: [{ id: 'default', config: { model: 'mock', baseURL: model.url } }],
+    profiles: Object.entries(configs).map(([id, config]) => ({
+      id, config: { model: 'mock', baseURL: model.url, ...config },
+    })),
   });
   t.after(async () => {
     await service.close();
@@ -149,8 +159,36 @@ async function setup(t) {
       await sleep(20, undefined, { signal });
     }
   };
-  return { directory, get, request, device, submit, accepted, wait, image, actions, blockUntil };
+  return { directory, get, request, device, submit, accepted, wait, image, actions, blockUntil, model };
 }
+
+test('chat keeps earlier dialogue beyond 16 messages and 18 KB only for a long-context profile', async (t) => {
+  const { accepted, wait, request, model } = await setup(t, { default: { contextTokens: 1_000_000 }, standard: {} });
+  const history = [];
+  let conversationId;
+  const chat = async (message, modelProfile = 'standard') => {
+    const input = { message, modelProfile, record: false };
+    if (conversationId) {
+      const response = await request('/api/conversations/' + conversationId);
+      input.conversationId = (await response.json()).id;
+      input.conversationETag = response.headers.get('etag');
+    }
+    const run = await wait((await accepted('chat', input)).id);
+    assert.equal(run.status, 'succeeded', run.reason);
+    conversationId = run.conversationId;
+    history.push({ user: message, assistant: 'Settings visible.' });
+  };
+  for (let i = 0; i < 9; i++) await chat(('Read settings ' + i).padEnd(1900, 'x'));
+  await chat('Read again');
+  assert.deepEqual(model.dialogue, [...history.slice(-9, -1), { user: 'Read again' }]);
+  await chat('读'.repeat(1900));
+  assert.ok(model.dialogue.length < 9);
+  assert.ok(Buffer.byteLength(JSON.stringify(model.dialogue)) <= 18_000);
+
+  assert.ok(Buffer.byteLength(JSON.stringify(history)) > 18_000);
+  await chat('Summarize', 'default');
+  assert.deepEqual(model.dialogue, [...history.slice(0, -1), { user: 'Summarize' }]);
+});
 
 test('HTTP drives the shared device, recording and script services without Desktop', async (t) => {
   const client = await setup(t);
@@ -215,6 +253,11 @@ test('HTTP drives the shared device, recording and script services without Deskt
   const scriptRun = await wait((await accepted('script', { scriptId })).id);
   assert.equal(scriptRun.status, 'succeeded');
   assert.equal(scriptRun.title, 'My settings');
+  const scriptPage = await get('/api/scripts?limit=1');
+  assert.equal(scriptPage.items[0].id, scriptId);
+  const builtins = await get('/api/scripts?cursor=' + scriptPage.nextCursor);
+  assert.deepEqual(builtins.items.map(item => item.source), ['builtin', 'builtin']);
+  assert.equal((await request('/api/scripts?includeArchived=true&cursor=' + scriptPage.nextCursor)).status, 400);
 
   const task = {
     schemaVersion: 1, id: 'test.settings', goal: 'Open settings', apps: [app],
@@ -223,6 +266,14 @@ test('HTTP drives the shared device, recording and script services without Deskt
   };
   const agent = await wait((await accepted('agent', { task })).id);
   assert.equal(agent.status, 'succeeded', agent.reason);
+  const scripts = '/api/runs?view=scripts&deviceId=' + device.id + '&limit=1';
+  const first = await get(scripts);
+  assert.deepEqual(first.items.map(r => r.id), [agent.id]);
+  const second = await get(scripts + '&cursor=' + first.nextCursor);
+  assert.deepEqual(second.items.map(r => r.id), [scriptRun.id]);
+  assert.equal(second.nextCursor, undefined);
+  assert.equal((await request(scripts + '&activeOnly=true&cursor=' + first.nextCursor)).status, 400);
+  assert.deepEqual((await get('/api/runs?view=workbench&activeOnly=true')).items, []);
   const eventsUrl = '/api/runs/' + agent.id + '/events';
   const events = await get(eventsUrl);
   assert.ok(events.items.length > 1);
@@ -258,6 +309,8 @@ test('HTTP rejects simultaneous writes, cancels queued runs and enforces device 
 
   const data = new ApiData(join(directory, 'api'));
   const allowed = data.issueToken('viewer', ['devices:read'], [device.id]);
+  const reader = data.issueToken('reader', ['runs:read'], [device.id]);
+  assert.deepEqual((await (await request('/api/runs?limit=1', { token: reader.token })).json()).items, []);
   const other = data.issueToken('other', ['devices:read'], [randomUUID()]);
   const capturer = data.issueToken('capturer', ['runs:submit'], [device.id]);
   assert.equal((await request('/api/runs', {
@@ -270,4 +323,83 @@ test('HTTP rejects simultaneous writes, cancels queued runs and enforces device 
   data.revokeToken(allowed.id);
   assert.equal((await request('/api/devices', { token: allowed.token })).status, 401);
   data.close();
+});
+
+test('paginated turns retain review status, reason and dialogue with no run or events left', async t => {
+  let data;
+  t.after(() => data?.close());
+  const { directory, get, request, device } = await setup(t);
+  data = new ApiData(join(directory, 'api'));
+  const grant = { subject: 'local-admin', permissions: ['*'], devices: ['*'] };
+  const { summary: { id } } = data.createConversation(grant, device);
+  for (let i = 1; i <= 3; i++) {
+    const runId = randomUUID();
+    const input = { message: 'Question ' + i, conversationId: id, conversationETag: data.getConversation(grant, id).etag };
+    const { turn } = data.beginConversation(grant, { kind: 'chat', input }, device, runId);
+    data.completeConversation({ id, runId, turn, status: 'needs_review', reason: 'NO_PROGRESS', answer: 'Stopped' });
+  }
+  const path = '/api/conversations/' + id + '/turns?limit=2';
+  const page = await get(path);
+  assert.deepEqual(page.items.map(t => t.turn), [3, 2]);
+  assert.equal(page.items[0].status, 'needs_review');
+  assert.equal(page.items[0].reason, 'NO_PROGRESS');
+  assert.ok(page.items[0].finishedAt);
+  assert.equal(page.items[0].assistant, 'Stopped');
+  assert.equal(data.conversationDialogue(grant, id, 4)[2].reason, 'NO_PROGRESS');
+  assert.deepEqual((await get(path + '&cursor=' + page.nextCursor)).items.map(t => t.turn), [1]);
+  assert.equal((await request('/api/conversations/' + id + '/messages?cursor=' + page.nextCursor)).status, 400);
+  const other = data.issueToken('reader', ['conversations:read'], [device.id]);
+  assert.equal((await request(path, { token: other.token })).status, 404);
+  assert.deepEqual((await (await request('/api/conversations', { token: other.token })).json()).items, []);
+});
+
+test('local update checks the desktop principal, exact instance and idle queue before stopping', async t => {
+  const { request, get, directory, accepted, wait, blockUntil } = await setup(t, undefined,
+    { desktopManaged: true, announceLocalConnection: true });
+  const info = await get('/api/capabilities');
+  assert.equal(info.desktopManaged, true);
+  assert.equal(info.protocolVersion, 1);
+  assert.ok(info.buildId);
+  const instance = (await request('/healthz')).headers.get('X-OMU-Instance');
+  const data = new ApiData(join(directory, 'api'));
+  const { token } = data.issueToken('desktop-local', ['*'], ['*']);
+  const scoped = data.issueToken('desktop-local', ['*'], [randomUUID()]);
+  data.close();
+  const stop = (id, key) => request('/api/local/stop-if-idle', {
+    method: 'POST', headers: { 'X-OMU-Instance': id }, token: key,
+  });
+  assert.equal((await stop(instance, secret)).status, 403);
+  assert.equal((await stop(instance, scoped.token)).status, 403);
+  assert.equal((await stop(randomUUID(), token)).status, 403);
+  const gate = Promise.withResolvers();
+  blockUntil(gate.promise);
+  const run = await accepted('script', { script: scope });
+  try { assert.equal((await stop(instance, token)).status, 409); }
+  finally { gate.resolve(); }
+  assert.equal((await wait(run.id)).status, 'succeeded');
+  assert.equal((await stop(instance, token)).status, 204);
+});
+
+test('old turn rows are migrated once and still readable after service retention', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'omu-turn-schema-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const db = new DatabaseSync(join(dir, 'service.sqlite'));
+  db.exec(`
+    CREATE TABLE api_turns (conversation_id TEXT, turn INTEGER, run_id TEXT UNIQUE, status TEXT);
+    CREATE TABLE service_runs (id TEXT PRIMARY KEY, reason TEXT, finishedAt TEXT);
+    INSERT INTO api_turns VALUES ('c',1,'r','needs_review'),('c',2,'expired','failed');
+    INSERT INTO service_runs VALUES ('r','NO_PROGRESS','2026-01-01T00:00:00.000Z');
+  `);
+  db.close();
+  const first = new ApiData(dir);
+  first.db.exec('DELETE FROM service_runs');
+  first.close();
+  const next = new ApiData(dir);
+  try {
+    const rows = next.db.prepare('SELECT * FROM api_turns ORDER BY turn').all();
+    assert.equal(rows[0].reason, 'NO_PROGRESS');
+    assert.equal(rows[0].finished_at, '2026-01-01T00:00:00.000Z');
+    assert.equal(rows[1].status, 'failed');
+    assert.equal(rows[1].reason, null);
+  } finally { next.close(); }
 });

@@ -1,0 +1,159 @@
+import { ActionExecutor, AppNotForeground } from './action-executor.js';
+import { appLookup } from './app-lookup.js';
+import type { inspectFrame } from './conversation-perception.js';
+import type { GoalVerifier } from './goal-verifier.js';
+import type { Platform } from './host.js';
+import { readObservation } from './observation.js';
+import { recordStep, type RecordedStep } from './recording.js';
+import { swipePreviewChanged } from './screen-image.js';
+import { compileStep, reason } from './script.js';
+import { type singleSwipeRequest, swipeStart, verifySingleSwipe, type SwipeStart } from './single-swipe.js';
+import {
+  guardObservation, observationId, sameSwipeObservation, type swipeObservation,
+  type Control, type Selector, type StepDevice, type View,
+} from './step-model.js';
+
+export type PendingInput = {
+  before: View;
+  field: Control;
+  selector: Selector;
+  text: string;
+  recording: RecordedStep;
+  description: string;
+};
+
+export type PendingLaunch = { targetApp: string; recording: RecordedStep; description: string };
+export type SingleSwipe = {
+  start?: SwipeStart; report?: { status: string; reason?: string; answer: string }; followed?: boolean;
+  readback?: Awaited<ReturnType<typeof verifySingleSwipe>>;
+};
+type NativeOutcome = {
+  outcome: string;
+  signature?: string;
+  matches?: string[];
+  pendingLaunch?: PendingLaunch;
+  pendingInput?: PendingInput;
+  priorLabels?: Set<string>;
+  home?: string;
+};
+
+export function nativeDispatcher(
+  device: StepDevice, identity: string, platform: Platform,
+  signal: AbortSignal, bounded: AbortSignal, record: (step: RecordedStep) => Promise<void>, goals: GoalVerifier,
+  swipeRequest: ReturnType<typeof singleSwipeRequest>, single: SingleSwipe,
+) {
+  const executor = new ActionExecutor(device, identity, bounded);
+  const apps = appLookup(device, platform, bounded);
+  const observe = () => readObservation(() => device.snapshot(), bounded);
+  let lastSwipePreview: Buffer | undefined;
+  let lastSwipeView: ReturnType<typeof swipeObservation> | undefined;
+  const unverifiedInputs: { app: string; fieldId: string; text: string }[] = [];
+
+  async function dispatch(
+    name: string, a: Record<string, string>, description: string, view: View,
+    { target, captured, native, page, pixels, checkTarget, lastDispatch }: {
+      target?: { node: Control; selector: Selector };
+      captured: Awaited<ReturnType<typeof inspectFrame>>; native: ReturnType<typeof swipeObservation>;
+      page: string; pixels?: Buffer; checkTarget: (view: View) => void; lastDispatch: string;
+    },
+  ): Promise<NativeOutcome> {
+    const { frame, screenText } = captured;
+    let command: { action: string; [field: string]: unknown };
+    if (name === 'open_app_by_name') {
+      const matches = await apps.byName(a.name);
+      if (!matches.length) throw Error('APP_NAME_UNRESOLVED');
+      if (matches.length > 1) return { outcome: 'AMBIGUOUS_APP_NAME', matches };
+      command = { action: 'launchApp', app: matches[0] };
+    } else if (name === 'launch_app') command = { action: 'launchApp', app: await apps.byId(a.app) };
+    else if (name === 'home') command = { action: 'goHome' };
+    else if (name === 'swipe') {
+      const [fromX, fromY, toX, toY] = (
+        {
+          up: [0.5, 0.78, 0.5, 0.26],
+          down: [0.5, 0.26, 0.5, 0.78],
+          left: [0.78, 0.5, 0.26, 0.5],
+          right: [0.26, 0.5, 0.78, 0.5],
+        } as Record<string, number[]>
+      )[a.direction];
+      command = { action: 'swipe', fromX, fromY, toX, toY };
+    } else if (name === 'input_text')
+      command = { action: 'input', ...target!.selector, text: a.text, replace: true };
+    else command = { action: name, ...target?.selector };
+    const { step } = await compileStep(command, platform);
+    const limitedSwipe = step.kind === 'swipe' && (a.direction === 'up' || swipeRequest?.anyDirection)
+      ? swipeRequest : undefined;
+    // A feed may keep the same controls while only the rendered item or its caption changes.
+    // Use frame changes for swipes only. They do not verify that a new item was read.
+    const swipeView = step.kind === 'swipe' ? native : undefined;
+    const signature = JSON.stringify([
+      swipeView ? page : observationId(identity, view, step),
+      swipeView ? [...screenText.values()] : view.controls.map((c) => c.id || c.labels[0]),
+      command,
+    ]);
+    const preview = name === 'swipe' && frame ? pixels : undefined;
+    const validate = guardObservation(identity, view, step, checkTarget);
+    if (limitedSwipe && single.start) return { outcome: 'SWIPE_LIMIT_REACHED' };
+    if (signature === lastDispatch &&
+      (!swipeView || (lastSwipeView && sameSwipeObservation(lastSwipeView, swipeView))) &&
+      !(preview && swipePreviewChanged(lastSwipePreview, preview)))
+      return { outcome: 'NO_PROGRESS' };
+    if (step.kind === 'input') {
+      if (target!.node.value === step.text) {
+        validate(await observe());
+        await record(recordStep(view, { action: 'check', ...target!.selector }, target!.node));
+        return { outcome: 'observed', signature };
+      }
+      const attempted = unverifiedInputs.some(previous =>
+        previous.app === view.app && previous.text === step.text &&
+        (!previous.fieldId || !target!.node.id || previous.fieldId === target!.node.id));
+      if (attempted) return { outcome: 'INPUT_ALREADY_ATTEMPTED' };
+    }
+    let home;
+    const priorLabels = name === 'swipe'
+      ? new Set(view.controls.flatMap((c) => c.labels))
+      : undefined;
+    const recording = recordStep(view, command, target?.node);
+    try {
+      const result = await executor.execute(step, validate, {
+        beforeSwipe(fresh) {
+          if (limitedSwipe) single.start = swipeStart(fresh, limitedSwipe.compare);
+        },
+        verifyAfterDispatchError: limitedSwipe?.compare ? async () => {
+          const first = await observe();
+          const checked = await verifySingleSwipe(device, single.start!, limitedSwipe, first, bounded);
+          if (!checked.changed) return false;
+          single.readback = checked;
+          return true;
+        } : undefined,
+        launch: targetApp => goals.guardLaunch(targetApp),
+      });
+      if (result.action === 'goHome') home = result.foregroundApp;
+      if (result.action === 'launch' && result.foregroundApp) goals.expectForeground(result.foregroundApp);
+    } catch (error) {
+      // Validation failures before beforeSwipe leave the first dispatch
+      // available. After that boundary an exception is not a receipt.
+      if (limitedSwipe && single.start && !signal.aborted) throw Error('ACTION_OUTCOME_UNKNOWN', { cause: error });
+      if (step.kind === 'launch' && error instanceof AppNotForeground) {
+        goals.expectForeground(error.targetApp);
+        return { outcome: 'APP_NOT_FOREGROUND', pendingLaunch: { targetApp: error.targetApp, recording, description } };
+      }
+      if (step.kind === 'input' && reason(error) === 'INPUT_NOT_VERIFIED') {
+        return {
+          outcome: 'INPUT_NOT_VERIFIED',
+          pendingInput: { before: view, field: target!.node, selector: step.selector, text: step.text, recording, description },
+        };
+      }
+      throw error;
+    }
+    lastSwipePreview = preview;
+    lastSwipeView = swipeView;
+    await record(recording);
+    return { outcome: 'dispatched', signature, priorLabels, home };
+  }
+
+  function suppressRepeat(input: PendingInput) {
+    unverifiedInputs.push({ app: input.before.app, fieldId: input.field.id, text: input.text });
+  }
+
+  return { dispatch, suppressRepeat };
+}

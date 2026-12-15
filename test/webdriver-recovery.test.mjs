@@ -77,6 +77,58 @@ test('foreground reads distinguish missing windows from invalid sessions', async
   await assert.rejects(d.phone.snapshot(), { message: 'Appium: Remote response' });
 });
 
+for (const platform of ['android', 'ios']) {
+  test(platform + ' foreground session reads lock state without attempting to unlock', async (t) => {
+    let locked = true;
+    const d = await device(t, platform, (command, data) => {
+      if (command.endsWith('/session'))
+        assert.equal(data.capabilities.alwaysMatch['appium:skipUnlock'], platform === 'android' ? true : undefined);
+      if (command === 'mobile: isLocked') return locked;
+    });
+    assert.equal(await d.phone.isLocked(), true);
+    locked = false;
+    assert.equal(await d.phone.isLocked(), false);
+    locked = 'false';
+    assert.equal(await d.phone.isLocked(), false);
+    assert.deepEqual(d.dispatches, []);
+  });
+}
+
+test('iOS lists system and user apps, preferring display names over bundle names', async (t) => {
+  const d = await device(t, 'ios', (command, data) => {
+    if (command !== 'mobile: listApps') return;
+    assert.deepEqual(data.args, [{
+      applicationType: 'Any',
+      returnAttributes: ['CFBundleIdentifier', 'CFBundleDisplayName', 'CFBundleName'],
+    }]);
+    return {
+      'example.browser': { CFBundleDisplayName: ' 浏览器 ', CFBundleName: 'Browser' },
+      'com.apple.Maps': { CFBundleName: 'Maps' },
+      'example.game': {},
+      'bad id': { CFBundleName: 'Not an identifier' },
+    };
+  });
+  assert.deepEqual(await d.phone.listApps(), [
+    { id: 'example.browser', name: '浏览器' }, { id: 'com.apple.Maps', name: 'Maps' }, { id: 'example.game' },
+  ]);
+  assert.deepEqual(d.dispatches, []);
+});
+
+test('Android reads the current user package list in current and legacy driver formats', async (t) => {
+  let reply = { 'example.app': { packageName: 'example.app', versionCode: 2 }, 'unsafe;id': {} };
+  const d = await device(t, 'android', (command, data) => {
+    if (command !== 'mobile: listApps') return;
+    assert.deepEqual(data.args, [{ user: 'current' }]);
+    return reply;
+  });
+  assert.deepEqual(await d.phone.listApps(), [{ id: 'example.app' }]);
+  reply = ['example.app', 'example.app', 'unsafe;id'];
+  assert.deepEqual(await d.phone.listApps(), [{ id: 'example.app' }]);
+  reply = null;
+  await assert.rejects(d.phone.listApps(), /APP_LIST_UNAVAILABLE/);
+  assert.deepEqual(d.dispatches, []);
+});
+
 test('iOS requests explicit hit testing for foreground snapshots', async (t) => {
   const d = await device(t, 'ios', (command, data) => {
     if (command.endsWith('/session')) {
@@ -105,6 +157,30 @@ test('Android rechecks autofill after the confirmed focus tap', async (t) => {
   d.control.focused = false;
   await assert.rejects(d.input(), { message: 'STALE_OBSERVATION' });
   assert.deepEqual(d.dispatches, ['tap']);
+});
+
+test('Android stops before editing if the device locks after a focus tap', async t => {
+  const d = await device(t, 'android', command => {
+    if (command.endsWith('/attribute/text')) return '';
+    if (command.endsWith('/click')) return null;
+    if (command === 'mobile: isLocked') return true;
+  });
+  d.control.focused = false;
+  await assert.rejects(d.input(), /DEVICE_LOCKED/);
+  assert.deepEqual(d.dispatches, ['tap']);
+});
+
+test('iOS does not type after a cancellation during field clearing', async t => {
+  const controller = new AbortController();
+  const writes = [];
+  const d = await device(t, 'ios', command => {
+    if (command.endsWith('/attribute/value')) return '';
+    if (command.endsWith('/clear')) controller.abort();
+    if (/\/(clear|value)$/.test(command)) { writes.push(command); return null; }
+  });
+  await assert.rejects(d.phone.perform({ kind: 'input', selector: { id: 'query' }, text: 'X', replace: true },
+    d.view, d.control, controller.signal), /TEXT_DRIVER_ERROR/);
+  assert.deepEqual(writes, ['/element/handle/clear']);
 });
 
 for (const platform of ['android', 'ios']) {

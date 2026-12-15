@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ensureLocalService } from '../desktop/local-service.mjs';
+import { serviceVersion, serviceVersionWarning } from '../dist/service-version.js';
 
 const instanceId = '2cc20d06-e86d-48d2-ae17-6b38ed87ab76';
 const differentInstance = '39ca0140-62a3-42b9-acfb-e3ad2511a598';
@@ -128,6 +129,44 @@ test('the auto credential is scoped to its state directory and health is recheck
     },
   ), { message: 'LOCAL_SERVICE_AUTH_FAILED' });
   assert.equal(tokenIssued, true);
+});
+
+test('a different managed build is replaced only after the old instance confirms it is idle', async t => {
+  const stateDir = await state(t);
+  await publish(stateDir);
+  const prefs = preferences({ token: 'saved', stateDirectory: stateDir });
+  let busy = true, launches = 0;
+  const options = {
+    stateDir, serviceEnvironment: async () => ({}),
+    async fetch(url, { method, headers }) {
+      if (url.pathname === '/healthz') return health();
+      if (url.pathname === '/api/capabilities')
+        return Response.json(launches ? serviceVersion : { ...serviceVersion, buildId: 'old', desktopManaged: true });
+      assert.equal(url.pathname, '/api/local/stop-if-idle');
+      assert.equal(method, 'POST');
+      assert.equal(headers['X-OMU-Instance'], instanceId);
+      assert.equal(headers.Authorization, 'Bearer saved');
+      if (busy) return new Response(null, { status: 409 });
+      await rm(join(stateDir, 'connection.json'));
+      return new Response(null, { status: 204 });
+    },
+    spawn(_node, _args, { env }) {
+      launches++;
+      assert.equal(env.OMU_DESKTOP_MANAGED, '1');
+      void publish(stateDir);
+      return Object.assign(new EventEmitter(), { unref() {} });
+    },
+  };
+  assert.equal((await ensureLocalService(prefs, options)).token, 'saved');
+  assert.equal(launches, 0);
+  busy = false;
+  await ensureLocalService(prefs, { ...options, allowUpgrade: false });
+  assert.equal(launches, 0);
+  assert.equal((await ensureLocalService(prefs, options)).token, 'saved');
+  assert.equal(launches, 1);
+  assert.equal(serviceVersionWarning({}), 'SERVICE_VERSION_UNKNOWN');
+  assert.equal(serviceVersionWarning({ ...serviceVersion, protocolVersion: 2 }), 'SERVICE_PROTOCOL_MISMATCH');
+  assert.equal(serviceVersionWarning(serviceVersion), undefined);
 });
 
 test('a daemon which never publishes a verified connection times out', async (t) => {

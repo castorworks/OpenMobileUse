@@ -1,16 +1,23 @@
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { parentPort, workerData } from 'node:worker_threads';
+import { parentPort } from 'node:worker_threads';
 import { createWorker, OEM, PSM } from 'tesseract.js';
 import type { ScreenTextLine } from './screen-text.js';
+import type { OcrFrame } from './screen-text-pool.js';
 
-const { image, width, height } = workerData as { image: Uint8Array; width: number; height: number };
 const worker = await createWorker(['eng', 'chi_sim', 'chi_tra'], OEM.LSTM_ONLY, {
   langPath: fileURLToPath(new URL('./screen-text-data/', import.meta.url)),
   cacheMethod: 'none',
 });
-const lines: ScreenTextLine[] = [];
-try {
-  await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
+await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
+
+// Only retain the most recent result, never the source pixels. The parent
+// still checks a fresh device observation before acting on any OCR result.
+let last: { key: string; lines: ScreenTextLine[] } | undefined;
+async function recognize({ image, width, height }: OcrFrame) {
+  const key = width + 'x' + height + ':' + createHash('sha256').update(image).digest('hex');
+  if (last?.key === key) return last.lines;
+  const lines: ScreenTextLine[] = [];
   const { data } = await worker.recognize(Buffer.from(image), {}, { text: false, blocks: true });
   for (const block of data.blocks ?? []) {
     for (const paragraph of block.paragraphs) {
@@ -24,7 +31,10 @@ try {
       }
     }
   }
-} finally {
-  await worker.terminate();
+  last = { key, lines };
+  return lines;
 }
-parentPort!.postMessage(lines);
+
+parentPort!.on('message', (frame: OcrFrame) => {
+  void recognize(frame).then(lines => parentPort!.postMessage(lines), () => parentPort!.postMessage(null));
+});

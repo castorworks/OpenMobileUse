@@ -2,12 +2,63 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../dist/conversation.js';
-import { xmlControls } from '../dist/native-layout.js';
+import { harmonyView, xmlControls } from '../dist/native-layout.js';
 import { compileScript, executeRound } from '../dist/run.js';
-import { asksToSubmitQuery, firstSearchResult, requestedSearch, searchForm } from '../dist/verified-search.js';
+import { asksToSubmitQuery, executeVerifiedSearch, firstSearchResult, requestedSearch, searchForm } from '../dist/verified-search.js';
 
 const app = 'example.search', id = 'android:search-test';
 const request = '把搜索框里的「猫咪」改成「橘猫」再搜索，读出实际搜索词和第一条结果。';
+
+function harmonyPage(query, title, listId = 'searchResults') {
+  const node = (type, id, bounds, text = '', children = []) => ({ attributes: { type, id, bounds, text }, children });
+  const row = (y, text) => node('ListItem', 'row', `[0,${y}][200,${y+40}]`, '', [
+    node('Text', 'resultTitle', `[0,${y}][200,${y+30}]`, text),
+  ]);
+  return harmonyView({
+    attributes: { bundleName: app, focused: 'true', bounds: '[0,0][200,400]' },
+    children: [
+      node('SearchField', 'query', '[10,10][140,50]', query),
+      node('Button', 'submit', '[150,10][200,50]', '搜索'),
+      node('List', listId, '[0,70][200,400]', '', [row(160, '第二条'), row(90, title)]),
+    ],
+  }, 0);
+}
+
+test('Harmony result lists use visible geometry and stable native titles on replay', async () => {
+  let query = '旧词', title = '旧结果';
+  const actions = [];
+  const device = {
+    snapshot: async () => harmonyPage(query, title),
+    perform: async step => {
+      actions.push(step.kind);
+      if (step.kind === 'input') query = step.text;
+      if (step.kind === 'tap') title = '新结果';
+    },
+  };
+  const result = await executeVerifiedSearch(device, 'harmony:fixture', await device.snapshot(),
+    { query: '新词', firstResult: true }, new AbortController().signal);
+  assert.deepEqual(result, { query: '新词', first: '新结果' });
+  assert.deepEqual(actions, ['input', 'tap']);
+  const suggestions = harmonyPage(query, title, 'suggestions');
+  assert.equal(firstSearchResult(suggestions, searchForm(suggestions).field), undefined);
+  const initial = { ...await device.snapshot(), layout: undefined };
+  assert.equal((await executeVerifiedSearch(device, 'harmony:fixture', initial, { query: '新词', firstResult: true },
+    new AbortController().signal)).reason, 'SEARCH_LAYOUT_UNAVAILABLE');
+  assert.deepEqual(actions, ['input', 'tap']);
+});
+
+test('iOS tables and Android lists expose the same result title', () => {
+  const layout = `<XCUIElementTypeApplication>
+    <node type="XCUIElementTypeTable" name="results" x="0" y="80" width="200" height="300">
+      <node type="XCUIElementTypeCell" x="0" y="90" width="200" height="70">
+        <node type="XCUIElementTypeStaticText" name="title" label="First" x="0" y="90" width="180" height="20"/>
+      </node>
+    </node></XCUIElementTypeApplication>`;
+  const view = page('query', 'First');
+  const field = searchForm(view).field;
+  assert.equal(firstSearchResult(view, field), 'First');
+  assert.equal(firstSearchResult({ ...view, layout }, field), 'First');
+});
 function page(query, title, listId = 'search_results') {
   const node = (role, name, bounds, attrs = '', children = '') =>
     `<node class="android.${role}" package="${app}" resource-id="${app}:id/${name}" bounds="${bounds}" ${attrs}>${children}</node>`;

@@ -1,6 +1,21 @@
 import { DOMParser, onErrorStopParsing, type Element as XmlElement } from '@xmldom/xmldom';
-import type { Bounds, Control, View } from './steps.js';
+import type { Bounds, Control, StepDevice, View } from './step-model.js';
 export type HarmonyNode = { attributes: Record<string, string>; children?: HarmonyNode[] };
+function isHarmonyLayout(layout: unknown): layout is HarmonyNode {
+  return !!layout && typeof layout === 'object' && 'attributes' in layout && !!layout.attributes;
+}
+
+// Capabilities are observed per frame. A fallback snapshot may have controls but no hierarchy.
+export function deviceCapabilities(device: StepDevice, view: View) {
+  return {
+    structuredResults: (typeof view.layout === 'string' && view.layout.trimStart().startsWith('<')) ||
+      (isHarmonyLayout(view.layout) && focusedHarmonyWindow(view.layout)?.attributes.bundleName === view.app),
+    screenshot: typeof device.screenshot === 'function',
+    installedApps: typeof device.listApps === 'function',
+    lockProbe: typeof device.isLocked === 'function',
+    home: typeof device.goHome === 'function',
+  };
+}
 export function bounds(s: string | null | undefined): Bounds | undefined {
   const m = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/.exec(s || '');
   if (!m) return;
@@ -100,6 +115,53 @@ export function parseXmlLayout(source: string) {
     throw Error('LAYOUT_UNAVAILABLE');
   }
 }
+// A hierarchy is needed to distinguish an ordered list of cards from loose
+// screen labels. Keep platform attribute names and visibility rules here.
+export type LayoutNode = {
+  id: string;
+  kind: 'list' | 'text' | 'other';
+  box?: Bounds;
+  description: string;
+  text: string;
+  children: LayoutNode[];
+};
+
+export function layoutTree(view: View): LayoutNode | undefined {
+  function node(id: string, role: string, box: Bounds | undefined, text: string, description: string,
+    children: LayoutNode[]): LayoutNode {
+    const kind = /(?:RecyclerView|ListView|GridView|CollectionView|Table)$|^(?:List|Grid|WaterFlow)$/.test(role)
+      ? 'list' : /(?:TextView|StaticText)$|^Text$/.test(role) ? 'text' : 'other';
+    return { id: id.split('/').at(-1)!, kind, box: onScreen(box, view.width, view.height) ? box : undefined,
+      text: text.trim(), description, children };
+  }
+
+  function harmony(entry: HarmonyNode): LayoutNode[] {
+    const a = entry.attributes;
+    if (a.visible === 'false' || (a.bundleName && a.bundleName !== view.app) || a.password === 'true') return [];
+    return [node(a.id || '', a.type || '', bounds(a.bounds), a.text || '', a.description || '',
+      entry.children?.flatMap(harmony) ?? [])];
+  }
+
+  function xml(el: XmlElement): LayoutNode[] {
+    const a = (key: string) => el.getAttribute(key) || '';
+    if (a('displayed') === 'false' || a('visible') === 'false' || a('password') === 'true' ||
+        (el.hasAttribute('package') && a('package') !== view.app)) return [];
+    const box = el.hasAttribute('bounds') ? bounds(a('bounds')) :
+      { x: Number(a('x')), y: Number(a('y')), width: Number(a('width')), height: Number(a('height')) };
+    const children = Array.from(el.childNodes).flatMap(child => child.nodeType === 1 ? xml(child as XmlElement) : []);
+    return [node(a('resource-id') || a('name'), a('class') || a('type'), box, a('text') || a('label'),
+      a('content-desc'), children)];
+  }
+
+  if (isHarmonyLayout(view.layout)) {
+    const window = focusedHarmonyWindow(view.layout);
+    if (window) return harmony(window)[0];
+  } else if (typeof view.layout === 'string' && view.layout.trim()) {
+    const root = parseXmlLayout(view.layout).documentElement;
+    if (root) return xml(root)[0];
+  }
+}
+
 export function xmlControls(
   platform: 'android' | 'ios',
   source: string,

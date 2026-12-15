@@ -21,7 +21,10 @@ flowchart LR
 | Component | Responsibilities |
 | --- | --- |
 | `src/http.ts`, `src/api-contract.ts` | Listening, authentication, request validation, status codes, responses, SSE, and OpenAPI. Device runs start through the service layer. |
-| `src/run-service.ts`, `src/api-data.ts` | Device registration, run submission, scheduling, and cancellation. Manage conversations, scripts, events, artifacts, and persistence. |
+| `src/run-service.ts`, `src/run-scheduler.ts`, `src/device-registry.ts` | Accepts runs, schedules one worker per physical device, checks connection identity and handles cancellation. |
+| `src/run-store.ts`, `src/api-data.ts`, `src/artifact-store.ts` | Stores runs, events, conversations and scripts in SQLite. Publishes and expires files. |
+| `src/action-executor.ts`, `src/step-model.ts` | Shares preflight checks, target resolution and execution across chat, manual actions and scripts. |
+| `src/conversation.ts`, `src/goal-verifier.ts` | Coordinates screen reads, context budgeting, decisions and verification. A requested app launch requires observing the target in the foreground. |
 | `src/service-drivers.ts` | Manages device adapters, the Appium lifecycle, and session ports in the service process. |
 | Core | Reuses `compileCommandStep`, `compileScript`, `executeRound`, `runConversation`, `captureView`, and diagnostic probes. Operates independently of HTTP, Electron, and storage. |
 | Desktop and CLI | The renderer uses IPC to reach the main process, which calls the HTTP API. CLI device commands call the HTTP API as well. `omu serve` starts the daemon from the CLI. |
@@ -43,7 +46,8 @@ Application routes use the `/api` prefix. The service exposes the same OpenAPI 3
 | --- | --- |
 | `GET /healthz`, `GET /readyz` | Report process health and whether the service can accept runs. The capabilities endpoint reports driver dependencies and platform status. |
 | `GET /openapi.json` | Returns the service's OpenAPI contract. |
-| `GET /api/capabilities` | Reports platform and driver status, configured model profile names, supported run kinds, and effective limits. |
+| `GET /api/capabilities` | Reports platforms, drivers, models, run kinds, limits, `version`, `buildId`, `protocolVersion` and `desktopManaged`. |
+| `POST /api/local/stop-if-idle` | For a desktop-managed loopback service only. Requires the `desktop-local` principal, an all-device administrator token and matching `X-OMU-Instance`. Returns `409` for an unfinished run or another active request and `204` on shutdown. |
 | `GET /api/devices`, `GET /api/devices/{deviceId}` | Returns authorized devices, connection routes, availability, and current usage. Pass `refresh=true` to refresh discovery when listing devices. |
 | `GET /api/devices/{deviceId}/pending-actions` | Lists dispatched actions awaiting review. |
 | `POST /api/devices/{deviceId}/pending-actions/{actionId}/ack` | Holds the device lock, verifies a later observation from the same device, and saves the review outcome. |
@@ -58,10 +62,13 @@ Application routes use the `/api` prefix. The service exposes the same OpenAPI 3
 | `GET /api/scripts/{scriptId}/content` | Downloads script JSON for direct use with the CLI, workbench, or API. |
 | `GET`, `POST /api/conversations` | Lists conversations or creates an empty conversation with a device and title. |
 | `GET`, `PATCH`, `DELETE /api/conversations/{conversationId}` | Reads, renames, or deletes conversations. Each conversation is bound to a device when created. |
+| `GET /api/conversations/{conversationId}/turns` | Pages through user turns, newest first. Each summary retains the request, reply, status, reason and finish time. Manual recording steps have no user message and are omitted. |
 | `GET /api/conversations/{conversationId}/messages` | Lists messages in order. Submit user replies through a new `chat` run. |
 | `GET /api/conversations/{conversationId}/recording` | Exports confirmed steps through a specified completed turn. The default is the latest completed turn. |
 
 The service assigns resource IDs. Lists use an opaque `cursor` and a `limit`. History sorts by creation time, newest first, and uses the ID to break ties. Messages and events sort by ascending sequence number. `PATCH` and `DELETE` use the strong `ETag` returned with resource details and pass it in `If-Match`. A missing tag returns `428`, and a mismatch returns `412`. Use the tag from the script content download as `scriptETag` and the tag from the conversation details as `conversationETag`. Renaming or deleting an active conversation returns `409`. Script edits replace the current content atomically. Accepted runs retain the content fixed at submission. [HTTP conditional requests](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) · [HTTP 428](https://www.rfc-editor.org/rfc/rfc6585.html#section-3)
+
+Use `activeOnly=true` for unfinished runs, `view=workbench` for chats, scripts and agents, or `view=scripts` for scripts and agents. Turn summaries last as long as their conversation. After run details expire, the original turn status remains available. Fields unavailable during an older database migration are omitted.
 
 ### Run requests and results
 
@@ -76,7 +83,9 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 | `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?` | `conversationId`, turn, `answer`, `replyRequested`, `modelCalls`, and the confirmed recording. Omitting the conversation ID creates a conversation. |
 | `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Original task checkpoints, evidence, results for each round, and failure reasons. |
 
-Coordinate taps and swipes require an `observationId` from this service. After acquiring the device lock, the service checks the foreground window, target region, orientation, and observation age. Failed checks return `STALE_OBSERVATION` and prevent dispatch. If Android controls change during screenshot capture, the result may include `gestureObservationId`. A tap or swipe can submit it as `observationId`, and the service checks the control trees on both sides of the screenshot along with the live target immediately before dispatch. The standalone acknowledgment endpoint, back actions, and text entry still require a stable observation. Set `reconcilePendingActions` on a capture request to confirm the window and display dimensions and acknowledge older pending actions against the current state in the same capture. Each image artifact has its own ID, so you can refer to a specific video frame even when the control tree stays the same. Scripts are validated against their declared control and observation conditions. [Observation capture](../src/inspect.ts) · [Action validation](../src/steps.ts)
+A capture with `blockedReason` is read-only. Disable actions even when it has a stable `observationId` until a new capture allows them. The service checks for locked or protected screens before dispatch.
+
+Coordinate taps and swipes require an `observationId` from this service. After acquiring the device lock, the service checks the foreground window, target region, orientation, and observation age. Failed checks return `STALE_OBSERVATION` and prevent dispatch. If Android controls change during screenshot capture, the result may include `gestureObservationId`. A tap or swipe can submit it as `observationId`, and the service checks the control trees on both sides of the screenshot along with the live target immediately before dispatch. The standalone acknowledgment endpoint, back actions, and text entry still require a stable observation. Set `reconcilePendingActions` on a capture request to confirm the window and display dimensions and acknowledge older pending actions against the current state in the same capture. Each image artifact has its own ID, so you can refer to a specific video frame even when the control tree stays the same. Scripts are validated against their declared control and observation conditions. [Observation capture](../src/inspect.ts) · [Action validation](../src/action-executor.ts)
 
 Single-step and conversation runs with `preview` can return the controls and observation ID from the final capture in `frame`. Download the corresponding PNG from the run's screenshot artifacts. In Douyin, closing the comments panel returns `commentPanelClosed` and the actual pixel coordinates as `tapPoint` after verification. If the panel stays open, the run returns `needs_review`. Taps based on a stale preview are canceled before dispatch and return a fresh capture.
 
@@ -158,6 +167,8 @@ Recording downloads return the original script JSON. A whole-conversation record
 - Standalone distribution includes the Node service, offline OCR resources, and the Appium and mobile driver runtime dependencies for managed mode. When configured for external Appium, the service probes that instance. Diagnostics report local components and the running driver versions separately. [Build and dependencies](../package.json)
 
 ## Acceptance criteria
+
+From the repository root, install dependencies with `npm ci` and `npm --prefix desktop ci`. Run `npm test` for the service build and regression suite. Run `npm run smoke` for a desktop build, bilingual CLI checks, local OCR and hidden Electron window interactions with the real preload and simulated IPC. CI exchanges recordings between Windows and macOS and replays them on simulated phones of the matching platform. It also checks legacy V2 compatibility. Run hardware acceptance separately.
 
 | Scenario | Passing condition |
 | --- | --- |

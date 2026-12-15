@@ -1,4 +1,6 @@
 const en = {
+  locked: 'The phone is locked. Please unlock it and reply to continue.',
+  ambiguousApp: 'Several installed apps match “{name}”. Please specify the app ID to open ({ids}).',
   timeLimit: 'This turn ran out of time.',
   decisionLimit: 'This turn reached its decision limit.',
   modelNoAction: 'The model could not return an executable action.',
@@ -13,6 +15,7 @@ const en = {
   readPhone: 'Read the phone screen',
   verifyingSwipe: 'Checking whether the item changed',
   foregroundVerified: '{action} (foreground app verified)',
+  foregroundUnconfirmed: 'I could not confirm that {app} reached the foreground. The phone currently shows {actual}.',
   actionVerified: '{action} (verified)',
   readingScreenshot: 'Reading the phone screenshot',
   recognizingScreenText: 'Recognizing on-screen text',
@@ -20,6 +23,7 @@ const en = {
   choosingNextStep: 'Choosing the next step',
   readingModelReply: 'Reading the model reply',
   imageRejected: 'The model did not accept the screenshot. Using controls and local text recognition',
+  imageTooLarge: 'The screenshot exceeds the model context window. Using controls and local text recognition',
   missingOriginalItem: 'The swipe was not sent because the original item’s author and title could not be read.',
   missingSwipe: 'The requested swipe was not sent to the phone during this turn.',
   followUpNotRun: '{answer} The follow-up action was not executed.',
@@ -57,6 +61,7 @@ const en = {
   followUpUnconfirmed: '{answer} The follow-up requests are unconfirmed.',
   unstableScreen: 'The phone screen remained unstable after several attempts. Please unlock the phone, open the target app, and reply.',
   searchFieldUnreadable: 'The current search field could not be read.',
+  searchLayoutUnavailable: 'The phone does not expose the layout needed to verify the first result. I left the search unsubmitted.',
   searchFieldActual: 'The search field shows “{query}”.',
   searchNotSubmitted: ' I could not confirm that the search for “{query}” was submitted.',
   firstResultUnconfirmed: ' The search for “{query}” was submitted, but the first result could not be verified.',
@@ -67,6 +72,8 @@ const en = {
 };
 
 const zh = {
+  locked: '手机已锁屏。请在手机上解锁，然后回复「继续」。',
+  ambiguousApp: '设备上有多个应用与「{name}」同名。请回复要打开的应用标识（{ids}）。',
   timeLimit: '本轮执行时间已用完。',
   decisionLimit: '本轮已到决策次数上限。',
   modelNoAction: '模型未能返回可执行的操作。',
@@ -81,6 +88,7 @@ const zh = {
   readPhone: '读取手机画面',
   verifyingSwipe: '核对换片结果',
   foregroundVerified: '{action}（已核对前台）',
+  foregroundUnconfirmed: '未能确认 {app} 已进入前台。手机当前显示的是 {actual}。',
   actionVerified: '{action}（已核对）',
   readingScreenshot: '正在读取手机截图',
   recognizingScreenText: '正在识别画面文字',
@@ -88,6 +96,7 @@ const zh = {
   choosingNextStep: '正在判断下一步',
   readingModelReply: '读取模型回复',
   imageRejected: '模型未接受截图，改用控件和本机文字识别',
+  imageTooLarge: '截图超出模型上下文预算，改用控件和本机文字识别',
   missingOriginalItem: '尚未上滑，未读到原作品的作者或标题。',
   missingSwipe: '本轮尚未向手机下发所请求的滑动。',
   followUpNotRun: '{answer}后续操作尚未执行。',
@@ -125,6 +134,7 @@ const zh = {
   followUpUnconfirmed: '{answer}后续要求尚未确认。',
   unstableScreen: '多次读取后仍未取得稳定的手机画面。请确认手机已解锁并停在目标应用后回复。',
   searchFieldUnreadable: '当前无法读回搜索框。',
+  searchLayoutUnavailable: '当前设备未提供核对第一条结果所需的页面结构，尚未提交搜索。',
   searchFieldActual: '搜索框实际显示「{query}」。',
   searchNotSubmitted: '尚未确认用「{query}」提交搜索。',
   firstResultUnconfirmed: '已提交「{query}」搜索，但尚未确认本次的第一条结果。',

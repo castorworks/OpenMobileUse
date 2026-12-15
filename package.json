@@ -9,6 +9,8 @@
   "files": ["dist/", "docs/", "examples/"],
   "scripts": {
     "build": "tsc && node scripts/prepare-screen-text.mjs",
+    "test": "npm run build && node --test",
+    "smoke": "npm run build:desktop && node scripts/smoke.mjs",
     "omu": "node dist/cli.js",
     "serve": "node dist/cli.js serve",
     "appium": "appium --address 127.0.0.1 --log-level warn",

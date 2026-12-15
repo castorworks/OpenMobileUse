@@ -1,4 +1,5 @@
 import { bluetoothDefinition } from './bluetooth-task.js';
+import { verifyForeground } from './action-executor.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,13 +12,14 @@ import {
   isAppIdentifier,
   inputValue,
   pointInView,
-  verifyForeground,
+  screenAvailable,
   visibleCenter,
   type Control,
+  type InstalledApp,
   type LaunchStep,
   type Step,
   type View,
-} from './steps.js';
+} from './step-model.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Device, Move, Screen } from './navigation.js';
 import { ActionRejected, type Dispatch } from './session.js';
@@ -165,11 +167,44 @@ export class Harmony implements Device {
   async foregroundApp() {
     return focusedHarmonyWindow(await this.layout())?.attributes.bundleName ?? '';
   }
+  async listApps(): Promise<InstalledApp[]> {
+    // Recent bm builds can resolve all localized labels in one call. Older
+    // builds reject -l or simply return the regular, user-grouped bundle list.
+    let output = '';
+    let rows: unknown;
+    try {
+      output = await this.shell('bm', 'dump', '-a', '-l');
+      if (output.startsWith('[')) rows = JSON.parse(output);
+    } catch (error) {
+      // Unsupported flags and incomplete JSON can use the plain list. Don't
+      // double the wait if the bridge already timed out.
+      if (error instanceof Error && 'killed' in error && error.killed) throw error;
+    }
+    const apps = new Map<string, InstalledApp>();
+    if (Array.isArray(rows)) {
+      for (const row of rows) {
+        const id = row?.bundleName;
+        if (!isAppIdentifier(id)) continue;
+        const name = typeof row.label === 'string' && row.label.trim();
+        apps.set(id, name ? { id, name } : { id });
+      }
+    }
+    if (!apps.size) {
+      const plain = /^ID: \d+:/m.test(output) ? output : await this.shell('bm', 'dump', '-a');
+      for (const line of plain.split('\n')) {
+        const id = line.trim();
+        if (id.includes('.') && isAppIdentifier(id)) apps.set(id, { id });
+      }
+    }
+    if (!apps.size) throw Error('APP_LIST_UNAVAILABLE');
+    return [...apps.values()];
+  }
   async launch(step: LaunchStep, guard?: (targetApp: string) => void, signal?: AbortSignal) {
     if (!isAppIdentifier(step.app)) throw new Error('INVALID_APP_ID');
     const app = step.app === 'settings' ? bundle : step.app;
     const entry = harmonyEntry(await this.shell('bm', 'dump', '-n', app), app, step);
     guard?.(app);
+    signal?.throwIfAborted();
     await this.dispatch('launch', async () => {
       const response = await this.shell(
         'aa',
@@ -265,6 +300,7 @@ export class Harmony implements Device {
           return;
         return 'INPUT_NOT_VERIFIED';
       }
+      screenAvailable(current);
       if (current.app !== view.app || current.window !== view.window) return 'INPUT_TARGET_CHANGED';
       const hits = current.controls.filter(
         (n) =>
@@ -302,10 +338,12 @@ export class Harmony implements Device {
       if (!step.replace && field.value) await this.inject('keyEvent', '2072', '2082'); // Ctrl+End
       if (step.replace && field.value) {
         await this.inject('keyEvent', '2072', '2017'); // Ctrl+A
+        signal?.throwIfAborted();
         await this.inject('keyEvent', '2055'); // Backspace
         await confirmValue('', 'FIELD_NOT_CLEARED');
       }
       if (step.text) {
+        signal?.throwIfAborted();
         try {
           // hdc re-quotes separate argv items. Pass ONE remote command with one POSIX-quoted literal.
           const literal = "'" + step.text.replaceAll("'", "'\\''") + "'";

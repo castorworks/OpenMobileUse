@@ -21,7 +21,10 @@ flowchart LR
 | 边界 | 职责 |
 | --- | --- |
 | `src/http.ts`、`src/api-contract.ts` | 监听、鉴权、请求校验、状态码、响应、SSE、OpenAPI。通过服务层发起设备运行。 |
-| `src/run-service.ts`、`src/api-data.ts` | 设备注册、运行受理、调度和取消。管理对话、脚本、事件、产物和持久化。 |
+| `src/run-service.ts`、`src/run-scheduler.ts`、`src/device-registry.ts` | 受理运行，按物理设备串行调度，校验连接身份并响应取消。 |
+| `src/run-store.ts`、`src/api-data.ts`、`src/artifact-store.ts` | 在 SQLite 中保存运行、事件、对话和脚本，管理文件发布、过期与清理。 |
+| `src/action-executor.ts`、`src/step-model.ts` | 对话、手动操作和脚本共用写入前检查、控件定位和动作执行。 |
+| `src/conversation.ts`、`src/goal-verifier.ts` | 组织画面读取、上下文裁剪、模型决策和结果核对。请求启动的目标应用需要出现在前台才能确认成功。 |
 | `src/service-drivers.ts` | 在服务进程下管理设备适配器、Appium 生命周期和会话端口。 |
 | 现有核心 | 复用 `compileCommandStep`、`compileScript`、`executeRound`、`runConversation`、`captureView` 和诊断探针。保持与 HTTP、Electron 和存储无关。 |
 | Desktop 与 CLI | Desktop 保留 IPC 作为界面与主进程之间的桥，主进程调用 HTTP。CLI 的设备命令也调用 HTTP。`omu serve` 从 CLI 进入守护进程入口。 |
@@ -43,7 +46,8 @@ flowchart LR
 | --- | --- |
 | `GET /healthz`、`GET /readyz` | 进程存活、服务能否接单。驱动依赖和各平台状态另由能力接口报告。 |
 | `GET /openapi.json` | 返回服务的 OpenAPI 契约。 |
-| `GET /api/capabilities` | 各平台和驱动状态、已配置模型配置名、支持的运行种类及有效限制。 |
+| `GET /api/capabilities` | 平台、驱动、模型、运行种类、有效限制，以及 `version`、`buildId`、`protocolVersion` 和 `desktopManaged`。 |
+| `POST /api/local/stop-if-idle` | 仅限工作台托管的本机回环服务。要求全设备管理令牌、`desktop-local` 主体和匹配的 `X-OMU-Instance`。有其他请求或未结束任务时返回 `409`，允许停止时返回 `204`。 |
 | `GET /api/devices`、`GET /api/devices/{deviceId}` | 获得授权范围内的设备、通路、可用性和当前占用。列表可传 `refresh=true` 刷新发现。 |
 | `GET /api/devices/{deviceId}/pending-actions` | 查询尚待核对的已派发动作。 |
 | `POST /api/devices/{deviceId}/pending-actions/{actionId}/ack` | 持有设备锁，核验该次动作之后的同设备观测记录，并保存核对结果。 |
@@ -58,10 +62,13 @@ flowchart LR
 | `GET /api/scripts/{scriptId}/content` | 下载可直接交给 CLI、Desktop 或 API 的脚本 JSON。 |
 | `GET`、`POST /api/conversations` | 列出对话，或为空对话指定设备和标题。 |
 | `GET`、`PATCH`、`DELETE /api/conversations/{conversationId}` | 查询、改标题或删除对话。设备绑定在创建时确定。 |
+| `GET /api/conversations/{conversationId}/turns` | 从最新一轮开始分页返回对话。轮次保留用户消息、回复、状态、原因和结束时间。仅手动录制的步骤不占对话列表行。 |
 | `GET /api/conversations/{conversationId}/messages` | 按消息顺序查询。用户回复通过新建 `chat` 运行提交。 |
 | `GET /api/conversations/{conversationId}/recording` | 导出截至指定已完成轮次的确认步骤。省略轮次则导出至最近已完成轮次。 |
 
 资源 ID 由服务分配。列表用不透明 `cursor` 和 `limit`。历史按创建时间倒序，时间相同时按 ID 排序。消息和事件按序号正序。`PATCH` 和 `DELETE` 使用资源详情返回的强 `ETag` 与 `If-Match`，缺失时返回 `428`，不匹配时返回 `412`。`scriptETag` 来自正文下载，`conversationETag` 来自对话详情。活跃对话的改名和删除返回 `409`。脚本编辑原子替换当前内容，已受理的运行保留提交时固定的正文。 [HTTP 条件请求](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) · [HTTP 428](https://www.rfc-editor.org/rfc/rfc6585.html#section-3)
+
+运行列表支持 `activeOnly=true`。使用 `view=workbench` 限定对话、脚本和代理任务，使用 `view=scripts` 仅查看脚本和代理任务。会话轮次摘要的保留时间与会话一致。运行详情清理后仍可查看原状态，旧数据库无法恢复的字段留空。
 
 ### 运行请求和结果
 
@@ -76,7 +83,9 @@ flowchart LR
 | `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。 |
 | `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
 
-坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。独立核对接口、返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/inspect.ts) · [现有动作校验](../../src/steps.ts)
+截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用操作，直到取得允许操作的新画面。服务会在写入前独立检查锁屏和受保护界面。
+
+坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。独立核对接口、返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/inspect.ts) · [现有动作校验](../../src/action-executor.ts)
 
 带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `needs_review`，旧预览的点击在派发前取消并返回新画面。
 
@@ -158,6 +167,8 @@ Desktop 切换接入时将本地脚本通过现有 JSON 格式导入服务。原
 - 独立分发包含 Node 服务、离线 OCR 资源，以及托管模式所需的 Appium 和移动驱动运行依赖。服务按配置探测外置 Appium，诊断分别报告本地组件和运行中的驱动版本。 [当前构建与依赖](../../package.json)
 
 ## 验收
+
+在仓库根目录执行 `npm ci` 和 `npm --prefix desktop ci` 安装依赖。`npm test` 构建服务并运行回归测试，`npm run smoke` 还会构建桌面组件，验证双语 CLI、本机 OCR、Electron 预加载和隐藏窗口中的交互。冒烟测试通过模拟 IPC 提供画面，避免接触已连接的手机。双平台 CI 会交换录制文件，在同一手机平台的模拟设备上验证重放，并检查 V2 兼容性。真机验收仍需单独执行。
 
 | 场景 | 通过条件 |
 | --- | --- |
