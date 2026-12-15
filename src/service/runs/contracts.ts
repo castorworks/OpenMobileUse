@@ -1,4 +1,5 @@
 import type { ModelProfile } from '../../ai/models/chat.js';
+import type { Checkpoint } from '../../ai/conversation/continuation.js';
 import type { PortableStep } from '../../automation/runner.js';
 import type { SkillCandidate } from '../../automation/workflows/catalog.js';
 import type { Platform } from '../../devices/types.js';
@@ -26,12 +27,14 @@ export interface RunResources {
     discover(query: string): Promise<SkillCandidate[]>;
     resolve(candidate: SkillCandidate): Promise<unknown>;
   } | undefined;
-  resolveSkill?(id: string, version: number, platform: Platform): Promise<unknown>;
+  resolveSkill?(id: string, version: number, platform: Platform, skillArgs?: Record<string, string>): Promise<unknown>;
   resolveScript?(principal: ServicePrincipal, id: string, etag?: string): unknown;
   scriptTitle?(principal: ServicePrincipal, id: string): string;
   beginConversation?(principal: ServicePrincipal, request: RunRequest, runId: string): ConversationLink;
   conversationDialogue?(principal: ServicePrincipal, id: string, turn: number, contextBytes?: number):
     NonNullable<ConversationLink['dialogue']>;
+  previousCheckpoint?(principal: ServicePrincipal, id: string, turn: number): Checkpoint | undefined;
+  checkpoint?(id: string, runId: string, state: Checkpoint): void;
   recordConversationStep?(item: { id: string; turn: number; runId: string; step: PortableStep }): void;
   completeConversation?(item: {
     id: string; turn: number; runId: string; status: TerminalStatus;

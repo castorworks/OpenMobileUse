@@ -12,6 +12,7 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'devices',
     'probe',
     'refresh',
+    'acknowledgeAction',
     'action',
     'start',
     'stop',

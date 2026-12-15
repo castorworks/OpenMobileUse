@@ -1,5 +1,6 @@
 import { conversationLanguage, conversationText } from '../../ai/conversation/i18n.js';
 import { runConversation } from '../../ai/conversation/conversation.js';
+import { continuing } from '../../ai/conversation/continuation.js';
 import { chatClient } from '../../ai/models/chat.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
 import { executeRound, type compileScript, type Progress } from '../../automation/runner.js';
@@ -8,6 +9,7 @@ import { maxScriptSteps } from '../../automation/scripts/document.js';
 import { object } from '../../shared/validation.js';
 import type { parseTask } from '../../automation/tasks/task.js';
 import { executeStep } from '../../execution/executor.js';
+import { ActionIntent } from '../../execution/intent.js';
 import { reason } from '../../execution/observation.js';
 import {
   guardObservation, matchingControls, resolveControl, screenAvailable, uniqueSelector, type View,
@@ -54,11 +56,21 @@ export class RunExecution {
     const { row, request, job, platform, signal } = run;
     let { device } = run;
     if (request.kind === 'capture') return this.captures.capture(run);
+    const previous = request.kind === 'chat' && continuing(String(request.input.message))
+      ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), job.conversation!.id, job.conversation!.turn)
+      : undefined;
+    // A locked screen can interrupt a continuation before the first observation.
+    // Keep the original request and its authorization across that pause too.
+    if (previous) this.resources.checkpoint?.(job.conversation!.id, row.id, previous);
     const prepareOnly = request.kind === 'step' && object(request.input.step) &&
       request.input.step.action === 'ensureDeviceReady';
     // Only explicit preparation and new tasks may change screen state. A
     // gesture tied to an observation must never be redirected after unlocking.
-    if (prepareOnly || (request.kind !== 'step' && device.screen)) {
+    // Preparation can wake or swipe the phone. A request for observation
+    // alone must reach the lock check without these side effects.
+    const passive = request.kind === 'chat' && (previous?.review ||
+      new ActionIntent(previous?.request ?? String(request.input.message)).observeOnly);
+    if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
       try {
         await deviceSkills(device).ensureDeviceReady(signal);
         check();
@@ -158,7 +170,7 @@ export class RunExecution {
       } : device;
       const chat = await runConversation(
         watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: String(input.message) }],
-        decide!, signal,
+        decide ?? (async () => { throw Error('MODEL_PROFILE_UNAVAILABLE'); }), signal,
         async (step) => {
           if (!capture) return;
           this.results.confirm(row, job, step);
@@ -171,6 +183,7 @@ export class RunExecution {
         preview,
         undefined,
         skills,
+        { previous, save: state => this.resources.checkpoint?.(conversation.id, row.id, state) },
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
       // captureView still takes a new PNG and validates it against a second read.

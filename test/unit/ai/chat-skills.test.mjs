@@ -18,7 +18,7 @@ const finish = call('finish', { message: '蓝牙已关闭', evidence: 'foregroun
 async function chat(choose, execute, entries = [bluetooth, other], user = request) {
   let discoveries = 0;
   const actions = [], events = [], prompts = [];
-  const view = { app: 'example.settings', window: 'main', width: 200, height: 400, rotation: 0, controls: [] };
+  const view = { app: 'com.huawei.hmos.settings', window: 'main', width: 200, height: 400, rotation: 0, controls: [] };
   const signal = new AbortController();
   const skills = {
     discover: async query => {
@@ -72,8 +72,10 @@ test('offered versions are paired to their own ID and repeated calls are not dis
   const { prompts, events, actions, result } = await chat(n => replies[n - 1]);
   assert.equal(result.status, 'succeeded', result.reason);
   assert.deepEqual(actions, [bluetooth]);
-  assert.equal(events[0].status, 'INVALID_ARGUMENTS');
-  assert.equal(events[2].status, 'INVALID_ARGUMENTS');
+  assert.deepEqual(events.map(e => e.status), [
+    'INVALID_ARGUMENTS', 'dispatched', 'observed', 'INVALID_ARGUMENTS', 'observed',
+  ]);
+  assert.match(events[2].name, /2\/2/);
   const args = { observationId: 't1', ...invoke().args };
   const decodeArgs = fields => decode(prompts[0].tools, 'run_skill', JSON.stringify({ ...args, ...fields }));
   assert.equal(decodeArgs({}), null);

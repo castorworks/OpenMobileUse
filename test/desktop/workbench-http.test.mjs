@@ -112,11 +112,9 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
     }],
   });
   const acknowledgementViews = [];
-  let legacyCapture = false;
   const api = new ApiClient({ baseURL: service.url, token, fetch: async (url, options) => {
-    if (legacyCapture && url.pathname === '/api/runs' && options.method === 'POST' &&
-      JSON.parse(options.body).input.reconcilePendingActions)
-      return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
+    if (url.pathname === '/api/runs' && options.method === 'POST')
+      assert.equal(JSON.parse(options.body).input.reconcilePendingActions, undefined);
     if (url.pathname.endsWith('/ack')) {
       if (!acknowledgementViews.length) view.window = 'updated';
       acknowledgementViews.push(JSON.parse(options.body).observationId);
@@ -140,10 +138,23 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   assert.match(movingFrame.image, /^data:image\/png;base64,/);
   assert.equal(movingFrame.controlsChangedDuringCapture, true);
   assert.equal(movingFrame.observationId, undefined);
-  assert.deepEqual(unconfirmed, []);
-  assert.equal((await api.json('/api/devices/' + device.id)).needsReview, false);
+  assert.equal(unconfirmed.length, 4);
+  assert.equal((await api.json('/api/devices/' + device.id)).needsReview, true);
   assert.deepEqual(acknowledgementViews, []);
   changingPreview = false;
+  const stable = await workbench.refresh(device.id);
+  assert.deepEqual(stable.unconfirmed, unconfirmed);
+  assert.deepEqual(acknowledgementViews, []);
+  // The phone changes while the operator is reviewing it. Do not silently
+  // capture a replacement observation or acknowledge any other pending write.
+  await assert.rejects(workbench.acknowledgeAction(device.id, unconfirmed[0].id, stable.frame.observationId),
+    error => error.code === 'STALE_OBSERVATION');
+  assert.deepEqual(acknowledgementViews, [stable.frame.observationId]);
+  const reviewed = await workbench.refresh(device.id);
+  assert.deepEqual(reviewed.unconfirmed, unconfirmed);
+  for (const item of reviewed.unconfirmed)
+    await workbench.acknowledgeAction(device.id, item.id, reviewed.frame.observationId);
+  assert.equal((await api.json('/api/devices/' + device.id)).needsReview, false);
   screenState = { power: 'asleep', lock: 'swipe' };
   const { frame: locked } = await workbench.refresh(device.id);
   assert.equal(locked.blockedReason, 'DEVICE_LOCKED');
@@ -165,7 +176,6 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   const tap = { action: 'tap', x: 0.3, y: 0.13 };
   const first = await workbench.action(device.id, tap, frame.observationId);
   assert.equal(first.result.action, 'tap');
-  legacyCapture = true;
   loseReceipt = true;
   const uncertain = await workbench.action(device.id, tap, first.frame.observationId);
   assert.equal(uncertain.result.status, 'failed');
@@ -173,10 +183,13 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   assert.ok(uncertain.frame.observationId);
   assert.notEqual(uncertain.frame.observationId, first.frame.observationId);
   assert.equal(taps, 2);
-  assert.deepEqual(uncertain.unconfirmed, []);
+  assert.equal(uncertain.unconfirmed.length, 1);
+  assert.equal((await api.json('/api/devices/' + device.id)).needsReview, true);
+  assert.equal(acknowledgementViews.length, 5);
+  await workbench.acknowledgeAction(device.id, uncertain.unconfirmed[0].id, uncertain.frame.observationId);
   assert.equal((await api.json('/api/devices/' + device.id)).needsReview, false);
-  assert.notEqual(acknowledgementViews[0], uncertain.frame.observationId);
-  assert.deepEqual(acknowledgementViews.slice(1), [uncertain.frame.observationId]);
+  assert.equal(acknowledgementViews.at(-1), uncertain.frame.observationId);
+  assert.equal(taps, 2);
   loseReceipt = false;
 
   const chatRun = await workbench.start(device.id, 'chat', { message: '核对应用已打开' });

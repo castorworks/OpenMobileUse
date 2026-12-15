@@ -57,7 +57,7 @@ export function conversationSkills(options: WorkflowOptions): ConversationSkills
       const offered = await source.discover(query);
       return current() ? offered : [];
     },
-    async run(candidate, bounded, verify) {
+    async run(candidate, bounded, verify, protect) {
       const signal = AbortSignal.any([run.signal, bounded]);
       const authorized = () => {
         signal.throwIfAborted();
@@ -76,8 +76,9 @@ export function conversationSkills(options: WorkflowOptions): ConversationSkills
         authorized();
         await verify();
         authorized();
+        const watched = workflowDevice(device, authorized, preview);
         const result = await executeRound(
-          workflowDevice(device, authorized, preview), platform + ':' + row.deviceId, { script }, signal, progress,
+          protect ? protect(watched) : watched, platform + ':' + row.deviceId, { script }, signal, progress,
         );
         if ('steps' in result) results.roundSteps(row.id, result.steps);
         if (result.status !== 'succeeded')

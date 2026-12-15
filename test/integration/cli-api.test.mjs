@@ -64,6 +64,24 @@ test('CLI discovers every skill page and submits an explicit version through the
     await assert.rejects(run(...args), e => e.code === 2 && e.stderr.includes('--skill'));
 });
 
+test('CLI binds skill arguments only to pinned skills and rejects non-string values locally', async t => {
+  let runs = 0;
+  const env = await fakeApi(t, (req, _res, send, body) => {
+    if (req.url === '/api/runs') {
+      runs++;
+      assert.deepEqual(body.input, { skillId: 'demo', skillVersion: 2, skillArgs: { query: '猫咪' } });
+      return send(summary('script', 'queued'), 202);
+    }
+    send({ ...summary('script', 'succeeded'), artifacts: [], result: { kind: 'script', rounds: [] } });
+  });
+  const invoke = (...args) => cli(env, 'run', '--device', deviceId, ...args);
+  await invoke('--skill', 'demo@2', '--skill-args', JSON.stringify({ query: '猫咪' }));
+  for (const arg of ['null', '{', '[]', '{}', '{"x":42}', '{"query":" "}', '{"constructor":"cats"}'])
+    await assert.rejects(invoke('--skill', 'demo@2', '--skill-args', arg), e => e.stderr.includes('--skill-args'));
+  await assert.rejects(invoke('--skill-args', '{}'), e => e.stderr.includes('--skill-args'));
+  assert.equal(runs, 1);
+});
+
 test('CLI switches help and validation messages using the argument, environment and system locale', async () => {
   const env = { ...process.env, OMU_LANG: 'zh_CN', LC_ALL: 'C', OMU_API_URL: 'http://127.0.0.1:18765' };
   assert.match((await cli(env, '--help')).stdout, /环境变量/);

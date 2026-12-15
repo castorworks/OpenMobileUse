@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Platform } from '../devices/types.js';
+import type { Checkpoint } from '../ai/conversation/continuation.js';
 import { maxScriptSteps } from '../automation/scripts/document.js';
 import { bundledScripts } from '../paths.js';
 
@@ -126,6 +127,10 @@ export class ApiData {
         conversation_id TEXT NOT NULL REFERENCES api_conversations(id) ON DELETE CASCADE,
         sequence INTEGER NOT NULL, turn INTEGER NOT NULL, document TEXT NOT NULL,
         PRIMARY KEY(conversation_id, sequence)
+      );
+      CREATE TABLE IF NOT EXISTS api_checkpoints (
+        conversation_id TEXT PRIMARY KEY REFERENCES api_conversations(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL, body TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS api_messages_turn ON api_messages(conversation_id,turn,role);
       CREATE INDEX IF NOT EXISTS api_scripts_created ON api_scripts(created_at DESC,id DESC);
@@ -491,6 +496,36 @@ export class ApiData {
     return [...dialogue.values()];
   }
 
+  checkpoint(id: string, runId: string, state: Checkpoint) {
+    const changed = this.db.prepare(`
+      INSERT INTO api_checkpoints(conversation_id,run_id,body)
+      SELECT id,active_run,? FROM api_conversations WHERE id=? AND active_run=?
+      ON CONFLICT(conversation_id) DO UPDATE SET run_id=excluded.run_id, body=excluded.body
+    `).run(JSON.stringify(state), id, runId);
+    if (!changed.changes) throw new ApiError(409, 'CONVERSATION_BUSY');
+  }
+
+  previousCheckpoint(grant: Grant, id: string, turn: number): Checkpoint | undefined {
+    this.conversationRow(grant, id);
+    // Manual actions may occur between the paused chat and its continuation.
+    // Never skip over a newer user request, even if it has no checkpoint.
+    const row = this.db.prepare(`
+      SELECT m.content,t.status,t.reason,c.body FROM api_messages m
+      JOIN api_turns t ON m.run_id=t.run_id
+      LEFT JOIN api_checkpoints c ON c.conversation_id=m.conversation_id AND c.run_id=m.run_id
+      WHERE m.conversation_id=? AND m.turn<? AND m.role='user' ORDER BY m.turn DESC LIMIT 1
+    `).get(id, turn);
+    if (!row || row.status === 'succeeded') return;
+    if (['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'ACTION_NOT_AUTHORIZED', 'RESUME_REVIEW_REQUIRED']
+      .includes(String(row.reason))) return { request: String(row.content), review: true };
+    if (row.status !== 'needs_review' && row.status !== 'cancelled' && row.reason !== 'RUN_INTERRUPTED') return;
+    if (row.body) return JSON.parse(String(row.body)) as Checkpoint;
+    // Preparation can pause before the first observation.
+    if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(String(row.reason)))
+      return { request: String(row.content) };
+    return { request: String(row.content), review: true };
+  }
+
   recordConversationStep(change: { id: string; turn: number; runId: string; step: unknown }) {
     const item = this.db.prepare('SELECT active_run FROM api_conversations WHERE id = ?').get(change.id) as
       { active_run: string | null } | undefined;
@@ -509,6 +544,8 @@ export class ApiData {
     const updated = this.db.prepare(`UPDATE api_conversations SET active_run=NULL,updated_at=?,revision=revision+1
       WHERE id=? AND active_run=?`).run(finished, change.id, change.runId);
     if (!updated.changes) return;
+    if (change.status === 'succeeded')
+      this.db.prepare('DELETE FROM api_checkpoints WHERE conversation_id=? AND run_id=?').run(change.id, change.runId);
     this.db.prepare('UPDATE api_turns SET status=?,reason=?,finished_at=? WHERE conversation_id=? AND turn=? AND run_id=?')
       .run(change.status, change.reason ?? null, finished, change.id, change.turn, change.runId);
     if (change.answer) return this.insertMessage(change.id, change.turn, change.runId, 'assistant',

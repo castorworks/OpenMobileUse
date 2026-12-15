@@ -20,8 +20,8 @@ export class ScriptLibrary {
       throw error;
     });
     const [saved, available] = await Promise.all([scripts, skills]);
-    return saved.concat(available.map(({ id, title, version, platforms }) => ({
-      id, title, version, platforms, source: 'skill',
+    return saved.concat(available.map(({ id, title, version, platforms, parameters }) => ({
+      id, title, version, platforms, source: 'skill', ...(parameters !== undefined && { parameters }),
     })));
   }
 

@@ -1,0 +1,317 @@
+import type { Control, Platform, Selector, View } from '../../devices/types.js';
+import { uniqueSelector } from '../../execution/step-model.js';
+import { bluetoothDefinition } from '../../features/bluetooth/task.js';
+import { requestedSearch, type SearchRequest } from '../../features/search/verified-search.js';
+import { appNameMatches } from '../../skills/application.js';
+import { FindingList, type FindingResult, type SavedFindings } from './findings.js';
+import { conversationLanguage } from './i18n.js';
+
+// All proofs are supplied by the host after a successful readback, never by
+// parsing model prose. App names are bound to an actual launch by the caller.
+export type GoalProof = {
+  bluetooth?: boolean;
+  search?: string;
+  searchApp?: string;
+  home?: string;
+  launch?: { name: string; app: string };
+};
+type Checkpoint =
+  | { kind: 'switch'; name: string; expected?: boolean }
+  | { kind: 'search'; name: string; app?: string }
+  | { kind: 'settings' | 'home' | 'app' | 'findings'; name: string };
+type Progress = { completed: string[]; remaining: string[]; count?: FindingList['count'] };
+export type GoalSnapshot = Progress & { readings: (boolean | null)[]; findings?: SavedFindings };
+type Verification = { reason?: string; answer?: string; checks: { selector: Selector; node: Control }[] };
+
+const key = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
+const unquote = (text: string) => text.trim().replace(
+  /^(?:「([^」]+)」|“([^”]+)”|『([^』]+)』|"([^"]+)"|'([^']+)')$/u, '$1$2$3$4$5',
+);
+
+// Quoted literals are opaque. A command inside a search term or script name
+// must not allocate a new goal or authorize a switch change.
+function clauses(request: string) {
+  const parts: string[] = [];
+  let start = 0;
+  const separator = new RegExp([
+    /「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|(?<!\w)'[^']*'/,
+    /[，。；;！？!?\n]|,(?!\d{3}\b)|\.(?=\s|$)/,
+    /然后|接着|随后|(?:之后|并且?|再)(?=\s*(?:打开|关闭|开启|启用|禁用|搜索|返回|回到|查看|读取|读出|看看|告诉|点击|点开|浏览|总结|显示|找|收集|整理|列出))/,
+    /\s+(?:and\s+then|then|and(?=\s+(?:turn|switch|enable|disable|return|go|open|launch|read|check|search|tell|tap|summarize|show|find|list|collect)\b))\s+/,
+  ].map(pattern => pattern.source).join('|'), 'giu');
+  for (const match of request.matchAll(separator)) {
+    if (/^[「“『"']/u.test(match[0])) continue;
+    parts.push(request.slice(start, match.index));
+    start = match.index! + match[0].length;
+  }
+  parts.push(request.slice(start));
+  return parts.map(s => s.trim().replace(/^(?:(?:麻烦|请|帮我|先|再|please\b|and\b)\s*)+/i, '')).filter(Boolean);
+}
+
+function directSearch(part: string) {
+  const prefix = /^(?:(?:在[\p{L}\p{N}._-]{1,30}?\s*)?(?:搜索(?:一下)?|搜一下|搜)|search\s+(?:for\b\s*)?)/iu.exec(part);
+  if (!prefix) return;
+  const literal = part.slice(prefix[0].length).trim();
+  if (/^(?:框|栏|键|按钮|结果|记录|历史|建议|词|bar\b|button\b|box\b|results?\b|history\b)/i.test(literal)) return;
+  const query = unquote(literal).trim();
+  if (query && query.length <= 200) return query;
+}
+
+// An ordinary direct search can use input_text + tap. Only the existing
+// explicit write-then-submit form should force the verified_search tool.
+export function conversationSearch(request: string): SearchRequest | undefined {
+  const explicit = requestedSearch(request);
+  if (explicit) return explicit;
+  if (/(?:不要|别|不用|不|勿)(?:点击?|按)?(?:搜索?|提交)|\b(?:don't|do not|never)\s+(?:submit|search)\b/i.test(request)) return;
+  const queries = clauses(request).map(directSearch).filter((q): q is string => !!q);
+  if (queries.length === 1) return {
+    query: queries[0],
+    firstResult: /(?:第[一1]|首)(?:条|个|项).{0,8}结果|\bfirst\s+(?:search\s+)?result\b/i.test(request),
+  };
+}
+
+const setting = /(?:模式|开关|蓝牙|移动数据|定位服务|自动亮度|手电筒|勿扰|蓝光过滤|wifi|wlan|bluetooth|mode|switch|toggle|cellulardata|flashlight)$/i;
+function switchGoal(part: string): Checkpoint | undefined {
+  const command = part.replace(/^(?:只(?:需|要)?|仅|just\s+|only\s+)/i, '').trim();
+  const read = /^(?:查看|看看|检查|读取?|确认|告诉我|查询|read\s+|check\s+|show\s+|tell me\s+|is\s+)(.+)$/i.exec(command);
+  const question = /(?:是什么状态|状态(?:如何|怎么样)?|是否(?:已|是)?(?:打开|开启|关闭|启用|禁用|开着|关着)|开没开|[开关](?:了|着)?吗|\b(?:status|state|enabled|disabled|on|off))$/i;
+  const reading = read?.[1] ?? (!/^(?:set|turn|switch)\b/i.test(command) && question.test(command) ? command : undefined);
+  let name: string | undefined, expected: boolean | undefined;
+  if (reading) {
+    name = reading.replace(/^(?:the\s+)?(?:status|state)\s+of\s+/i, '')
+      .replace(/^(?:the\s+|当前|现在)/i, '').replace(question, '')
+      .replace(/(?:的|当前|现在|(?:turned|switched)\s+)$/i, '').trim();
+    if (!setting.test(key(unquote(name))) && !/(?:通知|notifications?)$/i.test(name) &&
+      !/(?:是否(?:已|是)?(?:打开|开启|关闭|启用|禁用|开着|关着)|开没开|[开关](?:了|着)?吗|\b(?:enabled|disabled|on|off))$/i.test(reading)) return;
+  } else {
+    const prefix = /^(打开|开启|启用|关闭|关掉|禁用|enable\s+|disable\s+|(?:turn|switch)\s+(?:on|off)\s+)(.+)$/i.exec(command);
+    const suffix = /^(?:把|将|(?:turn|switch|set)\s+)?(.+?)(?:设置?为|设成|切换到|\s+to)?(打开|开启|启用|关闭|关掉|禁用|\s+on|\s+off)$/i.exec(command);
+    if (!prefix && !suffix) return;
+    const verb = (prefix?.[1] ?? suffix![2]).trim();
+    name = (prefix?.[2] ?? suffix![1]).trim().replace(/^the\s+/i, '');
+    // “打开” and “关闭” also describe pages, apps and dialogs.
+    if (/^(打开|关闭|关掉)$/.test(verb) && !setting.test(key(unquote(name)))) return;
+    expected = /^(?:打开|开启|启用|enable|(?:turn|switch)\s+on|on)$/i.test(verb);
+  }
+  name = unquote(name.replace(/(?:的?开关| switch| toggle)$/i, '')).trim();
+  if (!name || name.length > 80 || /(?:不要|别|不许|禁止|(?:do not|don't|never)\b)/i.test(name)) return;
+  return { kind: 'switch', name, expected };
+}
+
+function navigation(part: string): Checkpoint | undefined {
+  if (/^(?:(?:返回到?|回到?|退出到)(?:手机)?(?:桌面|主屏幕)|(?:go|return)(?: back)?(?: to(?: the)?)? home(?: screen)?)$/i.test(part))
+    return { kind: 'home', name: part };
+  const match = /^(打开|进入|启动|返回到?|回到?|(?:open|launch|return to|go to)\s+)(.+)$/i.exec(part);
+  if (!match) return;
+  const name = unquote(match[2].replace(/^(?:the\s+|手机)/i, ''));
+  if (/^(?:(?:系统)?设置(?:首页|应用)?|(?:system )?settings(?: app)?)$/i.test(name))
+    return { kind: 'settings', name: part };
+  // Don't assume an arbitrary "open ..." target is an app. The same verb is
+  // used for an in-app tab, search result, or even the keyboard.
+  if (name.length <= 100 && (/^(?:[a-z][\w-]*\.)+[\w-]+$/i.test(name) ||
+    /^(?:相册|图库|日历|微信|抖音|小红书|photos|gallery|calendar|wechat|douyin|rednote)$/i.test(name) ||
+    /(?:应用| app)$/i.test(name) || /^(?:启动|launch)/i.test(match[1])))
+    return { kind: 'app', name: unquote(name.replace(/(?:应用| app)$/i, '')) };
+}
+
+function plan(request: string, zh: boolean) {
+  const goals: Checkpoint[] = [];
+  const search = conversationSearch(request);
+  let collection: FindingList | undefined;
+  for (const part of clauses(request)) {
+    if (search && (directSearch(part) === search.query || (/输入|替换|改成|换成|\b(?:enter|type|replace)\b/i.test(part) &&
+      part.includes(search.query))) && !goals.some(g => g.kind === 'search')) {
+      const location = /^在(.{1,30}?)(?:上|里|中)?\s*搜/u.exec(part)?.[1];
+      const origin = location ? navigation('打开' + location) : goals.at(-1);
+      goals.push({ kind: 'search', name: search.query, app: origin?.kind === 'app' ? origin.name : undefined });
+    } else {
+      const goal = navigation(part) ?? switchGoal(part);
+      if (goal) goals.push(goal);
+      else if (!collection) {
+        collection = FindingList.from(part, request, zh);
+        if (collection) goals.push({ kind: 'findings', name: part });
+      }
+    }
+  }
+  return { goals, collection };
+}
+
+function names(node: Control, name: string) {
+  const label = key(name);
+  return [...node.labels, node.card?.label, node.id.split('/').at(-1)].some(text =>
+    text && key(text).replace(/(?:开关|switch|toggle)$/i, '') === label);
+}
+
+const toggle = (node: Control) => !node.editable && !node.secret &&
+  (typeof node.checked === 'boolean' || /(?:Switch(?:Compat)?|Toggle(?:Button)?|CheckBox)$/i.test(node.role));
+function read(view: View, name: string) {
+  const [node, duplicate] = view.controls.filter(c => toggle(c) && names(c, name));
+  if (node && !duplicate && typeof node.checked === 'boolean' && uniqueSelector(view, node)) return node;
+}
+
+// The current goal must still hold at finish. Intermediate observations are
+// retained across navigation, but a contradictory new reading supersedes them.
+export class ConversationGoals {
+  private readonly goals: Checkpoint[];
+  private readonly collection?: FindingList;
+  private readonly labels: string[];
+  private readonly zh: boolean;
+  private readonly readings: (boolean | null)[];
+  private completed = 0;
+
+  constructor(request: string, private readonly platform: Platform, previous?: unknown) {
+    this.zh = conversationLanguage([{ user: request }]) === 'zh-CN';
+    const parsed = plan(request, this.zh);
+    this.goals = parsed.goals;
+    this.collection = parsed.collection;
+    this.labels = this.goals.map(g => {
+      if (g.kind === 'search') return this.zh ? '搜索「' + g.name + '」' : 'Search for “' + g.name + '”';
+      if (g.kind === 'app') return (this.zh ? '打开' : 'Open ') + g.name;
+      if (g.kind !== 'switch') return g.name;
+      return (this.zh ? (g.expected === undefined ? '查看' : g.expected ? '开启' : '关闭')
+        : (g.expected === undefined ? 'Check ' : g.expected ? 'Turn on ' : 'Turn off ')) + g.name;
+    });
+    this.readings = this.goals.map(() => null);
+    // Resume only a validated prefix of the same locally parsed plan. Never
+    // restore device refs, selectors, or the final state of the phone.
+    const prior = previous as Partial<GoalSnapshot> | undefined;
+    if (Array.isArray(prior?.completed) && Array.isArray(prior.remaining) && Array.isArray(prior.readings) &&
+      JSON.stringify([...prior.completed, ...prior.remaining]) === JSON.stringify(this.labels)) {
+      this.collection?.restore(prior.findings);
+      for (let i = 0; i < Math.min(prior.completed.length, this.goals.length - 1); i++) {
+        const g = this.goals[i], value = prior.readings[i];
+        if (g.kind === 'findings' && !this.collection?.done) break;
+        if (g.kind === 'switch') {
+          if (typeof value !== 'boolean' || (g.expected !== undefined && value !== g.expected)) break;
+          this.readings[i] = value;
+        }
+        this.completed++;
+      }
+    }
+  }
+
+  get progress(): Progress | undefined {
+    if (this.labels.length) return {
+      completed: this.labels.slice(0, this.completed), remaining: this.labels.slice(this.completed),
+      ...(this.collection && { count: this.collection.count }),
+    };
+  }
+
+  snapshot(): GoalSnapshot | undefined {
+    const progress = this.progress;
+    if (progress) return { ...progress, readings: this.readings.slice(), findings: this.collection?.snapshot() };
+  }
+
+  get findings(): string[] { return this.collection?.lines ?? []; }
+
+  switchChecks(view: View) {
+    const checks: Verification['checks'] = [];
+    for (const goal of this.goals.slice(0, this.completed)) {
+      if (goal.kind !== 'switch') continue;
+      const node = read(view, goal.name);
+      const selector = node && uniqueSelector(view, node);
+      if (selector && node) checks.push({ node, selector });
+    }
+    return checks;
+  }
+
+  get completedSearch(): string | undefined {
+    return this.goals.slice(0, this.completed).find(g => g.kind === 'search')?.name;
+  }
+
+  findingTargets(view: View, targets: ReadonlyMap<string, { node: Control }>): string[] {
+    if (this.goals[this.completed]?.kind !== 'findings') return [];
+    return this.collection!.targets(view, targets);
+  }
+
+  saveFinding(view: View, node: Control, fresh: View): FindingResult {
+    if (!this.collection || this.goals[this.completed]?.kind !== 'findings')
+      return { outcome: 'FINDING_UNVERIFIED', checks: [] };
+    const result = this.collection.save(view, node, fresh);
+    if (this.collection.done) this.completed++;
+    return result;
+  }
+
+  blocksTap(view: View, node?: Control): boolean {
+    if (!node || !this.goals.some(g => g.kind === 'switch')) return false;
+    const goal = this.goals[this.completed];
+    if (!toggle(node)) {
+      // A clickable label or parent of the same switch can also flip it.
+      return this.goals.some(g => g.kind === 'switch' && names(node, g.name) &&
+        view.controls.some(c => toggle(c) && names(c, g.name)));
+    }
+    return goal?.kind !== 'switch' || goal.expected === undefined ||
+      goal.expected === node.checked || read(view, goal.name) !== node;
+  }
+
+  observe(view: View, proof: GoalProof = {}) {
+    const inSettings = view.app === bluetoothDefinition.apps[this.platform] ||
+      (proof.launch?.app === view.app && /^(?:settings|设置|系统设置)$/i.test(proof.launch.name));
+    const matchesApp = (name: string, app = view.app) => app === name || appNameMatches(this.platform, app, name) ||
+      (proof.launch?.app === app && key(proof.launch.name) === key(name)) ||
+      (app === view.app && view.controls.some(c => c.role === 'XCUIElementTypeApplication' &&
+        c.labels.some(l => key(l) === key(name))));
+    for (let i = 0; i < this.goals.length; i++) {
+      const goal = this.goals[i];
+      const historical = i < this.completed && i < this.goals.length - 1;
+      if (goal.kind === 'switch') {
+        const measured = read(view, goal.name)?.checked ??
+          (inSettings && /^(?:蓝牙|bluetooth)$/i.test(goal.name) ? proof.bluetooth : undefined);
+        if (historical && measured === undefined) continue;
+        this.readings[i] = measured ?? null;
+        if (measured === undefined || (goal.expected !== undefined && measured !== goal.expected)) {
+          this.completed = i;
+          return;
+        }
+      } else if (!historical) {
+        let satisfied: boolean;
+        if (goal.kind === 'findings') satisfied = !!this.collection?.done;
+        else if (goal.kind === 'home') satisfied = proof.home === view.app;
+        else if (goal.kind === 'settings') satisfied = inSettings;
+        else if (goal.kind === 'search') satisfied = i < this.completed ||
+          (proof.search === goal.name && (!goal.app || matchesApp(goal.app, proof.searchApp)));
+        else satisfied = matchesApp(goal.name);
+        if (!satisfied) {
+          this.completed = i;
+          return;
+        }
+        if ((goal.kind === 'search' || goal.kind === 'app') && this.goals[i + 1]?.kind === 'findings')
+          this.collection?.bind(goal.kind === 'search' ? proof.searchApp ?? view.app : view.app);
+      }
+      this.completed = Math.max(this.completed, i + 1);
+    }
+  }
+
+  verify(view: View, proof?: GoalProof): Verification {
+    this.observe(view, proof);
+    const pending = this.goals[this.completed];
+    if (pending) {
+      if (pending.kind === 'findings' && this.collection) {
+        const { collected, required } = this.collection.count;
+        const answer = this.zh ? '已核实 ' + collected + '/' + required + ' 条符合条件的内容。'
+          : 'I verified ' + collected + ' of ' + required + ' requested items.';
+        return { reason: 'FINDINGS_INCOMPLETE', answer, checks: [] };
+      }
+      if (pending.kind === 'switch' && this.readings[this.completed] !== null) {
+        const on = this.readings[this.completed];
+        const answer = pending.name + (this.zh ? (on ? '仍处于开启状态。' : '仍处于关闭状态。')
+          : (on ? ' is still on.' : ' is still off.'));
+        return { reason: 'SWITCH_STATE_UNVERIFIED', answer, checks: [] };
+      }
+      const reason = pending.kind === 'switch' ? 'SWITCH_STATE_UNVERIFIED' : pending.kind === 'search' ?
+        'SEARCH_NOT_SUBMITTED' : 'APP_NOT_FOREGROUND';
+      const label = this.labels[this.completed];
+      const answer = this.zh ? '尚未核实“' + label + '”。' : 'I could not verify “' + label + '”.';
+      return { reason, answer, checks: [] };
+    }
+    const checks = this.switchChecks(view);
+    const facts: string[] = [];
+    this.goals.forEach((goal, index) => {
+      if (goal.kind !== 'switch') return;
+      const on = this.readings[index];
+      facts.push(goal.name + (this.zh ? (on ? '处于开启状态。' : '处于关闭状态。') : (on ? ' is on.' : ' is off.')));
+    });
+    if (this.collection) facts.push(this.findings.join('\n'));
+    return { checks, answer: facts.length ? facts.join(this.zh ? '' : ' ') : undefined };
+  }
+}

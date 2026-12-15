@@ -13,6 +13,10 @@ type State = {
   newLabelRefs?: string[];
   visualIconCenters?: unknown[];
   savedNotes: string[];
+  taskProgress?: unknown;
+  readOnly?: boolean;
+  observeOnly?: boolean;
+  resumed?: unknown;
 };
 
 // Only host flags and the FINAL tool set select fixed instructions. Never
@@ -28,6 +32,17 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
     'Call exactly one offered tool. Copy current observationId and applicable refs. Never guess targets or repeat unverified actions.');
   add('全部核实后用用户的语言简答。仅缺必要信息或需人工操作时用 ask_user。',
     'Verify every goal, then answer briefly in the user’s language. Reserve ask_user for missing essentials or manual steps.');
+  if (state.taskProgress)
+    add('按 taskProgress.remaining 处理未完成目标。已核实的步骤勿重做，遇到障碍可换路径。',
+      'Follow taskProgress.remaining. Do not redo verified steps. Try another route when blocked.');
+  if (state.readOnly || state.observeOnly)
+    add('只读任务。不得改动数据、切换开关、发送或提交。', 'Read only. Never edit, toggle, send or submit.');
+  if (state.resumed)
+    add('任务恢复后，重新核对当前页面，保留已完成进度，勿重复先前操作。',
+      'On resumption check the current page, keep verified progress and avoid repeating earlier actions.');
+  if (names.has('save_finding'))
+    add('用 save_finding 逐条保存符合条件的标题。计数以 taskProgress.count 为准，勿用滑动笔记代替。',
+      'Use save_finding for each matching title. Only taskProgress.count counts, never swipe notes.');
   if (names.has('finish')) {
     add('finish 引用当前证据。foreground 仅证明前台应用。',
       'Cite current evidence in finish. foreground proves only which app is open.');

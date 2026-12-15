@@ -38,6 +38,17 @@ dialog input:not([type='checkbox']) {
 #display-language {
   margin: 5px 0 var(--space-3);
 }
+#skill-title,
+#skill-fields label {
+  overflow-wrap: anywhere;
+}
+#skill-fields {
+  margin-block: var(--space-4);
+}
+#skill-fields input {
+  width: 100%;
+  min-width: 0;
+}
 dialog input[readonly] {
   color: var(--text-secondary);
   background: var(--surface-panel);

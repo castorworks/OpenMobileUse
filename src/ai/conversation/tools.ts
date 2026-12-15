@@ -36,6 +36,7 @@ export function conversationTools(
       swipeRequest: ReturnType<typeof singleSwipeRequest>; player: boolean; form: boolean;
       sendImage: boolean; inspectScreen: boolean; useNativeView: boolean; swipeSpent: boolean; skillEvidence: boolean;
     },
+  findingTargets: string[] = [],
 ) {
   const { targets, tappable, fields, navigation } = nativeControls;
   const { frame, screenText } = captured;
@@ -123,6 +124,8 @@ export function conversationTools(
       next: ['report', 'continue'],
     }));
   }
+  if (findingTargets.length) tools.push(tool(token, 'save_finding',
+    'Verify and save one matching item by its title ref, without changing the screen.', { target: findingTargets }));
   if (swipeRequest?.reportOnly) {
     tools = tools.filter(t => ['swipe', 'wait', 'inspect_screen', 'read_screen_text', 'finish', 'finish_visual', 'ask_user'].includes(t.function.name));
   }

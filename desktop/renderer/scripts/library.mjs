@@ -27,8 +27,47 @@ export function createLibrary(ui, { status, busy, switchMode, refreshLibrary, se
   function resetScripts() {
     scripts = [];
     managedScript = null;
+    if ($('skill-dialog').open) $('skill-dialog').close();
     scriptsVersion++;
     $('script-list').replaceChildren();
+  }
+
+  function requestParameters(entry, title, submit) {
+    const dialog = $('skill-dialog'), form = $('skill-form'), fields = $('skill-fields');
+    const specs = Object.entries(entry.parameters ?? {});
+    if (!specs.length || specs.length > 8 || specs.some(([, spec]) => spec?.type !== 'string' ||
+        !Number.isInteger(spec.maxLength) || spec.maxLength < 1 || spec.maxLength > 200)) {
+      feedback('script-feedback', () => describe('INVALID_SKILL_ARGUMENTS'), 'error');
+      return;
+    }
+    $('skill-title').textContent = title + ' · ' + skillReference(entry);
+    $('skill-target').textContent = $('script-target').textContent;
+    const inputs = specs.map(([key, spec]) => {
+      const name = key === 'query' ? t('skillParameterQuery') : key;
+      const label = element('label', t('skillParameter', { name, max: spec.maxLength }));
+      const input = element('input');
+      input.required = true;
+      input.spellcheck = false;
+      input.oninput = () => input.setCustomValidity(input.value.trim() && input.value.length <= spec.maxLength
+        ? '' : describe('INVALID_SKILL_ARGUMENTS'));
+      label.append(input);
+      fields.append(label);
+      return [key, input];
+    });
+    $('skill-cancel').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      fields.replaceChildren();
+      form.onsubmit = null;
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (!dialog.open || !form.reportValidity()) return;
+      const args = Object.fromEntries(inputs.map(([name, input]) => [name, input.value]));
+      dialog.close();
+      submit(args);
+    };
+    dialog.showModal();
+    inputs[0][1].focus();
   }
 
   function drawScripts() {
@@ -63,10 +102,20 @@ export function createLibrary(ui, { status, busy, switchMode, refreshLibrary, se
         run.onclick = () => {
           const id = ui.selected;
           if (!id) return;
-          busy(id, async () => {
-            const choice = skill ? { skillId: entry.id, skillVersion: entry.version, title } : { id: entry.id, title };
+          const submit = skillArgs => busy(id, async () => {
+            const choice = skill ? {
+              skillId: entry.id, skillVersion: entry.version, title, ...(skillArgs && { skillArgs }),
+            } : { id: entry.id, title };
             await api.start(id, 'script', choice);
             if (id === ui.selected) setJournal(true);
+          });
+          if (!skill || entry.parameters === undefined) return submit();
+          requestParameters(entry, title, args => {
+            if (id !== ui.selected || !run.isConnected || run.disabled || ui.workspaceMode !== 'script') {
+              feedback('script-feedback', () => t('skillTargetChanged'), 'error');
+              return;
+            }
+            submit(args);
           });
         };
         const icon = element('span', undefined, 'script-glyph');

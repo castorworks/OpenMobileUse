@@ -1,12 +1,14 @@
 import type { SkillCandidate } from '../../automation/workflows/catalog.js';
-import type { Platform } from '../../devices/types.js';
+import type { Platform, StepDevice } from '../../devices/types.js';
 import { tool } from '../tools/definitions.js';
 
 type SkillResult = { steps: number; bluetooth?: boolean };
 export type ConversationSkills = {
   discover(query: string): Promise<SkillCandidate[]>;
-  run(skill: SkillCandidate, signal: AbortSignal, verify: () => Promise<void>): Promise<SkillResult>;
+  run(skill: SkillCandidate, signal: AbortSignal, verify: () => Promise<void>,
+    protect?: ProtectDevice): Promise<SkillResult>;
 };
+export type ProtectDevice = <T extends StepDevice>(device: T) => T;
 export type SkillReceipt = SkillResult & { id: string; version: number; status: 'succeeded' };
 
 export function skillSummary({ id, version, title, description }: SkillCandidate) {
@@ -32,7 +34,12 @@ export class SkillTurn {
   private readonly attempted = new Set<string>();
   last?: SkillReceipt;
 
-  constructor(private readonly source?: ConversationSkills) {}
+  constructor(private readonly source?: ConversationSkills, private readonly protect?: ProtectDevice,
+    prior: readonly string[] = []) {
+    for (const id of prior) this.attempted.add(id);
+  }
+
+  get attemptedIds() { return [...this.attempted]; }
 
   async choices(query: string, platform: Platform) {
     if (!this.source) return [];
@@ -46,7 +53,7 @@ export class SkillTurn {
     if (!this.source || !this.candidates?.includes(skill) || this.attempted.has(skill.id))
       throw Error('TOOL_UNAVAILABLE');
     this.attempted.add(skill.id);
-    const { steps, bluetooth } = await this.source.run(skill, signal, verify);
+    const { steps, bluetooth } = await this.source.run(skill, signal, verify, this.protect);
     signal.throwIfAborted();
     this.last = { id: skill.id, version: skill.version, status: 'succeeded', steps, bluetooth };
     return this.last;

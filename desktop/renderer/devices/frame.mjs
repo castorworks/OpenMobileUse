@@ -77,6 +77,7 @@ export function createFrameView(ui) {
     }
     let hint = '';
     if (s.active) hint = t('showingLatestFrame');
+    else if (s.pendingActions.length && !f?.observationId) hint = t('reviewRefresh');
     else if (preparation(s)) hint = t('autoPrepareDevice');
     else if (s.blockedReason) hint = withDetail(describe(s.blockedReason), t('refreshToControl'));
     else if (frameLifetime(f) <= 0) hint = t('expiredFrame');

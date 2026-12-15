@@ -45,6 +45,7 @@ Choose **Workbench settings → Display language** to switch between English and
 - [Desktop workbench](docs/desktop.md) covers conversations, image recognition, the script library, and settings.
 - [CLI](docs/cli.md) covers single-step commands, scripts, agent tasks, and diagnostics.
 - [Device and workflow skills](docs/skills.md) covers screen preparation, built-in workflows and installing a versioned skill.
+- [Phone task evaluation](docs/task-eval.md) shows how to check a task list offline and measure outcomes on a test phone.
 - [Standalone service and HTTP API](docs/api-design.md) covers integration, access control, and the run contract.
 - [Architecture and project layout](docs/architecture.md) explains where to make changes and how to verify them.
 

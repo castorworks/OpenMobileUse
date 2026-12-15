@@ -33,6 +33,16 @@ The [Chat Completions adapter](../src/ai/models/chat.ts) needs no provider-manag
 
 The design draws on the [Codex App Server](https://openai.com/index/unlocking-the-codex-harness/) and [agent loop](https://openai.com/index/unrolling-the-codex-agent-loop/). Changing tools or trimming history can break the shared prefix required for [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching/).
 
+## Goals, permissions and handover
+
+[ConversationGoals](../src/ai/conversation/goals.ts) recognizes common English and Chinese requests for apps, Settings, named switches, searches and returning home. It builds an ordered checklist in `taskProgress`. The host compares the checklist with device observations, including a fresh read before accepting completion. Unrecognized instructions still depend on model judgment. A screen transition alone cannot identify an arbitrary destination.
+
+For “find two distinct videos with over 10,000 likes, list their titles and authors”, `save_finding` takes a current title reference. [FindingList](../src/ai/conversation/findings.ts) reads the fields from the same native card or an unambiguous detail page, rechecks them, and counts distinct items. An unreadable counter or an unsupported filter keeps the collection incomplete. The host returns the verified list and records ordinary checks for replay.
+
+[ActionIntent](../src/execution/intent.ts) limits the offered tools and rechecks the destination of a chat action, including taps inside workflows. Read-only requests allow navigation. “Do not interact” also prevents navigation. Recognized actions such as sending, deleting, purchasing and paying require an explicit instruction for that category. After one acknowledged dispatch, chat asks for review and omits that action from automatic recording. These checks depend on recognizable language and controls. Review scripts separately before manual execution.
+
+Repeating the same sequence of 2–8 screen transitions twice without advancing a goal prompts a change of route. A third cycle pauses the turn. The [workbench](desktop.md) also lets a user take over. A new `Continue` turn in that conversation loads the latest eligible checkpoint and reads the phone again. The service retains the original request, progress, notes, verified items and attempted skill IDs. It discards old screen references and refuses to repeat uncertain writes. An explicit new instruction supersedes the previous task.
+
 ## How chat invokes a workflow
 
 1. **L1 device capabilities** bind to the live driver in the [device registry](../src/skills/registry.ts). The host handles readiness, lock state and recovery.
@@ -40,6 +50,8 @@ The design draws on the [Codex App Server](https://openai.com/index/unlocking-th
 3. **L3 workflows** use the [service adapter](../src/api/chat-skills.ts) to look up permitted workflows or explicitly named personal scripts. [Chat skills](../src/ai/conversation/skills.ts) expose summaries and a single `run_skill` tool. Context trimming also narrows the permitted IDs and versions. The [run service](../src/service/runs/execution.ts) loads and runs a chosen workflow in the current session. Steps, keywords, host paths and fingerprints stay local.
 
 The tool receipt and the next observation's `lastSkill` report the result. See [device and workflow skills](skills.md) for examples and permissions.
+
+An exact `run omu.open-settings@1` invocation executes locally without model selection or fallback. A short, single search can also skip inference when a unique search form is visible. Ordinary chat still requires a configured model profile. Use the [task evaluation guide](task-eval.md) to measure model calls, completion time and false success reports with independent observations.
 
 ## Entry points and dependencies
 

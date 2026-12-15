@@ -189,6 +189,29 @@ test('a readable system lock screen is not reported as controllable by diagnosti
   assert.equal(state.taps, 0);
 });
 
+test('a passive chat and its continuation never wake or swipe a sleeping phone', async t => {
+  const message = '读取当前前台应用，不要操作手机';
+  const { service, id, state } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources: {
+      beginConversation: () => ({ id: randomUUID(), turn: 2 }),
+      previousCheckpoint: () => ({ request: message }),
+    },
+  });
+  const writes = [];
+  state.screen = {
+    getLockState: async () => ({ power: 'asleep', lock: 'swipe' }),
+    async wakeScreen() { writes.push('wake'); throw Error('unexpected wake'); },
+    async dismissLockScreen() { writes.push('swipe'); throw Error('unexpected swipe'); },
+  };
+  for (const instruction of [message, '继续']) {
+    const run = await waitForRun(service, (await accept(service, id, 'chat', { message: instruction })).id);
+    assert.equal(run.reason, 'DEVICE_LOCKED');
+    assert.equal(run.result.modelCalls, 0);
+    assert.deepEqual(writes, []);
+  }
+});
+
 test('a chat reuses only a fresh terminal read and still checks the screen after its final PNG', async (t) => {
   const { service, id, state } = await fixture(t, {
     profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],

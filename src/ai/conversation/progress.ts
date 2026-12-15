@@ -1,18 +1,69 @@
 import { swipePreview, swipePreviewChanged } from '../../perception/image/matching.js';
+import { createHash } from 'node:crypto';
 import { swipeObservation, sameSwipeObservation, type Point, type View } from '../../execution/step-model.js';
 import type { screenControls, inspectFrame } from './perception.js';
 
 type Screen = { native: ReturnType<typeof swipeObservation>; text: string; pixels?: Buffer };
 const stallLimit = 5;
+const maxCycle = 8;
 
 // Dispatch failures and acknowledged actions on an unchanged screen are distinct
 // signals. A new route can earn a retry after a failed dispatch.
 export class ConversationProgress {
   private previous?: Screen;
+  private initial?: Screen;
   private pendingChange = false;
   private unchanged = 0;
   private stalls = 0;
   private routesAtLimit?: Set<string>;
+  private path: { page: string; move: string }[] = [];
+  private milestone?: string;
+  private cycle?: { page: string; repeated: boolean };
+
+  // Track successful transitions rather than inference attempts. A result
+  // saved on a detail page makes the next trip there legitimate. Never keep
+  // the page, typed text or model-generated ref numbers in this history.
+  stage(progress: unknown) {
+    const key = JSON.stringify(progress);
+    if (key === this.milestone) return;
+    this.milestone = key;
+    this.path = [];
+    this.cycle = undefined;
+  }
+
+  moved(action: string, target?: unknown) {
+    const page = this.previous;
+    if (!page) return;
+    const move = createHash('sha256').update(JSON.stringify([page.text, action, target])).digest('hex');
+    this.path.push({ page: page.native.state, move });
+    if (this.path.length > maxCycle * 3) this.path.shift();
+    this.cycle = undefined;
+    for (let n = 2; n <= maxCycle && n * 2 <= this.path.length; n++) {
+      const suffix = this.path.slice(-n);
+      // The unchanged-screen guard owns single-page retries. The pixels of a
+      // video feed can change even when two controls alternate indefinitely.
+      if (new Set(suffix.map(v => v.page)).size < 2) continue;
+      const same = (offset: number) => suffix.every((v, i) => {
+        const previous = this.path.at(i - n * offset);
+        return v.page === previous?.page && v.move === previous.move;
+      });
+      if (!same(2)) continue;
+      this.cycle = { page: suffix[0].page, repeated: same(3) };
+      break;
+    }
+  }
+
+  get repeating() { return !!this.cycle; }
+  get stillAtStart() {
+    const { initial, previous } = this;
+    return initial && previous && sameSwipeObservation(initial.native, previous.native) &&
+      initial.text === previous.text &&
+      !(initial.pixels && previous.pixels && swipePreviewChanged(initial.pixels, previous.pixels));
+  }
+
+  looped(identity: string, view: View) {
+    return this.cycle?.repeated && this.cycle.page === swipeObservation(identity, view).state;
+  }
 
   async observe(
     identity: string, view: View, { frame, ocrImage, screenText }: Awaited<ReturnType<typeof inspectFrame>>,
@@ -36,6 +87,7 @@ export class ConversationProgress {
     this.pendingChange = false;
     // Desktop throttles preview reads. A skipped frame is not a page change.
     this.previous = { native, text, pixels: pixels ?? (samePage ? this.previous?.pixels : undefined) };
+    this.initial ??= this.previous;
     return { native, pixels, unchanged: this.unchanged };
   }
 

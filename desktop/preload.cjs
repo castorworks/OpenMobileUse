@@ -4,6 +4,7 @@ for (const method of [
   'devices',
   'probe',
   'refresh',
+  'acknowledgeAction',
   'action',
   'start',
   'stop',

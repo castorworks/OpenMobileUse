@@ -120,7 +120,7 @@ export async function createApiServer(options: ApiServerOptions) {
           resolve: candidate => resolveChatSkill(data, grant, skills, platform, candidate),
         };
       },
-      resolveSkill: (id, version, platform) => skills.resolve(id, version, platform),
+      resolveSkill: (id, version, platform, skillArgs) => skills.resolve(id, version, platform, undefined, skillArgs),
       resolveScript(principal, id, etag) {
         const grant = grantFor(principal);
         requirePermission(grant, 'scripts:read');
@@ -134,6 +134,12 @@ export async function createApiServer(options: ApiServerOptions) {
       },
       conversationDialogue(principal, id, turn, contextBytes) {
         return data.conversationDialogue(grantFor(principal), id, turn, contextBytes);
+      },
+      previousCheckpoint(principal, id, turn) {
+        return data.previousCheckpoint(grantFor(principal), id, turn);
+      },
+      checkpoint(id, runId, state) {
+        data.checkpoint(id, runId, state);
       },
       recordConversationStep(change) {
         data.recordConversationStep(change);

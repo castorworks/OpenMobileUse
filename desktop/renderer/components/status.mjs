@@ -1,4 +1,4 @@
-import { displayLanguage, counted, describe } from '../i18n/index.mjs';
+import { displayLanguage, counted, describe, t } from '../i18n/index.mjs';
 
 export function withDetail(message, detail) {
   return detail ? message + (displayLanguage === 'en' ? ' ' : '') + detail : message;
@@ -30,7 +30,7 @@ export function createStatus(ui) {
   function renderNotice() {
     const s = state();
     const count = ui.selected ? s.pendingActions.length : 0;
-    const pending = count ? counted('pendingActions', count) : '';
+    const pending = count ? withDetail(counted('pendingActions', count), t('reviewHint')) : '';
     const note = ui.selected ? describe(s.watchError) || resolveText(s.notice) || pending : '';
     $('notice').hidden = !note;
     feedback('notice', note, (s.watchError ? 'warning' : s.notice ? s.noticeTone : count ? 'warning' : 'info') || 'info');

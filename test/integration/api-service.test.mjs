@@ -39,6 +39,7 @@ function checkJsonResponse(response, method, body) {
 
 function mockDevices(image) {
   let activated = false;
+  const afterTap = {};
   let operationGate;
   const actions = [];
   const control = {
@@ -55,9 +56,10 @@ function mockDevices(image) {
           app, window: activated ? 'settings' : 'current', width: 100, height: 150, rotation: 0,
           controls: activated ? [control, { ...control, id: 'done', labels: ['Done'] }] : [control],
           layout: '<hierarchy/>',
+          ...(activated && afterTap),
         }),
         screenshot: async () => image,
-        foregroundApp: async () => app,
+        foregroundApp: async () => activated && afterTap.app || app,
         observe: async () => ({ page: 'other' }),
         close: async () => {},
         perform: (step) => dispatch(step.kind, async () => {
@@ -70,11 +72,12 @@ function mockDevices(image) {
     },
     close: async () => {},
   };
-  return { actions, drivers, blockUntil: (value) => { operationGate = value; } };
+  return { actions, drivers, afterTap, blockUntil: (value) => { operationGate = value; } };
 }
 
 async function modelServer() {
   let dialogue;
+  let choose;
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const data of req) raw += data;
@@ -85,13 +88,13 @@ async function modelServer() {
     const isTask = tools.some((tool) => tool.function.name === 'act');
     const arguments_ = isTask ? { action: 'open' } :
       { evidence: observation.controls[0].ref, message: 'Settings visible.' };
+    const [name, args] = choose?.(observation, tools) ?? [isTask ? 'act' : 'finish', arguments_];
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ model: 'mock', choices: [{ finish_reason: 'tool_calls', message: {
       role: 'assistant',
       tool_calls: [{
         id: 'call', type: 'function', function: {
-          name: isTask ? 'act' : 'finish',
-          arguments: JSON.stringify({ observationId: observation.observationId, ...arguments_ }),
+          name, arguments: JSON.stringify({ observationId: observation.observationId, ...args }),
         },
       }],
     } }] }));
@@ -101,6 +104,7 @@ async function modelServer() {
     url: 'http://127.0.0.1:' + server.address().port,
     close: () => server.close(),
     get dialogue() { return dialogue; },
+    set choose(handler) { choose = handler; },
   };
 }
 
@@ -109,7 +113,7 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
   const original = process.env.OMU_STATE_DIR;
   process.env.OMU_STATE_DIR = directory;
   const image = await sharp({ create: { width: 100, height: 150, channels: 3, background: 'white' } }).png().toBuffer();
-  const { drivers, actions, blockUntil } = mockDevices(image);
+  const { drivers, actions, afterTap, blockUntil } = mockDevices(image);
   const model = await modelServer();
   const service = await createApiServer({
     ...serverOptions,
@@ -159,8 +163,46 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
       await sleep(20, undefined, { signal });
     }
   };
-  return { directory, get, request, device, submit, accepted, wait, image, actions, blockUntil, model };
+  return { directory, get, request, device, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
 }
+
+test('continue after manual navigation restores verified goals and reads the new phone state', async t => {
+  const { accepted, wait, request, actions, model, afterTap, get } = await setup(t);
+  const message = '打开 example.settings，然后只查看夜间模式';
+  const seen = [];
+  model.choose = (obs, tools) => {
+    seen.push({ obs, tools });
+    return seen.length === 1 ? ['ask_user', { message: '请打开显示设置' }]
+      : ['finish', { evidence: 'foreground', message: '已开启' }];
+  };
+  const paused = await wait((await accepted('chat', { message })).id);
+  assert.equal(paused.status, 'needs_review', paused.reason);
+  assert.deepEqual(seen[0].obs.taskProgress.completed, ['打开example.settings']);
+  const conversationId = paused.conversationId;
+  const path = '/api/conversations/' + conversationId;
+  const link = async () => ({ conversationId, conversationETag: (await request(path)).headers.get('etag') });
+  afterTap.app = 'example.display';
+  afterTap.controls = [{
+    id: 'night', labels: ['夜间模式'], role: 'android.widget.Switch', checked: false,
+    bounds: { x: 10, y: 40, width: 60, height: 20 }, enabled: true, clickable: true, editable: false,
+    focused: false, secret: false,
+  }];
+  const manual = await wait((await accepted('step', { step: action, ...await link() })).id);
+  assert.equal(manual.status, 'succeeded', manual.reason);
+  const resumed = await wait((await accepted('chat', { message: '继续', ...await link() })).id);
+  assert.equal(resumed.status, 'succeeded', resumed.reason);
+  assert.match(resumed.result.answer, /夜间模式处于关闭/);
+  assert.equal(model.dialogue.at(-1).user, message);
+  assert.equal(seen.length, 2);
+  assert.ok(seen[1].obs.resumed);
+  assert.equal(seen[1].obs.readOnly, true);
+  assert.equal(seen[1].tools.some(t => t.function.name === 'tap'), false);
+  assert.deepEqual(seen[1].obs.taskProgress.remaining, []);
+  assert.deepEqual(actions, ['tap']);
+  const recording = await get(path + '/recording');
+  assert.deepEqual(recording.steps.map(s => s.action), ['tap', 'check']);
+  assert.equal(recording.steps.at(-1).reading.checked, false);
+});
 
 test('skills use script permissions and snapshot validated steps before joining a device queue', async t => {
   const { directory, request, get, submit, wait, accepted, device, actions, blockUntil } = await setup(t);

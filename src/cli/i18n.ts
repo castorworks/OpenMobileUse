@@ -41,6 +41,7 @@ const english = {
   inspectOutputRequired: '--output is required for inspect',
   scriptRequired: 'run requires --script <file> or --skill <id>@<version>',
   invalidSkill: 'Use run --skill <id>@<version> without --script',
+  invalidSkillArgs: 'Use --skill-args with --skill and a JSON object containing string values.',
   chatMessageRequired: 'chat requires --message (1–2000 characters)',
   chatInvalidOptions: 'chat does not accept --task or --script',
   recordingExists: 'Recording output already exists',
@@ -89,6 +90,7 @@ const chinese: typeof english = {
   inspectOutputRequired: 'inspect 需要通过 --output 指定输出目录',
   scriptRequired: 'run 需要通过 --script 指定脚本或通过 --skill 指定技能和版本',
   invalidSkill: '请使用 run --skill <技能 ID>@<版本号>，不能同时指定 --script',
+  invalidSkillArgs: '请配合 --skill 使用 --skill-args，参数必须是值为字符串的 JSON 对象。',
   chatMessageRequired: 'chat 需要通过 --message 提供 1 到 2000 个字符的指令',
   chatInvalidOptions: 'chat 不支持 --task 或 --script',
   recordingExists: '要保存的录制文件已存在',
@@ -142,7 +144,7 @@ omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
 omu inspect --device <deviceId> --output <dir> [--include-layout]
 omu run --device <deviceId> --script <file> [--repeat 5] [--output <dir>] --json
-omu run --device <deviceId> --skill <id>@<version> [--repeat 5] [--output <dir>] --json
+omu run --device <deviceId> --skill <id>@<version> [--skill-args <json>] [--repeat 5] [--output <dir>] --json
 omu chat --device <deviceId> --message <request> [--vision] [--model-profile <id>] [--output <recording.json>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 

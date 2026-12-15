@@ -63,10 +63,14 @@ async function smoke() {
         { ...skill, version: 1, platforms: ['ios'] }, { ...skill, version: 2, platforms: ['harmony'] },
         { ...skill, id: 'omu.open-settings', version: 1, title: 'Open Settings', platforms: ['harmony'] },
         { ...skill, id: 'omu.bluetooth', version: 1, title: 'Check Bluetooth page and return to Settings', platforms: ['harmony'] },
+        { ...skill, id: 'demo.search', version: 1, title: 'Search', platforms: ['harmony'],
+          parameters: { query: { type: 'string', maxLength: 12 } } },
       ];
     },
     start(...args) {
-      assert.deepEqual(args, ['phone', 'script', {
+      assert.deepEqual(args, ['phone', 'script', args[2].skillId === 'demo.search' ? {
+        skillId: 'demo.search', skillVersion: 1, title: 'Search', skillArgs: { query: '猫咪' },
+      } : {
         skillId: 'connect.wifi', skillVersion: 2, title: 'Network settings',
       }]);
       return 'started';
@@ -141,8 +145,8 @@ async function smoke() {
   await check("$('events').textContent.includes('Verify script')");
   assert.equal(calls.filter(name => name === 'runDetails').length, 2);
   await check(`
-    $('script-list').children.length === 5 &&
-    $('script-list').querySelectorAll('[data-skill-id] button').length === 4 &&
+    $('script-list').children.length === 6 &&
+    $('script-list').querySelectorAll('[data-skill-id] button').length === 5 &&
     $('script-list').querySelector('[data-skill-version="1"] .run-script').disabled &&
     !$('script-list').querySelector('[data-skill-version="2"] .run-script').disabled &&
     $('script-list').querySelectorAll('[data-id="saved"] button').length === 2
@@ -164,6 +168,26 @@ async function smoke() {
   await evaluate("$('script-list').querySelector('.run-script').click()");
   await check("!$('script-list').querySelector('.run-script').disabled");
   assert.equal(calls.filter(name => name === 'start').length, 1);
+  await evaluate(`
+    $('script-search').value = 'demo.search';
+    $('script-search').dispatchEvent(new Event('input'));
+    $('script-list').querySelector('.run-script').click();
+  `);
+  await check(`
+    $('skill-dialog').open && $('skill-target').textContent.includes('Fixture') &&
+    $('skill-fields').textContent.includes('Search query') &&
+    $('skill-fields').querySelector('input') === document.activeElement &&
+    !$('skill-form').checkValidity() && $('skill-dialog').scrollWidth <= $('skill-dialog').clientWidth
+  `);
+  assert.equal(calls.filter(name => name === 'start').length, 1);
+  await evaluate(`
+    const query = $('skill-fields').querySelector('input');
+    query.value = '猫咪';
+    query.dispatchEvent(new Event('input'));
+    $('skill-form').requestSubmit();
+  `);
+  await check("!$('skill-dialog').open && !$('skill-fields').children.length && !$('script-list').querySelector('.run-script').disabled");
+  assert.equal(calls.filter(name => name === 'start').length, 2);
   assert.deepEqual(errors, []);
   assert.equal(window.isVisible(), false);
 }

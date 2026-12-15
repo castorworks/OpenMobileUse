@@ -16,7 +16,7 @@ For older services without an idle shutdown endpoint, the workbench verifies the
 
 Chat can [select workflows automatically](skills.md#use-a-workflow-in-chat). Try “Check Bluetooth and return to Settings” or “Run my script 'Morning check'” for a saved recording. Execution details show which workflow ran.
 
-If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed. When a device has actions that still need review, refresh its screen, then use connection diagnostics to confirm the current state against the phone. Stopping a run prevents further actions from being scheduled. The service still waits for acknowledgments from actions it already sent.
+If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed.
 
 ## Workbench settings
 
@@ -44,6 +44,16 @@ Use **Manual controls** in the right panel to tap, swipe, go back, or enter text
 
 Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire. Missing status on older services appears as unknown.
 
+### Taking over and continuing a task
+
+1. Select **Take over** while a chat task is running. Like **Stop**, it stops scheduling new actions and waits for the phone to finish any action already dispatched. The workbench then refreshes the screen for manual control.
+2. Use the phone or **Manual controls** to complete the step. If you used the phone directly, select **Refresh screen** and check the result.
+3. To resume an eligible paused or cancelled task, select **Continue task** in the same chat, including after reopening it from history. The workbench sends “Continue” and keeps your draft. The service checks the saved progress against the current screen. If the task needs a decision, reply with the missing information.
+
+If the phone loses an action receipt, the workbench blocks further actions on that device. Check what happened on the phone. Once the preview is stable, select **I checked** for the action and time shown in the right panel. Review each pending action separately. Refreshing the preview leaves pending actions in place. Confirming a review accepts the current state without repeating the action or declaring it successful.
+
+For a consequential action such as sending a message or placing an order, check the result in the app before proceeding. When a result is uncertain, the workbench may withhold **Continue task** or the service may ask for a new instruction. Specify only the remaining work to avoid repeating an action.
+
 ### Preparing a locked phone
 
 On supported Android and HarmonyOS devices, the service can recognize a sleeping display or a lock screen that only needs an upward swipe. Under **Manual controls**, select **Wake screen**, **Swipe to unlock**, or **Wake and swipe up**, depending on the phone's state. The workbench checks the result and refreshes the preview. This action stays out of chat recordings.
@@ -65,6 +75,8 @@ To continue recording an existing script, import the original recording into the
 The library shows service-provided scripts, imported JSON files, and copies of saved recordings. Search, import, or export scripts, and use **Manage** to rename or archive your own scripts. To restore an archived script, select **Show archived scripts** and open the script's management menu.
 
 When the service provides [skills](skills.md), each **Skill** row shows its ID, version, and supported phone platforms. Search by name, skill ID, or version such as `v2`. If several versions share an ID, select a compatible device and choose **Run** on the row for the exact version you want. The service host manages skill definitions. Renaming, continuing a recording, and archiving apply only to scripts. Older services without a skills list still show their scripts.
+
+For skills that need inputs, select **Run**, enter the requested values, check the target device and select **Run** in the dialog. Cancelling clears the form. Submitted values appear in the service’s run history, so leave out passwords and other secrets.
 
 Return the device to the screen the task expects at the start, then select **Run** on a compatible device to replay it directly through the service. Replay stops at the step where the foreground app, a control, or a required reading differs from the recording.
 

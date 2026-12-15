@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bluetoothTask } from '../../ai/agent/agent.js';
 import { compileScript } from '../../automation/runner.js';
+import { parseSkillInvocation } from '../../automation/workflows/discovery.js';
+import { isSkillArguments } from '../../automation/workflows/parameters.js';
 import { compileStep } from '../../automation/scripts/compiler.js';
 import { object } from '../../shared/validation.js';
 import { parseTask } from '../../automation/tasks/task.js';
@@ -80,21 +82,24 @@ export class RunSubmission {
     const { data, resources, profiles } = this.options;
     const { input, kind } = request;
     if (kind === 'script') {
-      if (input.skillId !== undefined || input.skillVersion !== undefined) {
+      if (input.skillId !== undefined || input.skillVersion !== undefined || input.skillArgs !== undefined) {
         if (typeof input.skillId !== 'string' || typeof input.skillVersion !== 'number' ||
-            Object.keys(input).some(key => !['skillId', 'skillVersion', 'repeat'].includes(key)))
+            Object.keys(input).some(key => !['skillId', 'skillVersion', 'skillArgs', 'repeat'].includes(key)))
           throw new ServiceError(422, 'INVALID_SKILL');
+        if (input.skillArgs !== undefined && !isSkillArguments(input.skillArgs))
+          throw new ServiceError(422, 'INVALID_SKILL_ARGUMENTS');
         if (!resources.resolveSkill) throw new ServiceError(404, 'UNKNOWN_SKILL');
         // Store the validated expansion with the job. A queued run must not
         // pick up a different definition or dependency after acceptance.
         try {
-          const script = await resources.resolveSkill(input.skillId, input.skillVersion, platform);
+          const script = await resources.resolveSkill(input.skillId, input.skillVersion, platform, input.skillArgs);
           await compileScript(script, platform);
           return { script };
         } catch (error) {
           const code = reason(error);
           if (code === 'UNKNOWN_SKILL') throw new ServiceError(404, code);
-          throw new ServiceError(422, code === 'SKILL_PLATFORM_MISMATCH' ? code : 'INVALID_SKILL');
+          throw new ServiceError(422, ['SKILL_PLATFORM_MISMATCH', 'INVALID_SKILL_ARGUMENTS'].includes(code)
+            ? code : 'INVALID_SKILL');
         }
       }
       const script = this.scriptBody(request, principal);
@@ -123,13 +128,16 @@ export class RunSubmission {
       return {};
     }
     if (kind === 'capture' || kind === 'diagnose') return {};
-    const profile = requireProfile(profiles, typeof input.modelProfile === 'string' ? input.modelProfile : undefined);
-    if (input.useImages === true && !profile.allowsImages) throw new ServiceError(403, 'MODEL_IMAGES_FORBIDDEN');
     if (kind === 'chat') {
       if (typeof input.message !== 'string' || !input.message.trim() || input.message.length > 2000)
         throw new ServiceError(422, 'INVALID_MESSAGE');
-      return { modelProfile: profile.id };
+      try {
+        if (parseSkillInvocation(input.message)) return {};
+      } catch { throw new ServiceError(422, 'INVALID_SKILL_ARGUMENTS'); }
     }
+    const profile = requireProfile(profiles, typeof input.modelProfile === 'string' ? input.modelProfile : undefined);
+    if (input.useImages === true && !profile.allowsImages) throw new ServiceError(403, 'MODEL_IMAGES_FORBIDDEN');
+    if (kind === 'chat') return { modelProfile: profile.id };
     if (typeof input.taskId === 'string') {
       this.getTask(input.taskId);
       if (input.useImages === true) throw new ServiceError(422, 'TASK_HAS_NO_VISUAL_ACTIONS');

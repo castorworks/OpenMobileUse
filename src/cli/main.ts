@@ -10,6 +10,7 @@ import { diagnosticHint } from '../devices/diagnostic-hints.js';
 import { discoverLocalConnection } from '../service/local-connection.js';
 import { readStepArguments } from './steps.js';
 import type { SkillSummary } from '../automation/workflows/catalog.js';
+import { isSkillArguments } from '../automation/workflows/parameters.js';
 import { artifactBytes, saveCapture, uuid } from './artifacts.js';
 import { progressEvents, runAndWait } from './runs.js';
 
@@ -32,6 +33,7 @@ function commonArgs(args: string[]) {
       device: { type: 'string' },
       script: { type: 'string' },
       skill: { type: 'string' },
+      'skill-args': { type: 'string' },
       task: { type: 'string' },
       message: { type: 'string' },
       vision: { type: 'boolean' },
@@ -97,6 +99,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     : undefined;
   const values = single ? { device: single.device } : commonArgs(args);
   if (values.skill !== undefined && command !== 'run') throw Error(messages.invalidSkill);
+  if (values['skill-args'] !== undefined && !values.skill) throw Error(messages.invalidSkillArgs);
   if (command === 'skills') {
     json({ skills: await allPages<SkillSummary>(api, '/api/skills') });
     return;
@@ -147,7 +150,13 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     if (values.skill !== undefined) {
       const match = /^([a-z][a-z0-9_.-]{0,63})@([1-9]\d{0,9})$/.exec(values.skill);
       if (values.script !== undefined || !match || Number(match[2]) > 2147483647) throw Error(messages.invalidSkill);
-      request = { deviceId, kind: 'script', input: { skillId: match[1], skillVersion: Number(match[2]), repeat } };
+      let skillArgs: unknown;
+      if (values['skill-args'] !== undefined) {
+        try { skillArgs = JSON.parse(values['skill-args']); }
+        catch { throw Error(messages.invalidSkillArgs); }
+        if (!isSkillArguments(skillArgs)) throw Error(messages.invalidSkillArgs);
+      }
+      request = { deviceId, kind: 'script', input: { skillId: match[1], skillVersion: Number(match[2]), skillArgs, repeat } };
     } else {
       if (!values.script) throw Error(messages.scriptRequired);
       const script = JSON.parse(await readFile(values.script, 'utf8'));

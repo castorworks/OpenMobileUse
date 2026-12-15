@@ -5,6 +5,8 @@ import { bindEvents } from '../../desktop/renderer/events.mjs';
 import { createStatus } from '../../desktop/renderer/components/status.mjs';
 import { renderButtons } from '../../desktop/renderer/components/buttons.mjs';
 import { createHistory } from '../../desktop/renderer/chat/history.mjs';
+import { bindComposer } from '../../desktop/renderer/chat/composer.mjs';
+import { translatePage } from '../../desktop/renderer/i18n/index.mjs';
 import { canAct } from '../../desktop/renderer/devices/access.mjs';
 import { createDevices } from '../../desktop/renderer/devices/list.mjs';
 import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
@@ -15,14 +17,14 @@ import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
 const record = { id: 'run', mode: 'script', started: '2026-01-01', status: 'running', lastEventId: 2 };
 
 // Use the real event handler and button logic with the expensive painting stubbed out.
-function desktop(history, runDetails, action) {
+function desktop(history, runDetails, action, api = {}) {
   let emit;
   const elements = new Map();
   const getElementById = id => {
     if (!elements.has(id)) elements.set(id, { setAttribute() {}, dataset: {} });
     return elements.get(id);
   };
-  const ui = createSession({ onEvent(fn) { emit = fn; }, history, runDetails, action }, getElementById);
+  const ui = createSession({ onEvent(fn) { emit = fn; }, history, runDetails, action, ...api }, getElementById);
   ui.selected = 'phone';
   ui.devices = [{ id: ui.selected, available: true, platform: 'harmony' }];
   ui.state().draft = 'Test';
@@ -32,11 +34,13 @@ function desktop(history, runDetails, action) {
   const preview = createPreview(ui, { renderFrame, render, status });
   const { loadTurnDetails } = createHistory(ui, status);
   const refreshLibrary = () => {};
+  bindComposer(ui, { history: { refreshLibrary }, busy: preview.busy, showModel: api.showModel });
   const { selectDevice } = createDevices(ui, { render, status, refreshLibrary, refresh() {} });
   bindManualControls(ui, { preview, renderFrame, message: status.message, refreshLibrary });
   bindEvents(ui, { preview, status, render, refreshLibrary, delay() {} });
   return {
-    emit, button: getElementById, state: ui.state, canAct: () => canAct(ui),
+    emit, button: getElementById, state: ui.state, render, canAct: () => canAct(ui),
+    configure(config) { ui.model = config; render(); },
     select: () => selectDevice(ui.devices[0]),
     show(frame) {
       preview.markFrame(ui.selected, frame);
@@ -47,6 +51,140 @@ function desktop(history, runDetails, action) {
     load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
   };
 }
+
+test('The composer forwards exact workflow requests without a model and still requires the service token', async t => {
+  const submitted = [];
+  let settings = 0;
+  const bench = new Workbench(() => {}, {
+    preferences: { config: () => ({ mode: 'local', model: '', useImages: false, needsKey: false }) },
+    api: { async submitRun(body) { submitted.push(body); return { id: String(submitted.length) }; } },
+  });
+  t.after(() => bench.shutdown());
+  bench.watch = () => {};
+  const ui = desktop(undefined, undefined, undefined, {
+    start: (...args) => bench.start(...args), showModel() { settings++; },
+  });
+  ui.configure(bench.config());
+  const commands = ['运行 omu.open-settings@1', 'run demo.search@1 {"query":"cats"}'];
+  for (const command of commands) {
+    ui.button('prompt').value = command;
+    ui.button('prompt').oninput();
+    await ui.button('start').onclick();
+  }
+  assert.equal(settings, 0);
+  assert.deepEqual(submitted.map(run => run.input.message), commands);
+  assert.ok(submitted.every(run => run.kind === 'chat' && !run.input.modelProfile));
+  ui.configure({ mode: 'custom', needsKey: true });
+  ui.button('prompt').value = commands[0];
+  ui.button('prompt').oninput();
+  await ui.button('start').onclick();
+  assert.equal(settings, 1);
+  assert.equal(submitted.length, 2);
+  assert.equal(ui.state().draft, commands[0]);
+});
+
+test('Take over waits for the terminal event and a new capture before manual control', async () => {
+  const stopCalls = [], preview = Promise.withResolvers();
+  let captures = 0;
+  const ui = desktop(undefined, undefined, undefined, {
+    async stop(...args) { stopCalls.push(args); },
+    async refresh() { captures++; return preview.promise; },
+  });
+  const chat = { ...record, mode: 'chat', chatId: 'dialogue' };
+  const update = info => ui.emit({ type: 'run', device: 'phone', record: { ...chat, ...info } });
+  ui.show({ observationId: 'old' });
+  update({});
+  const takeover = ui.button('chat-takeover');
+  assert.equal(takeover.hidden, false);
+  await Promise.all([takeover.onclick(), ui.button('chat-stop').onclick()]);
+  assert.deepEqual(stopCalls, [['phone', 'run']]);
+  assert.equal(takeover.disabled, true);
+  update({ status: 'cancelling', lastEventId: 3 });
+  assert.equal(captures, 0);
+  assert.equal(ui.canAct(), false);
+  update({ status: 'cancelled', lastEventId: 4 });
+  assert.equal(captures, 1);
+  assert.equal(ui.canAct(), false);
+  assert.equal(ui.state().frame, null);
+  preview.resolve({ frame: { observationId: 'fresh' }, unconfirmed: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.canAct(), true);
+  assert.equal(ui.state().frame.observationId, 'fresh');
+  assert.equal(takeover.hidden, true);
+  assert.equal(ui.button('resume-task').hidden, true); // still awaiting updated conversation history
+});
+
+test('Reopened and interrupted chats resume once on the same revision while preserving the draft', async t => {
+  const page = { documentElement: {}, querySelectorAll: () => [] };
+  t.after(() => translatePage('en', page));
+  for (const [language, command, status] of [
+    ['en', 'Continue', 'cancelled'], ['zh-CN', '继续', 'needs_review'], ['zh-CN', '继续', 'failed'],
+  ]) {
+    translatePage(language, page);
+    const submissions = [];
+    const ui = desktop(undefined, undefined, undefined, {
+      async start(...args) { submissions.push(args); },
+    });
+    const s = ui.state();
+    const reason = status === 'failed' ? 'RUN_INTERRUPTED' : 'NO_PROGRESS';
+    s.chat = { id: 'history', revision: 'etag', turns: [{ status, reason }] };
+    s.draft = 'Keep this draft';
+    ui.show({ observationId: 'locked', blockedReason: 'DEVICE_AUTH_REQUIRED' });
+    const resume = ui.button('chat-resume');
+    assert.equal(ui.button('resume-task').hidden, false);
+    assert.equal(resume.disabled, true);
+    await resume.onclick();
+    assert.equal(submissions.length, 0);
+    ui.show({ observationId: 'fresh' });
+    assert.equal(resume.disabled, false);
+    await Promise.all([resume.onclick(), resume.onclick()]);
+    assert.deepEqual(submissions, [['phone', 'chat', { message: command, chatId: 'history', revision: 'etag' }]]);
+    assert.equal(s.draft, 'Keep this draft');
+    for (const reason of ['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'ACTION_NOT_AUTHORIZED',
+      'PENDING_ACTION_REVIEW_REQUIRED', 'RESUME_REVIEW_REQUIRED']) {
+      s.chat.turns.push({ status, reason, replyRequested: true });
+      ui.render();
+      assert.equal(ui.button('resume-task').hidden, true, reason);
+      await resume.onclick();
+    }
+    assert.equal(submissions.length, 1);
+  }
+});
+
+test('An unknown outcome requires a displayed stable frame and an explicit decision for each action', async () => {
+  const pending = { id: 'first', action: 'tap', dispatchedAt: '2026-01-01T00:00:00Z' };
+  const capture = { frame: { gestureObservationId: 'moving' }, unconfirmed: [pending] };
+  const approvals = [];
+  const ui = desktop(undefined, undefined, undefined, {
+    async refresh() { return capture; },
+    async acknowledgeAction(...args) {
+      approvals.push(args);
+      if (approvals.length === 1) throw Error('STALE_OBSERVATION');
+      capture.unconfirmed = [];
+    },
+  });
+  ui.emit({ type: 'run', device: 'phone', record: { ...record, status: 'failed', reason: 'ACTION_OUTCOME_UNKNOWN' } });
+  await new Promise(resolve => setImmediate(resolve));
+  const review = ui.button('review-action');
+  assert.equal(review.hidden, false);
+  assert.equal(review.disabled, true);
+  assert.equal(ui.canAct(), false);
+  assert.equal(ui.button('start').disabled, true);
+  capture.frame = { observationId: 'first-frame' };
+  await ui.button('refresh').onclick();
+  assert.equal(review.disabled, false);
+  assert.deepEqual(approvals, []);
+  await review.onclick();
+  assert.equal(review.disabled, true);
+  assert.equal(ui.state().frame, null);
+  capture.frame = { observationId: 'second-frame' };
+  await ui.button('refresh').onclick();
+  assert.equal(approvals.length, 1);
+  await Promise.all([review.onclick(), review.onclick()]);
+  assert.deepEqual(approvals, [['phone', 'first', 'first-frame'], ['phone', 'first', 'second-frame']]);
+  assert.equal(review.hidden, true);
+  assert.equal(ui.canAct(), true);
+});
 
 test('A delayed history response cannot undo a terminal event or remove the script result', async () => {
   const delayed = Promise.withResolvers();

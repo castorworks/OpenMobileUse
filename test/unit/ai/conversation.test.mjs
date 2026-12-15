@@ -663,6 +663,8 @@ test('the 1000th decision is reserved for reporting the result', async () => {
   device.screenshot = async () => picture;
   device.perform = async () => {
     device.view.app = device.view.app === 'example.feed' ? 'example.item' : 'example.feed';
+    // Each page has fresh content. A repeated pair of pages is now a cycle.
+    device.view.controls = [control('item-' + decisions, 'Button')];
   };
   let decisions = 0;
   const { result, records } = await run(

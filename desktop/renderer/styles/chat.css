@@ -262,11 +262,26 @@
 .compose-foot {
   margin-top: var(--space-2);
 }
+.resume-task {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  justify-content: space-between;
+  padding-bottom: var(--space-2);
+  border-bottom: 1px solid var(--line);
+  margin-bottom: var(--space-2);
+}
+.resume-task button,
+.compose-foot button {
+  flex: none;
+}
 .model-line,
 .viewfoot {
   font: var(--type-micro)/1.5 var(--font-mono);
 }
 .model-line {
+  margin-right: auto;
+  min-width: 0;
   color: var(--text-secondary);
   background: var(--surface-panel);
   padding: 4px 9px;

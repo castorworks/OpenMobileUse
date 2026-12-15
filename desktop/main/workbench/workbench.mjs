@@ -1,4 +1,5 @@
 import { DesktopEmulator } from '../setup/emulator.mjs';
+import { isSkillArguments } from '../../../dist/automation/workflows/parameters.js';
 import { nativeText } from '../i18n.mjs';
 import { Preferences } from '../preferences/preferences.mjs';
 import { WorkbenchConnection } from './connection.mjs';
@@ -127,9 +128,8 @@ export class Workbench {
     return formatFrame(image, artifact, metadata, this.capabilities);
   }
 
-  async capture(api, signal, id, reconcilePendingActions = false) {
-    const input = reconcilePendingActions ? { reconcilePendingActions: true } : {};
-    const run = await this.invoke(api, signal, { deviceId: id, kind: 'capture', input });
+  async capture(api, signal, id) {
+    const run = await this.invoke(api, signal, { deviceId: id, kind: 'capture', input: {} });
     if (run.result?.kind !== 'capture') throw Error('API_INVALID_RESPONSE');
     const artifact = run.artifacts.find((value) => value.kind === 'screenshot');
     signal.throwIfAborted();
@@ -137,53 +137,15 @@ export class Workbench {
   }
 
   async refresh(id) {
-    const { signal } = this.context();
-    const readPending = () => listItems(this.context().api, devicePath(id) + '/pending-actions', { signal }).catch((error) => {
+    // Refresh also runs after reconnect, device selection and cancellation.
+    // None of those events means a person has reviewed the phone.
+    const { api, signal } = this.context();
+    const frame = await this.capture(api, signal, id);
+    const unconfirmed = await listItems(this.context().api, devicePath(id) + '/pending-actions', { signal }).catch((error) => {
       if (error.status === 403) return undefined;
       throw error;
     });
-    let unconfirmed = await readPending();
-    let reconcileInCapture = Boolean(unconfirmed?.length);
-    const capture = async () => {
-      try {
-        return await this.capture(this.context().api, signal, id, reconcileInCapture);
-      } catch (error) {
-        if (!reconcileInCapture || errorCode(error) !== 'INVALID_REQUEST') throw error;
-        // Older services still support acknowledging against a capture token.
-        reconcileInCapture = false;
-        return this.capture(this.context().api, signal, id);
-      }
-    };
-    let frame = await capture();
-    unconfirmed = await readPending();
-    let reviewError;
-    for (let attempt = 0; unconfirmed?.length && attempt < 2; attempt++) {
-      reviewError = 'STALE_OBSERVATION';
-      if (frame.observationId && !reconcileInCapture) {
-        reviewError = undefined;
-        try {
-          for (const action of unconfirmed) {
-            signal.throwIfAborted();
-            await this.acknowledgeAction(id, action.id, frame.observationId);
-          }
-        } catch (error) {
-          signal.throwIfAborted();
-          reviewError = errorCode(error);
-        }
-        unconfirmed = await readPending();
-      }
-      if (!unconfirmed?.length || attempt || (reviewError &&
-        !['STALE_OBSERVATION', 'DEVICE_BUSY', 'UNKNOWN_PENDING_ACTION', 'API_TIMEOUT'].includes(reviewError))) break;
-      try {
-        frame = await capture();
-      } catch (error) {
-        signal.throwIfAborted();
-        reviewError = errorCode(error);
-        break;
-      }
-      unconfirmed = await readPending();
-    }
-    return { frame, unconfirmed, ...(unconfirmed?.length && reviewError ? { reviewError } : {}) };
+    return { frame, unconfirmed };
   }
 
   async probe(id) {
@@ -264,11 +226,12 @@ export class Workbench {
       }
       display = { user: message, title: message.slice(0, 64) };
     } else if (kind === 'script' && choice && typeof choice === 'object' &&
-        ('skillId' in choice || 'skillVersion' in choice)) {
-      const { skillId, skillVersion, title } = choice;
+        ('skillId' in choice || 'skillVersion' in choice || 'skillArgs' in choice)) {
+      const { skillId, skillVersion, skillArgs, title } = choice;
       if (typeof skillId !== 'string' || !skillId.trim() || !Number.isSafeInteger(skillVersion) ||
           skillVersion < 1 || 'id' in choice) throw Error('INVALID_SKILL');
-      input = { skillId, skillVersion };
+      if (skillArgs !== undefined && !isSkillArguments(skillArgs)) throw Error('INVALID_SKILL_ARGUMENTS');
+      input = { skillId, skillVersion, ...(skillArgs && { skillArgs }) };
       const reference = skillId + ' v' + skillVersion;
       display = { title: typeof title === 'string' && title.trim() ? title + ' · ' + reference : reference };
     } else if (kind === 'script') {

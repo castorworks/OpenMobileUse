@@ -1,4 +1,5 @@
 import type { SkillCandidate, SkillCatalog } from '../automation/workflows/catalog.js';
+import { parseSkillInvocation } from '../automation/workflows/discovery.js';
 import type { Platform } from '../devices/types.js';
 import { hasPermission, requirePermission, type ApiData, type Grant } from '../storage/api-data.js';
 
@@ -20,6 +21,7 @@ export async function discoverChatSkills(
   data: ApiData, grant: Grant, skills: SkillCatalog, platform: Platform, query: string,
 ): Promise<SkillCandidate[]> {
   if (!hasPermission(grant, 'scripts:read')) return [];
+  if (parseSkillInvocation(query)) return skills.discover(platform, query);
   const name = scriptName(query);
   if (!name) return skills.discover(platform, query);
   const matches = data.namedScripts(grant, platform, name);
@@ -35,5 +37,5 @@ export async function resolveChatSkill(
   requirePermission(grant, 'scripts:read');
   const { id, version, fingerprint } = candidate;
   if (id.startsWith('script:')) return data.recordedScript(grant, platform, id.slice(7), version);
-  return skills.resolve(id, version, platform, fingerprint);
+  return skills.resolve(id, version, platform, fingerprint, candidate.skillArgs);
 }

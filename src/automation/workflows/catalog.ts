@@ -5,17 +5,26 @@ import { join, resolve } from 'node:path';
 import type { Platform } from '../../devices/types.js';
 import { isScriptPlatform, maxScriptSteps } from '../scripts/document.js';
 import { object } from '../../shared/validation.js';
-import { selectCandidates } from './discovery.js';
+import { parseSkillInvocation, selectCandidates } from './discovery.js';
+import {
+  parameterBinding, skillParameters, validateSkillArguments, type SkillArguments, type SkillParameters,
+} from './parameters.js';
 
-export type SkillSummary = { id: string; version: number; title: string; platforms: Platform[] };
+export type SkillSummary = {
+  id: string; version: number; title: string; platforms: Platform[]; parameters?: SkillParameters;
+};
 export type SkillCandidate = SkillSummary & {
   description?: string;
   keywords?: string[];
   /** Host-only digest of this exact manifest. Never include in a model prompt. */
   fingerprint?: string;
+  /** Bound on the host from the current user's explicit invocation only. */
+  skillArgs?: SkillArguments;
 };
 type Metadata = { stamp: string; candidate: SkillCandidate; compatible: Platform[] };
-const manifestFields = new Set(['schemaVersion', 'id', 'version', 'title', 'platforms', 'steps', 'description', 'keywords']);
+const manifestFields = new Set([
+  'schemaVersion', 'id', 'version', 'title', 'platforms', 'steps', 'description', 'keywords', 'parameters',
+]);
 const maxCachedManifests = 1024;
 const maxFileBytes = 1024 * 1024;
 const maxExpandedBytes = 4 * maxFileBytes;
@@ -59,7 +68,7 @@ function metadataFields(raw: Record<string, unknown>) {
   return result;
 }
 
-function parseStep(value: unknown) {
+function parseStep(value: unknown, parameters?: SkillParameters) {
   if (!object(value)) invalid();
   const { platforms, ...command } = value;
   if (platforms !== undefined && !validPlatforms(platforms)) invalid();
@@ -70,7 +79,7 @@ function parseStep(value: unknown) {
   }
   if (typeof command.action !== 'string' || !command.action.trim() || 'observation' in command || 'command' in command)
     invalid();
-  return { platforms, command };
+  return { platforms, command, binding: parameterBinding(command, parameters) };
 }
 
 async function readFileBytes(directory: string, filename: string) {
@@ -108,8 +117,19 @@ async function readSkill(directory: string, id: string, version: number, expecte
         Object.keys(raw).some(key => !manifestFields.has(key)) || typeof raw.title !== 'string' || !raw.title.trim() ||
         !validPlatforms(raw.platforms) || !Array.isArray(raw.steps) || !raw.steps.length ||
         raw.steps.length > maxScriptSteps) invalid();
+    const parameters = skillParameters(raw.parameters);
+    const steps = raw.steps.map(step => parseStep(step, parameters));
     const summary: SkillSummary = { id, version, title: raw.title, platforms: raw.platforms };
-    return { summary, ...metadataFields(raw), fingerprint, steps: raw.steps.map(parseStep), bytesRead: data.length };
+    if (parameters) {
+      // A platform branch must not silently discard a required value.
+      for (const platform of summary.platforms) {
+        const used = new Set(steps.filter(step => !step.platforms || step.platforms.includes(platform))
+          .map(step => step.binding?.name));
+        if (Object.keys(parameters).some(key => !used.has(key))) invalid();
+      }
+      summary.parameters = parameters;
+    }
+    return { summary, ...metadataFields(raw), fingerprint, steps, bytesRead: data.length };
   } catch (error) {
     if (expected !== undefined) throw Error('SKILL_CHANGED');
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw Error('UNKNOWN_SKILL');
@@ -172,6 +192,14 @@ export class SkillCatalog {
   async discover(platform: Platform, query: string): Promise<SkillCandidate[]> {
     if (!isScriptPlatform(platform) || typeof query !== 'string') invalid();
     if (!query.trim()) return [];
+    const invocation = parseSkillInvocation(query);
+    if (invocation) {
+      const { id, version, skillArgs } = invocation;
+      const entry = await readMetadata(this.root(id), id, version).catch(() => undefined);
+      if (!entry?.compatible.includes(platform)) return [];
+      validateSkillArguments(entry.candidate.parameters, skillArgs);
+      return [{ ...entry.candidate, ...(skillArgs && { skillArgs }) }];
+    }
     const candidates: SkillCandidate[] = [];
     const refreshed = new Map<string, Metadata>();
     for await (const { directory, id, version } of this.entries()) {
@@ -187,7 +215,7 @@ export class SkillCatalog {
     return structuredClone(selectCandidates(candidates, query));
   }
 
-  async resolve(id: string, version: number, platform: Platform, fingerprint?: string): Promise<unknown> {
+  async resolve(id: string, version: number, platform: Platform, fingerprint?: string, skillArgs?: SkillArguments): Promise<unknown> {
     if (!validId(id) || !validVersion(version) || !isScriptPlatform(platform)) invalid();
     // Cache only for this resolution. Count each occurrence against the budget,
     // including repeated references to the same immutable version.
@@ -204,6 +232,9 @@ export class SkillCatalog {
       bytes += skill.bytesRead;
       if (bytes > maxExpandedBytes) invalid();
       if (!skill.summary.platforms.includes(platform)) throw Error('SKILL_PLATFORM_MISMATCH');
+      // A dependency has its own scope. Never forward user values implicitly.
+      const args = stack.size === 0 ? skillArgs : undefined;
+      validateSkillArguments(skill.summary.parameters, args);
       stack.add(key);
       const start = steps.length;
       for (const step of skill.steps) {
@@ -211,7 +242,12 @@ export class SkillCatalog {
         if (step.reference) await expand(step.reference.skillId, step.reference.skillVersion);
         else {
           if (steps.length >= maxScriptSteps) invalid();
-          steps.push(step.command);
+          if (step.binding) {
+            const value = args![step.binding.name];
+            bytes += Buffer.byteLength(JSON.stringify(value));
+            if (bytes > maxExpandedBytes) invalid();
+            steps.push({ ...step.command, [step.binding.field]: value });
+          } else steps.push(step.command);
         }
       }
       stack.delete(key);

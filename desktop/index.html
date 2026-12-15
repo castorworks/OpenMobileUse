@@ -94,11 +94,16 @@
             <div id="transcript" role="log" aria-live="polite"></div>
           </div>
           <div class="compose-box">
+            <div class="resume-task" id="resume-task" hidden>
+              <span id="resume-hint" class="hint"></span>
+              <button class="outline" id="chat-resume" aria-describedby="resume-hint" data-i18n="resumeTask">Continue task</button>
+            </div>
             <label for="prompt" class="sr-only" data-i18n="promptLabel">Send a task or follow-up</label>
             <textarea id="prompt" rows="2" maxlength="2000" placeholder="Enter a task or follow-up…"></textarea>
             <div class="compose-foot">
               <span class="model-line" id="model-line"></span>
               <button class="primary" id="start" title="Enter to send, Shift + Enter for a new line" data-i18n-title="sendShortcut" data-i18n="send">Send ↑</button>
+              <button class="outline" id="chat-takeover" data-i18n="takeOver" data-i18n-title="takeOverHint" title="Stop the task and refresh the screen for manual control" hidden>Take over</button>
               <button class="stop" id="chat-stop" hidden>Stop</button>
             </div>
           </div>
@@ -143,6 +148,7 @@
           <button id="diagnose" class="outline" data-i18n="diagnostics">Connection diagnostics</button>
         </header>
         <div id="notice" role="status" hidden></div>
+        <button id="review-action" class="outline" aria-describedby="notice" hidden></button>
         <section class="viewer">
           <div class="viewbar">
             <span id="frame-time">No capture yet</span>
@@ -198,6 +204,18 @@
         </section>
       </aside>
     </div>
+    <dialog id="skill-dialog" aria-labelledby="skill-title" aria-describedby="skill-target skill-privacy">
+      <h2 id="skill-title"></h2>
+      <p id="skill-target"></p>
+      <p class="hint" id="skill-privacy" data-i18n="skillPrivacy">Values are saved in run history. Leave out passwords and other secrets.</p>
+      <form id="skill-form" method="dialog" autocomplete="off">
+        <div id="skill-fields"></div>
+        <div class="manage-actions">
+          <button type="submit" class="primary" data-i18n="run">Run</button>
+          <button type="button" id="skill-cancel" class="outline" data-i18n="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="script-dialog" aria-labelledby="manage-title">
       <form method="dialog"><button class="dialog-close" aria-label="Close" data-i18n-aria-label="close">×</button></form>
       <h2 id="manage-title" data-i18n="manageScript">Manage script</h2>

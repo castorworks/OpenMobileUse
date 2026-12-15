@@ -1,5 +1,6 @@
 import { t } from '../i18n/index.mjs';
-import { renderButtons } from '../components/buttons.mjs';
+import { renderButtons, resumable } from '../components/buttons.mjs';
+import { canAct } from '../devices/access.mjs';
 
 export function bindComposer(ui, { history, busy, showModel }) {
   const { $, api, state } = ui;
@@ -39,19 +40,23 @@ export function bindComposer(ui, { history, busy, showModel }) {
     }
   };
 
-  $('start').onclick = async () => {
+  $('start').onclick = () => submit(false);
+  $('chat-resume').onclick = () => submit(true);
+
+  async function submit(resume) {
     const id = ui.selected;
-    if (!id || !state().draft.trim()) return;
+    if (!id || state().loadingChat || state().active || state().busy) return;
+    if (resume ? !resumable(state()) || !canAct(ui) : !state().draft.trim() || $('start').disabled) return;
     if (ui.model?.needsKey) {
       showModel();
       return;
     }
     await busy(id, async (s) => {
-      const submitted = s.draft;
+      const submitted = resume ? t('resumeCommand') : s.draft;
       await api.start(id, 'chat', { message: submitted.trim(), chatId: s.chat?.id, revision: s.chat?.revision });
-      if (s.draft === submitted) s.draft = '';
+      if (!resume && s.draft === submitted) s.draft = '';
     });
-  };
+  }
 
   function composer() {
     if (ui.workspaceMode === 'chat') drawChat();

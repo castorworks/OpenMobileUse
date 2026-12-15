@@ -56,7 +56,7 @@ function canReadFrame(ui) {
     ui.displayedFrame === s.frame &&
     t?.available &&
     ui.model?.connectionStatus !== 'offline' && ui.model?.connectionStatus !== 'connecting' &&
-    !t.needsReview &&
+    !t.needsReview && !s.pendingActions.length &&
     !s.busy &&
     !s.active &&
     frameLifetime(s.frame) > 0 &&
@@ -66,6 +66,16 @@ function canReadFrame(ui) {
 
 export function canAct(ui) {
   return canReadFrame(ui) && !ui.state().blockedReason && !ui.state().frame.blockedReason;
+}
+
+// A review refers to exactly the capture the user saw. A moving gesture
+// preview is insufficient, even when it can be used for ordinary taps.
+export function canReview(ui) {
+  const s = ui.state();
+  return !!(s.pendingActions.length && !s.active && !s.busy &&
+    ui.devices.some(d => d.id === ui.selected && d.available) &&
+    !['offline', 'connecting'].includes(ui.model?.connectionStatus) &&
+    s.frame?.observationId && ui.displayedFrame === s.frame && frameLifetime(s.frame) > 0);
 }
 
 export function hasCurrentChatFrame(ui, run) {

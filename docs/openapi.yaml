@@ -1693,6 +1693,29 @@ components:
         conversationETag: [conversationId]
     SkillId: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,63}$'}
     SkillVersion: {type: integer, minimum: 1, maximum: 2147483647}
+    SkillParameterName:
+      type: string
+      pattern: '^[a-z][a-zA-Z0-9_]{0,31}$'
+      not: {enum: [constructor, prototype]}
+    SkillParameters:
+      type: object
+      minProperties: 1
+      maxProperties: 8
+      propertyNames: {$ref: '#/components/schemas/SkillParameterName'}
+      additionalProperties:
+        type: object
+        required: [type, maxLength]
+        properties:
+          type: {type: string, const: string}
+          maxLength: {type: integer, minimum: 1, maximum: 200}
+        additionalProperties: false
+    SkillArguments:
+      type: object
+      description: Supply exactly the declared parameter names. Values must be nonblank single-line text within the declared length.
+      minProperties: 1
+      maxProperties: 8
+      propertyNames: {$ref: '#/components/schemas/SkillParameterName'}
+      additionalProperties: {type: string, minLength: 1, maxLength: 200}
     SkillPage:
       type: object
       required: [items]
@@ -1705,6 +1728,7 @@ components:
             properties:
               id: {$ref: '#/components/schemas/SkillId'}
               version: {$ref: '#/components/schemas/SkillVersion'}
+              parameters: {$ref: '#/components/schemas/SkillParameters'}
               title: {type: string, minLength: 1}
               platforms:
                 type: array
@@ -1721,6 +1745,7 @@ components:
         scriptId: {type: string, format: uuid}
         skillId: {$ref: '#/components/schemas/SkillId'}
         skillVersion: {$ref: '#/components/schemas/SkillVersion'}
+        skillArgs: {$ref: '#/components/schemas/SkillArguments'}
         scriptETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
         repeat: {type: integer, minimum: 1, maximum: 100, default: 1}
       additionalProperties: false
@@ -1732,6 +1757,7 @@ components:
         scriptETag: [scriptId]
         skillId: [skillVersion]
         skillVersion: [skillId]
+        skillArgs: [skillId, skillVersion]
     ChatInput:
       type: object
       required: [message]

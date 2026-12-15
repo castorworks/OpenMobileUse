@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "tasks": [
+    {
+      "id": "read-foreground",
+      "message": "只返回当前前台应用的完整包名或 bundle ID。不要操作手机，不要加任何说明。",
+      "before": { "app": "$initial" },
+      "expect": { "app": "$initial" },
+      "answer": "$app"
+    },
+    {
+      "id": "open-settings",
+      "message": "打开手机系统设置。不要更改任何设置。",
+      "before": { "app": "$initial" },
+      "expect": { "app": "$settings" }
+    },
+    {
+      "id": "return-home",
+      "message": "返回手机桌面。",
+      "before": { "app": "$settings" },
+      "expect": { "app": "$initial" }
+    }
+  ]
+}

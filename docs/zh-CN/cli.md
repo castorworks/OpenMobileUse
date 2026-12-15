@@ -104,6 +104,8 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 用 `node dist/cli.js skills --json` 查看可用版本。用 `node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json` 运行[业务技能](skills.md)。每次运行从 `--script` 和 `--skill` 中选一项。
 
+带参数的技能使用 `--skill-args` 传入一个 JSON 对象。例如[搜索模板](skills.md)接受 `{"query":"猫咪"}`。录制可能保存传入的文本，请勿传入凭据。
+
 `run` 按顺序执行 JSON 脚本，不调用模型。加 `--repeat <次数>` 可连续执行 1 到 100 轮，加 `--output <目录>` 会为每次运行保存一份 JSON 报告。下例使用 [examples/scripts/settings-search.json](../../examples/scripts/settings-search.json)，它在三端的系统设置中搜索并退出，按简体中文界面编写。
 
 ```sh

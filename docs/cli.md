@@ -104,6 +104,8 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 Use `node dist/cli.js skills --json` to list available versions. Run a [workflow skill](skills.md) with `node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json`. Specify one of `--script` and `--skill` for each run.
 
+For parameterized workflows, pass a single JSON object with `--skill-args`. The [search template](skills.md) accepts `{"query":"cats"}`. Recordings may store the supplied text. Keep credentials out of the arguments.
+
 `run` executes JSON script steps in order without calling a model. Add `--repeat <count>` to run the script 1 to 100 times and `--output <directory>` to save a JSON report for each run. The following example uses [examples/scripts/settings-search.json](../examples/scripts/settings-search.json) to open search and return in system settings on all three platforms. The script targets a phone set to Simplified Chinese.
 
 ```sh

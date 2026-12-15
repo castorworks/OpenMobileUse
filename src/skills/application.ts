@@ -23,6 +23,13 @@ const aliases: Partial<Record<Platform, Record<string, string[]>>> = {
 
 const key = (name: string) => name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
 
+// The same platform-specific name must identify an installed app and its
+// observed foreground package, even if it was already open at task start.
+export function appNameMatches(platform: Platform, app: string, name: string) {
+  const query = key(name);
+  return aliases[platform]?.[app]?.some(label => key(label) === query) ?? false;
+}
+
 // Keep the installed inventory on the host, scoped to one device and turn.
 // Only expose matches for the requested name, never the full list.
 export function appLookup(device: StepDevice, platform: Platform, signal: AbortSignal) {
@@ -44,7 +51,7 @@ export function appLookup(device: StepDevice, platform: Platform, signal: AbortS
     const ids = new Set<string>();
     for (const { id, name } of apps ?? []) {
       if (!isAppIdentifier(id) || !launchIdPattern.test(id) || id === 'settings' || id.length > 200) continue;
-      if ((name && key(name) === query) || aliases[platform]?.[id]?.some(label => key(label) === query))
+      if ((name && key(name) === query) || appNameMatches(platform, id, query))
         ids.add(id);
     }
     return [...ids];

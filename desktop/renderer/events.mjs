@@ -36,20 +36,28 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
   const { markFrame, refresh, requireReview } = preview;
 
   $('refresh').onclick = () => refresh();
-  $('stop').onclick = $('chat-stop').onclick = async () => {
+  $('stop').onclick = $('chat-stop').onclick = () => stop(false);
+  $('chat-takeover').onclick = () => stop(true);
+  async function stop(takeover) {
     const id = ui.selected,
       s = state();
-    if (!s.active) return;
+    if (!s.active || s.stopping || s.active.status === 'cancelling' || (takeover && s.active.mode !== 'chat')) return;
+    const runId = s.active.id;
+    s.takeoverRun = takeover ? runId : undefined;
     s.stopping = true;
     renderButtons(ui);
     try {
-      await api.stop(id, s.active.id);
+      // Cancellation is a request. Keep the manual controls locked until the
+      // terminal event, including when the driver has an in-flight action.
+      await api.stop(id, runId);
     } catch (e) {
+      if (s.active?.id !== runId) return;
       message(id, () => describe(e.message));
       s.stopping = false;
+      s.takeoverRun = undefined;
       renderButtons(ui);
     }
-  };
+  }
 
   api.onEvent((event) => {
     if (event.type === 'setup') {
@@ -69,11 +77,16 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
           refreshLibrary(event.device, r.chatId);
           if (ui.workspaceMode === 'script') refreshScripts();
         }
+        const takeover = s.takeoverRun === r.id;
         s.stopping = false;
-        if (r.reason === 'ACTION_OUTCOME_UNKNOWN') {
-          requireReview(event.device);
-          s.reviewAfterRun = true;
-          message(event.device, () => t('outcomeRefreshing'), 'warning');
+        s.takeoverRun = undefined;
+        const unknown = ['ACTION_OUTCOME_UNKNOWN', 'PENDING_ACTION_REVIEW_REQUIRED'].includes(r.reason);
+        if (unknown || takeover) {
+          if (unknown) {
+            requireReview(event.device);
+            message(event.device, () => t('outcomeRefreshing'), 'warning');
+          } else markFrame(event.device, null);
+          s.reviewAfterRun = unknown ? 'review' : 'manual';
           if (ui.selected === event.device) void refresh(event.device);
         } else if (ui.selected === event.device) {
           delay(() => {
@@ -96,6 +109,7 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
             s.current = { ...s.current, status: 'disconnected', reason: event.error };
           s.active = null;
           s.stopping = false;
+          s.takeoverRun = undefined;
           markFrame(event.device, null);
         }
         if (ui.selected === event.device) render();

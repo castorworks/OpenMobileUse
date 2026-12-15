@@ -1,4 +1,26 @@
 import type { SkillCandidate } from './catalog.js';
+import { isSkillArguments, type SkillArguments } from './parameters.js';
+
+export type SkillInvocation = { id: string; version: number; skillArgs?: SkillArguments };
+
+// A data value can contain other skill IDs or names of personal scripts.
+// Parse it before discovery and never rank candidates using the JSON body.
+export function parseSkillInvocation(query: string): SkillInvocation | undefined {
+  const match = /^(?:运行\s*|[Rr][Uu][Nn]\s+)([a-z][a-z0-9_.-]{0,63})@([0-9]+)([\s\S]*)$/.exec(query.trim());
+  if (!match) return;
+  const [, id, revision, rest] = match;
+  const body = rest.trim();
+  // Preserve compound requests ("run x@1 and ...") for ordinary planning.
+  // Invalid JSON argument types must not fall back to that path.
+  if (body && !/^(?:\{|\[|"|true\b|false\b|null\b|-?\d)/.test(body)) return;
+  const version = Number(revision);
+  if (revision.startsWith('0') || version > 2147483647) throw Error('INVALID_SKILL_ARGUMENTS');
+  if (!body) return { id, version };
+  let skillArgs: unknown;
+  try { skillArgs = JSON.parse(body); } catch { throw Error('INVALID_SKILL_ARGUMENTS'); }
+  if (!isSkillArguments(skillArgs)) throw Error('INVALID_SKILL_ARGUMENTS');
+  return { id, version, skillArgs };
+}
 
 const maxResults = 5;
 const words = new Intl.Segmenter('zh', { granularity: 'word' });
@@ -59,7 +81,8 @@ export function selectCandidates(candidates: SkillCandidate[], request: string):
   if (pins.size) {
     // An absent or incompatible exact revision must never silently select
     // another revision or another skill with similar keywords.
-    const revisions = new Map(candidates.map(skill => [skill.id + '@' + skill.version, skill]));
+    const revisions = new Map(candidates.filter(skill => !skill.parameters)
+      .map(skill => [skill.id + '@' + skill.version, skill]));
     return [...pins].flatMap(pin => revisions.get(pin) ?? []).slice(0, maxResults);
   }
   const query = normalize(text);
@@ -72,7 +95,7 @@ export function selectCandidates(candidates: SkillCandidate[], request: string):
     if (!current || current.version < skill.version) latest.set(skill.id, skill);
   }
   return Array.from(latest.values(), skill => ({ skill, score: rank(skill, query, topics, ids) }))
-    .filter(item => item.score > 0)
+    .filter(item => !item.skill.parameters && item.score > 0)
     .sort((a, b) => b.score - a.score || (a.skill.id < b.skill.id ? -1 : 1))
     .slice(0, maxResults)
     .map(item => item.skill);

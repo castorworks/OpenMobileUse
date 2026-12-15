@@ -1,5 +1,21 @@
-import { t } from '../i18n/index.mjs';
-import { canAct, label, preparation } from '../devices/access.mjs';
+import { t, nice, clock } from '../i18n/index.mjs';
+import { canAct, canReview, label, preparation } from '../devices/access.mjs';
+
+const cannotResume = new Set([
+  'ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'PENDING_ACTION_REVIEW_REQUIRED',
+  'RESUME_REVIEW_REQUIRED',
+  'ACTION_NOT_AUTHORIZED', 'ACTION_NOT_VERIFIED', 'INPUT_NOT_VERIFIED', 'INPUT_ALREADY_ATTEMPTED',
+  'SWIPE_RESULT_UNCONFIRMED', 'COMMENT_CLOSE_UNCONFIRMED', 'VIDEO_PAUSE_UNCONFIRMED',
+]);
+
+// Reopened conversations use their latest persisted turn. Do not offer an
+// earlier turn while its replacement is still loading or after a failed load.
+export function resumable(s) {
+  const last = s.chat?.turns?.at(-1);
+  return !!(s.chat?.id && s.chat.revision && !s.lastChatRun && !s.active && last &&
+    (['needs_review', 'cancelled'].includes(last.status) || (last.status === 'failed' && last.reason === 'RUN_INTERRUPTED')) &&
+    !cannotResume.has(last.reason));
+}
 
 export function renderButtons(ui) {
   const { $, state } = ui;
@@ -8,10 +24,16 @@ export function renderButtons(ui) {
     enabled = canAct(ui),
     free = device?.available && !s.busy && !s.active && !['offline', 'connecting'].includes(ui.model?.connectionStatus),
     prepare = preparation(s),
-    canStart = free && !device.needsReview && (!s.blockedReason || !!prepare),
+    canStart = free && !device.needsReview && !s.pendingActions.length && (!s.blockedReason || !!prepare),
     stopping = s.stopping || s.active?.status === 'cancelling';
   $('diagnose').disabled = !device || s.busy || !!s.active;
   $('refresh').disabled = !free;
+  const pending = s.pendingActions[0];
+  $('review-action').hidden = !pending;
+  $('review-action').disabled = !canReview(ui);
+  if (pending) $('review-action').textContent = t('acceptCurrentState', {
+    action: nice(pending.action), time: clock(pending.dispatchedAt),
+  });
   $('prepare-device').hidden = !prepare;
   $('prepare-device').disabled = !prepare || !canStart;
   if (prepare) $('prepare-device').textContent = t(prepare);
@@ -26,6 +48,12 @@ export function renderButtons(ui) {
   $('select-mode').setAttribute('aria-pressed', String(ui.mode === 'select'));
   $('swipe-mode').setAttribute('aria-pressed', String(ui.mode === 'swipe'));
   $('start').hidden = !!s.active;
+  $('chat-takeover').hidden = s.active?.mode !== 'chat';
+  $('chat-takeover').disabled = !s.active || stopping;
+  $('chat-takeover').textContent = t(s.takeoverRun ? 'takingOver' : 'takeOver');
+  $('resume-task').hidden = !resumable(s);
+  $('chat-resume').disabled = !resumable(s) || s.loadingChat || !enabled;
+  $('resume-hint').textContent = t(enabled || s.busy ? 'resumeHint' : 'resumeRefresh');
   $('chat-stop').hidden = !s.active;
   $('stop').hidden = !s.active || s.active.mode === 'chat';
   $('start').disabled = !canStart || s.loadingChat || !s.draft.trim();

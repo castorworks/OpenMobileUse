@@ -45,6 +45,7 @@ CLI 可凭单独签发的令牌连接同一个服务。也可通过 `npm run pac
 - [桌面工作台](docs/zh-CN/desktop.md)：对话、识图、脚本库和工作台设置
 - [命令行（CLI）](docs/zh-CN/cli.md)：单步操作、脚本、Agent 任务和诊断
 - [设备技能和业务技能](docs/zh-CN/skills.md)介绍如何准备手机、运行业务流程和安装自定义技能。
+- [手机任务评测](docs/zh-CN/task-eval.md)介绍如何离线检查清单，以及在测试手机上独立核验任务结果。
 - [独立服务与 HTTP API](docs/zh-CN/api-design.md)：接入、权限和运行契约
 - [架构与目录约定](docs/zh-CN/architecture.md)介绍代码分层、功能入口和验证方法。
 

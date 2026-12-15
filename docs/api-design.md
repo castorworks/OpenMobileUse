@@ -82,9 +82,11 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 | `capture` | `includeLayout?` | `observedAt`, foreground app, screenshot and control coordinate dimensions, orientation, controls, stability, `observationId` when actions are allowed, and the PNG artifact. Raw layout requires diagnostic permission. |
 | `diagnose` | Empty object | Toolchain, `probes`, `controllable`, and a summary of actions awaiting review. |
 | `step` | `step`, `observationId?`, `conversationId?`, `conversationETag?` | Action result and verification. Confirmed actions can be added to the specified conversation recording. |
-| `script` | Choose `script`, `scriptId` with optional `scriptETag`, or `skillId` with `skillVersion`. `repeat` is optional. | Results for each round, step indices in the resolved script, `failedStep`, and the reason. |
+| `script` | Choose `script`, `scriptId` with optional `scriptETag`, or `skillId` with `skillVersion` and any required `skillArgs`. `repeat` is optional. | Results for each round, step indices in the resolved script, `failedStep`, and the reason. |
 | `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?` | `conversationId`, turn, `answer`, `replyRequested`, `modelCalls`, and the confirmed recording. Omitting the conversation ID creates a conversation. With `scripts:read` the model can select [matching workflows](skills.md#use-a-workflow-in-chat). |
 | `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Original task checkpoints, evidence, results for each round, and failure reasons. |
+
+To continue a paused chat, submit a new `chat` run with the same `conversationId`, a fresh `conversationETag` and `message: "Continue"`. The service reloads eligible progress across intervening manual steps. If the previous action needs review, inspect the phone and explicitly describe the remaining work. See [goals and handover](architecture.md#goals-permissions-and-handover).
 
 A capture with `blockedReason` is read-only. Disable ordinary actions even when it has a stable `observationId` until a new capture allows them. Use `screenState` and `availableSkills` to determine whether to offer screen preparation. Submit `kind: "step"` with only `{"step":{"action":"ensureDeviceReady"}}` in `input`. The service checks the current state again before dispatch. Refresh the capture after preparation.
 

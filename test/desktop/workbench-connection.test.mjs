@@ -41,6 +41,8 @@ test('Desktop defaults to automatic local mode and remembers separate encrypted 
   const prefs = new Preferences(tokenStore);
   await prefs.load();
   assert.equal(prefs.config().mode, 'local');
+  assert.equal(prefs.config().needsKey, false);
+  assert.equal(prefs.config().model, '');
   assert.deepEqual(prefs.clientConfig(), { baseURL: fallbackAddress, token: '', stateDirectory: undefined });
   await prefs.configureLocal({ baseURL: autoAddress, token: autoToken, stateDirectory });
   const reopened = new Preferences(tokenStore);
@@ -96,6 +98,7 @@ test('Explicit environment and previously saved addresses remain manual, includi
   const legacy = new Preferences(tokenStore);
   await legacy.load();
   assert.equal(legacy.config().mode, 'custom');
+  assert.equal(legacy.config().needsKey, true);
   assert.equal(legacy.clientConfig().baseURL, 'https://old.example');
   process.env.OMU_API_URL = fallbackAddress;
   process.env.OMU_API_TOKEN = manualToken;
