@@ -92,7 +92,7 @@ test('only the verified legacy daemon is stopped and disposal alone leaves it ru
 });
 
 test('workbench replaces a pre-versioned process after the queue drains, with a stale connection file',
-  { skip: !supported, timeout: 45_000 }, async t => {
+  { skip: !supported, timeout: 90_000 }, async t => {
     const { settings: { directory, connection, entry }, closed } = await fixture(t);
     const db = new DatabaseSync(join(directory, 'service.sqlite'));
     db.exec(`

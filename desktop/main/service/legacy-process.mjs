@@ -69,7 +69,8 @@ async function windowsDaemon(port, argv, log, signal) {
   // Match the exact libuv spawn command, including quotes around paths with spaces.
   const command = argv.map(value => /[ \t]/.test(value) ? '"' + value + '"' : value).join(' ');
   const helper = spawn(join(shell, 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', inspectWindows], {
-    windowsHide: true, timeout: 15_000, signal, stdio: ['pipe', 'pipe', 'ignore'],
+    // A cold CIM query can take longer on a busy Windows host.
+    windowsHide: true, timeout: 30_000, signal, stdio: ['pipe', 'pipe', 'ignore'],
     env: {
       SystemRoot: system, PSModulePath: join(shell, 'Modules'),
       OMU_EXE: argv[0], OMU_COMMAND: command, OMU_LOG: log, OMU_PORT: port,
