@@ -20,7 +20,7 @@ const first = card('作品甲', '@作者甲'), next = card('作品乙', '@作者
 async function run({ replies, after = [next], before = first, request = instruction,
   lost = false, recoverLost = false, stale = false }) {
   let sends = 0, reads = 0, polls = 0, decisions = 0;
-  const records = [], events = [], actions = [];
+  const records = [], events = [], actions = [], prompts = [];
   const device = {
     async snapshot() {
       if (sends) {
@@ -39,14 +39,15 @@ async function run({ replies, after = [next], before = first, request = instruct
       }
     },
   };
-  const decide = async (messages, _tools, _deadline, count) => {
+  const decide = async (messages, tools, _deadline, count) => {
     count();
     const obs = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
+    prompts.push({ obs, tools });
     const name = replies[decisions++] ?? 'finish';
     if (name === 'text') return { role: 'assistant', content: '已换到作品乙。', tool_calls: [] };
     if (name === 'timeout') throw Error('MODEL_TIMEOUT');
     const tool = name === 'down' ? 'swipe' : name;
-    const args = name === 'swipe' ? { direction: 'up' } : name === 'tap'
+    const args = name === 'swipe' ? { direction: 'up', note: '本轮发现' } : name === 'tap'
       ? { target: obs.controls.find(c => c.id === 'more').ref }
       : name === 'down' ? { direction: 'down' }
         : { evidence: obs.controls.find(c => c.id === 'caption')?.ref ?? 'foreground', message: '已核对。' };
@@ -56,7 +57,7 @@ async function run({ replies, after = [next], before = first, request = instruct
   const result = await runConversation(device, 'android:fixture', 'android', [{ user: request }], decide,
     new AbortController().signal, async step => { records.push(step); },
     (name, outcome) => { events.push([name, outcome]); }, () => true);
-  return { result, records, events, sends, decisions, actions };
+  return { result, records, events, sends, decisions, actions, prompts };
 }
 
 for (const ending of ['text', 'finish']) {
@@ -97,6 +98,19 @@ test('transitional or ambiguous captions must settle before reporting the new wo
   assert.match(r.result.answer, /作品乙/);
   assert.equal(r.sends, 1);
 });
+test('a late item still needs two matching reads after a transient swipe observation', async () => {
+  const r = await run({ replies: ['swipe'], after: [first, first, next, Error('LAYOUT_UNAVAILABLE'), next, next] });
+  assert.equal(r.result.status, 'succeeded');
+  assert.match(r.result.answer, /作品乙/);
+  assert.deepEqual(r.actions, ['swipe']);
+  assert.equal(r.decisions, 1);
+});
+test('a swipe cannot use a later frame after a blocked screen', async () => {
+  const r = await run({ replies: ['swipe'], after: [first, Error('SENSITIVE_OR_BLOCKED_SCREEN'), next] });
+  assert.equal(r.result.reason, 'SENSITIVE_OR_BLOCKED_SCREEN');
+  assert.deepEqual(r.actions, ['swipe']);
+  assert.deepEqual(r.records.map(step => step.action), ['swipe']);
+});
 test('an uncertain dispatch stops for review and a stale pre-dispatch observation can retry', async () => {
   const lost = await run({ replies: ['swipe','swipe'], lost: true });
   assert.equal(lost.sends, 1);
@@ -107,6 +121,7 @@ test('an uncertain dispatch stops for review and a stale pre-dispatch observatio
   const retry = await run({ replies: ['swipe','swipe','text'], stale: true });
   assert.equal(retry.sends, 1);
   assert.equal(retry.result.status, 'succeeded');
+  assert.deepEqual(retry.prompts[1].obs.savedNotes, []);
 });
 test('a lost swipe reply is resolved only when the new video is verified', async () => {
   const args = { replies: ['swipe'], lost: true, recoverLost: true };
@@ -132,9 +147,23 @@ test('a skipped swipe cannot succeed, and a swipe cannot complete other requeste
   assert.deepEqual(completed.actions, ['swipe', 'tap']);
 });
 
+test('a second swipe in another direction cannot count as the requested tap', async () => {
+  const request = '只上滑一次，核对作品标题，然后点详情。';
+  const r = await run({ request, replies: ['swipe', 'down', 'finish'] });
+  const swipe = i => r.prompts[i].tools.find(t => t.function.name === 'swipe');
+  assert.deepEqual(swipe(0).function.parameters.properties.direction.enum, ['up']);
+  assert.equal(swipe(1), undefined);
+  assert.equal(r.prompts[1].obs.singleSwipe.remaining, 0);
+  assert.deepEqual(r.prompts[1].obs.savedNotes, ['本轮发现']);
+  assert.equal(r.result.reason, 'TASK_INCOMPLETE');
+  assert.ok(r.events.some(([, status]) => status === 'SWIPE_LIMIT_REACHED'));
+  assert.deepEqual(r.actions, ['swipe']);
+});
+
 test('only the actual single-swipe instruction allocates the limit', () => {
   for (const text of ['连续浏览三条作品', '不要只上滑一次，接着浏览', '每条视频都上滑一次',
-    '搜索「只上滑一次」', '为什么只上滑一次？', '上滑一次，然后再上滑一次', '上滑一次，再上滑两次']) {
+    '搜索「只上滑一次」', '为什么只上滑一次？', '上滑一次，然后再上滑一次', '上滑一次，再上滑两次',
+    '上滑一次，然后向下滑回去', 'Swipe up once then swipe left']) {
     assert.equal(singleSwipeRequest(text), undefined, text);
   }
   for (const text of [instruction, '向上滑动 1 次，告诉我是否换片。',
@@ -146,6 +175,7 @@ test('only the actual single-swipe instruction allocates the limit', () => {
     assert.equal(singleSwipeRequest(text)?.reportOnly, true, text);
   }
   assert.equal(singleSwipeRequest('只上滑一次，然后打开评论')?.reportOnly, false);
+  assert.ok(singleSwipeRequest('只上滑一次，不要再下滑'));
 });
 
 test('identity is compared across like fields, and an explicit required switch must be observed', async () => {

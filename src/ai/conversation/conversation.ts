@@ -1,14 +1,17 @@
 import { searchFailureMessage, searchReport } from './search-report.js';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { conversationTools, decisionHint } from './tools.js';
-import { conversationContext, rememberDecision } from './context.js';
-import { decode } from '../tools/definitions.js';
-import type { Decide, History } from '../models/chat.js';
+import { conversationTools } from './tools.js';
+import { decisionHint, replyHint } from './prompts.js';
+import { conversationContext } from './context.js';
+import { AgentTurn } from '../loop/turn.js';
+import type { Decide } from '../loop/protocol.js';
 import { conversationLanguage, conversationText, type ConversationTextKey } from './i18n.js';
 import { screenControls, topControlAt, visualIcons, inspectFrame } from './perception.js';
 import { ConversationProgress, availableRoutes } from './progress.js';
 import { nativeDispatcher, type PendingInput, type PendingLaunch, type SingleSwipe } from './dispatch.js';
 import { GoalVerifier } from './goal-verifier.js';
+import { asksBluetoothState } from '../../features/bluetooth/task.js';
+import { SkillTurn, type ConversationSkills, type SkillReceipt } from './skills.js';
 import { deviceCapabilities } from '../../perception/layout/native.js';
 import type { Platform } from '../../devices/types.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
@@ -16,7 +19,8 @@ import { executeTextTarget, type ScreenTextRecognizer } from '../../perception/o
 import { pauseVideoCenter, readVideoPlayer } from '../../features/video/player.js';
 import { singleSwipeRequest, unverifiedSwipe, verifySingleSwipe, visibleSwipeItem } from '../../features/video/single-swipe.js';
 import {
-  asksToSubmitQuery, executeVerifiedSearch, firstSearchResult, requestedSearch, searchField, searchForm,
+  asksToSubmitQuery, executeVerifiedSearch, firstSearchResult, requestedSearch, searchBaseline, searchField, searchForm,
+  searchResultHeader, searchResultMarker, submitButtons,
   type SearchEvidence, type SearchRequest,
 } from '../../features/search/verified-search.js';
 import {
@@ -54,7 +58,7 @@ type BlockedAction = {
   replacedField?: InputTarget;
   previousVisualTargets?: Set<string>;
 };
-const turnLimit = 1000;
+const iterationLimit = 1000;
 export const conversationTimeLimitMs = 10 * 60_000;
 // Between decisions an app switch or animation can leave the foreground unreadable for seconds.
 const screenTransitionDelays = [200, 400, 800, 1600, 2000];
@@ -76,10 +80,11 @@ export async function runConversation(
   useImages = false,
   preview?: (image?: Buffer) => Promise<Buffer | void>,
   recognizeText?: ScreenTextRecognizer,
+  skills?: ConversationSkills,
 ) {
   const deadline = Date.now() + conversationTimeLimitMs;
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(conversationTimeLimitMs)]);
-  const history: History = [];
+  const loop = new AgentTurn(decide, deadline, () => bounded.throwIfAborted());
   const context = dialogue.slice();
   const language = conversationLanguage(context);
   const localizedText = (key: ConversationTextKey, values?: Record<string, string>) => conversationText(language, key, values);
@@ -93,8 +98,11 @@ export async function runConversation(
   const standaloneHome = /^(?:请\s*)?(?:帮我\s*)?(?:返回到?|回到?|退出到)(?:手机)?(?:桌面|主屏幕)[。！.!]?$/.test(request.trim());
   const single: SingleSwipe = {};
   const goals = new GoalVerifier();
+  const workflows = new SkillTurn(skills);
+  let skillEvidence = false;
   const dispatcher = nativeDispatcher(device, identity, platform, signal, bounded, record, goals, swipeRequest, single);
   let searchEvidence: (SearchEvidence & { app: string }) | undefined;
+  let searchStart: ReturnType<typeof searchBaseline> | undefined;
   let requestedFinishTool = false;
   const notes = new Set<string>();
   let visualMiss: { page: string; point: Point; icon?: Point; preview?: Buffer; tryAlternative: boolean } | undefined;
@@ -110,10 +118,10 @@ export async function runConversation(
   let captureIssue: string | undefined;
   let refreshAfterStaleCapture = false;
   let invalidReplies = 0;
+  let replyIssue: string | undefined;
   if (decide.contextBytes === undefined)
     while (context.length > 1 && Buffer.byteLength(JSON.stringify(context)) > 18000) context.shift();
-  let modelCalls = 0,
-    inspectTextInApp = '',
+  let inspectTextInApp = '',
     lastDispatch = '';
   function partial(reason: string, explanation?: string, replyRequested = false) {
     let stop = explanation;
@@ -136,7 +144,7 @@ export async function runConversation(
       reason,
       replyRequested,
       answer: findings + stop,
-      modelCalls,
+      modelCalls: loop.modelCalls,
     };
   }
   function confirmInput(view: View, selector: Selector, text: string) {
@@ -153,16 +161,65 @@ export async function runConversation(
   }
   function incompleteSearch(view: View | undefined, request: SearchRequest) {
     const failure = { reason: 'SEARCH_NOT_SUBMITTED' as const, actual: view && searchField(view)?.value };
-    return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(request, failure, language), modelCalls };
+    return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(request, failure, language), modelCalls: loop.modelCalls };
   }
   function incompleteLaunch(actual: string) {
     const app = goals.unconfirmedApp;
     if (app) return partial('APP_NOT_FOREGROUND', localizedText('foregroundUnconfirmed', { app, actual }));
   }
+  function unmetGoal(view: View, evidence?: Control) {
+    if (goals.unconfirmedApp) return incompleteLaunch(view.app);
+    if (goals.pendingSwitch) return partial('SWITCH_STATE_UNVERIFIED', localizedText('unverifiedSwitch'));
+    if (pendingSearchSubmit) return incompleteSearch(view.app === pendingSearchSubmit.app ? view : undefined,
+      { query: pendingSearchSubmit.query, firstResult: false });
+    if (goals.inputs.blocksFinish(view, evidence)) {
+      const edit = goals.inputs.pendingSearch;
+      if (edit?.submitted) return partial('SEARCH_RESULTS_UNVERIFIED',
+        localizedText('resultQueryUnconfirmed', { query: edit.text }).trim());
+      if (edit?.written) return incompleteSearch(view.app === edit.before.app ? view : undefined,
+        { query: edit.text, firstResult: false });
+      return partial('INPUT_NOT_VERIFIED', localizedText('unverifiedInput'));
+    }
+  }
+
+  async function confirmLaunch(view: View) {
+    if (!pendingLaunch || view.app !== pendingLaunch.targetApp) return;
+    await record(pendingLaunch.recording);
+    progress(localizedText('foregroundVerified', { action: pendingLaunch.description }), 'observed');
+    pendingLaunch = undefined;
+    blocker = missingDispatches.values().next().value;
+    tracker.advanced();
+    if (!hasSpace()) throw Error('RECORDING_FULL');
+  }
+
+  async function recheck(view: View) {
+    let fresh = await observe(device, bounded);
+    screenAvailable(fresh);
+    if (goals.inputs.hasResult(fresh) && !goals.inputs.hasResult(view)) {
+      // The result first appeared while the model was deciding.
+      view = fresh;
+      fresh = await observe(device, bounded);
+      screenAvailable(fresh);
+    }
+    goals.observeForeground(fresh.app);
+    await confirmLaunch(fresh);
+    goals.confirmSwitches(fresh);
+    goals.inputs.observe(fresh);
+    for (const { query, replayable } of goals.inputs.settle(view, fresh)) {
+      if (replayable) {
+        if (!hasSpace()) throw Error('RECORDING_FULL');
+        await record(recordStep(fresh, { action: 'verifiedSearch', query, firstResult: false }));
+        if (!hasSpace()) throw Error('RECORDING_FULL');
+      }
+      if (pendingSearchSubmit?.app === fresh.app && pendingSearchSubmit.query === query) pendingSearchSubmit = undefined;
+      progress(localizedText('verifySearch', { query }), 'observed');
+    }
+    return fresh;
+  }
   try {
     bounded.throwIfAborted();
     await checkDeviceLock(device);
-    for (let turn = 0; turn < turnLimit; turn++) {
+    for (let iteration = 0; iteration < iterationLimit; iteration++) {
       bounded.throwIfAborted();
       if (!hasSpace()) throw Error('RECORDING_FULL');
       activity?.(localizedText(blocker ? 'findingAlternateRoute' : 'observingPhone'));
@@ -170,8 +227,9 @@ export async function runConversation(
       try {
         view = single.readback?.view ?? await readObservation(() => device.snapshot(), bounded, screenTransitionDelays);
       } catch (error) {
-        if (swipeRequest && single.start && !single.report && !signal.aborted)
-          return { ...unverifiedSwipe(swipeRequest), modelCalls };
+        if (swipeRequest && single.start && !single.report && !bounded.aborted &&
+          (isTransientObservation(reason(error)) || reason(error) === 'DEVICE_UNAVAILABLE'))
+          return { ...unverifiedSwipe(swipeRequest), modelCalls: loop.modelCalls };
         throw error;
       }
       screenAvailable(view);
@@ -188,25 +246,18 @@ export async function runConversation(
         // For a standalone swipe the phone has already answered the whole request.
         // A second model reply cannot improve or overturn that observation.
         if (checked.result.status !== 'succeeded' || (swipeRequest.reportOnly && !missingDispatches.size))
-          return incompleteLaunch(view.app) ?? { ...checked.result, modelCalls };
+          return unmetGoal(checked.view) ?? { ...checked.result, modelCalls: loop.modelCalls };
         view = checked.view;
         screenAvailable(view);
       }
-      if (pendingLaunch) {
-        if (view.app === pendingLaunch.targetApp) {
-          await record(pendingLaunch.recording);
-          progress(localizedText('foregroundVerified', { action: pendingLaunch.description }), 'observed');
-          blocker = undefined;
-          tracker.advanced();
-          if (!hasSpace()) throw Error('RECORDING_FULL');
-        }
-        // After the next decision, retroactively recording a launch could reorder the script.
-        pendingLaunch = undefined;
-      }
+      await confirmLaunch(view);
       let verifiedInput: string | undefined;
+      const lastInput = pendingInput;
       if (pendingInput) {
         const { before, field, selector, text, recording, description } = pendingInput;
-        if (hasWrittenValue(before, view, field, selector.label, text)) {
+        const written = hasWrittenValue(before, view, field, selector.label, text);
+        goals.inputs.defer(pendingInput, searchInstruction, written);
+        if (written) {
           await record(recording);
           progress(localizedText('actionVerified', { action: description }), 'observed');
           verifiedInput = description;
@@ -214,17 +265,14 @@ export async function runConversation(
           blocker = missingDispatches.values().next().value;
           tracker.advanced();
           if (!hasSpace()) throw Error('RECORDING_FULL');
-        } else {
-          if (searchField(before) === field && asksToSubmitQuery(searchInstruction, text))
-            pendingSearchSubmit = { app: before.app, query: text };
-          // Keep this guard across navigation and model history pruning for the rest of the turn.
-          dispatcher.suppressRepeat(pendingInput);
-        }
+        } else if (searchField(before) === field && asksToSubmitQuery(searchInstruction, text))
+          pendingSearchSubmit = { app: before.app, query: text };
         pendingInput = undefined;
       }
+      const unverifiedInput = goals.inputs.observe(view);
       const page = observationId(identity, view, { kind: 'check' });
       const visualPoint = visualMiss?.page === page ? visualMiss.point : undefined;
-      const token = 't' + (turn + 1);
+      const token = 't' + (iteration + 1);
       const nativeControls = screenControls(view, visualPoint, labelsBeforeSwipe, request);
       const { targets, controls, newLabelRefs, tappable } = nativeControls;
       labelsBeforeSwipe = undefined;
@@ -276,6 +324,7 @@ export async function runConversation(
         unconfirmedApp: goals.unconfirmedApp,
         singleSwipe: swipeRequest ? { remaining: single.start ? 0 : 1, readback: single.report?.answer } : undefined,
         verifiedInput,
+        unverifiedInput: unverifiedInput || undefined,
         appTitle: view.controls
           .find((n) => n.role === 'XCUIElementTypeApplication')
           ?.labels[0]?.slice(0, 140),
@@ -292,47 +341,45 @@ export async function runConversation(
       };
       const routes = () => availableRoutes(view, nativeControls, captured, centers, !!tryAlternative);
       const { wrappingUp, stopReason } = tracker.plan(
-        turn === turnLimit - 1, refreshingCapture || useNativeView || !!tryAlternative, routes, blocker?.outcome,
+        iteration === iterationLimit - 1, refreshingCapture || useNativeView || !!tryAlternative, routes, blocker?.outcome,
       );
       const decision = {
         wrappingUp, tryAlternative: !!tryAlternative, capabilities, swipeRequest, player: !!player,
-        form: !!form, sendImage, inspectScreen, useNativeView,
+        form: !!form, sendImage, inspectScreen, useNativeView, swipeSpent: !!single.start, skillEvidence,
       };
       const offered = conversationTools(token, platform, nativeControls, captured, decision);
+      // A workflow cannot replace a single verified gesture, a guarded
+      // search submission, or a decision restricted to reporting results.
+      const candidates = wrappingUp || swipeRequest || form || pendingSearchSubmit || goals.pendingEvidence
+        ? [] : await workflows.choices(request, platform);
       const nextDecision = decisionHint({ ...decision, unchanged, blocker, visualPoint: !!visualPoint });
       const metadata = {
         dialogue: context,
         platform,
+        lastSkill: workflows.last,
         unchangedAfterActions: unchanged || undefined,
         savedNotes: [...notes],
         lastBlocker: blocker && { action: blocker.action, outcome: blocker.outcome },
-        modelReplyHint: invalidReplies
-          ? 'Your previous reply could not be used. Choose one offered tool with a short, complete set of arguments for this observation.'
-          : undefined,
+        modelReplyHint: replyHint(replyIssue),
         nextDecision: requestedFinishTool
           ? 'Use finish with evidence if all requested steps are verified, or ask_user if more help is needed.'
           : nextDecision,
       };
-      let prompt;
-      try {
-        prompt = conversationContext(observation, metadata, offered, history, decide.contextBytes,
-          modelFrame && { ...modelFrame, text: 'Current phone screenshot for ' + token });
-      } catch (error) {
-        if (!modelFrame || reason(error) !== 'CONTEXT_BUDGET') throw error;
-        // Reobserve for OCR. Never offer visual tools with a missing image.
-        imageIssue = 'The screenshot exceeds the model context window.';
-        progress(localizedText('imageTooLarge'), 'observed');
-        continue;
-      }
-      const { messages, tools, screen } = prompt;
-      bounded.throwIfAborted();
       activity?.(localizedText(frame ? 'modelObserving' : 'choosingNextStep'));
-      let reply;
+      let response;
       try {
-        reply = await decide(messages, tools, deadline, () => modelCalls++);
+        response = await loop.nextProjected((history, limit, previous) =>
+          conversationContext(observation, metadata, offered, history, limit,
+            modelFrame && { ...modelFrame, text: 'Current phone screenshot for ' + token }, candidates, previous));
       } catch (error) {
         bounded.throwIfAborted();
         const code = reason(error);
+        if (modelFrame && code === 'CONTEXT_BUDGET') {
+          // Reobserve for OCR. Never offer visual tools with a missing image.
+          imageIssue = 'The screenshot exceeds the model context window.';
+          progress(localizedText('imageTooLarge'), 'observed');
+          continue;
+        }
         if (
           [
             'MODEL_INVALID_JSON',
@@ -343,7 +390,8 @@ export async function runConversation(
         ) {
           progress(localizedText('readingModelReply'), code);
           invalidReplies++;
-          if (invalidReplies >= 3 || turn === turnLimit - 1) return partial(code);
+          replyIssue = code;
+          if (invalidReplies >= 3 || iteration === iterationLimit - 1) return partial(code);
           continue;
         }
         if (!frame || !['MODEL_HTTP_400', 'MODEL_HTTP_415', 'MODEL_HTTP_422'].includes(code))
@@ -353,12 +401,47 @@ export async function runConversation(
         continue;
       }
       invalidReplies = 0;
+      replyIssue = undefined;
       bounded.throwIfAborted();
+      const { prompt, decision: choice } = response;
+      const { reply, name } = choice;
       const ending = !reply.tool_calls.length ||
-        (reply.tool_calls.length === 1 && ['finish', 'finish_visual'].includes(reply.tool_calls[0].function.name));
-      if (ending) {
-        const unmet = incompleteLaunch(view.app);
-        if (unmet) return unmet;
+        (reply.tool_calls.length === 1 && ['finish', 'finish_visual'].includes(name));
+      const a = choice.args;
+      // Share the normal finish read with any outstanding checks. Before
+      // navigating away, retain proof of a completed intermediate result.
+      const mayLeave = !choice.rejected && !['wait', 'ask_user', 'report_partial', 'inspect_screen', 'read_screen_text'].includes(name);
+      const launchTarget = goals.unconfirmedApp;
+      const cited = targets.get(a.evidence);
+      const awaitingSwitch = cited && goals.waitingForSwitch(view, cited.node);
+      const finishView = (ending && goals.pendingEvidence) ||
+        (mayLeave && (goals.pendingSwitch || goals.inputs.hasResult(view))) ||
+        (ending && reply.tool_calls.length && (searchRequest || pendingSearchSubmit))
+        ? await recheck(view) : undefined;
+      // Once a subsequent action can be recorded the launch slot has expired.
+      if (!ending && (mayLeave || name === 'wait')) pendingLaunch = undefined;
+      if (ending && goals.unconfirmedApp) return incompleteLaunch(finishView?.app ?? view.app)!;
+      const lateWrite = finishView && lastInput && !verifiedInput &&
+        hasWrittenValue(lastInput.before, finishView, lastInput.field, lastInput.selector.label, lastInput.text);
+      if (lateWrite && lastInput && finishView && !goals.inputs.pendingSearch) {
+        await record(lastInput.recording);
+        progress(localizedText('actionVerified', { action: lastInput.description }), 'observed');
+        confirmInput(finishView, lastInput.selector, lastInput.text);
+        if (!hasSpace()) throw Error('RECORDING_FULL');
+      }
+      // A delayed foreground change or switch transition is the expected
+      // difference. Rebind only that proof, never a stale reference or image.
+      if (finishView && name === 'finish') {
+        if (a.evidence === 'foreground' && launchTarget === finishView.app) view = finishView;
+        const updated = lateWrite && lastInput && cited && matchingControls(view, lastInput.selector).includes(cited.node);
+        if (cited && ((awaitingSwitch && !goals.pendingSwitch) || updated)) {
+          const [node, other] = matchingControls(finishView, cited.selector);
+          if (node && !other && ((awaitingSwitch && node.checked !== cited.node.checked) ||
+              (updated && node.value === lastInput?.text))) {
+            targets.set(a.evidence, { node, selector: cited.selector });
+            view = finishView;
+          }
+        }
       }
       if (ending && swipeRequest && !single.start)
         return blocker?.outcome === 'SWIPE_BASELINE_UNAVAILABLE'
@@ -368,41 +451,42 @@ export async function runConversation(
         return partial('TASK_INCOMPLETE', localizedText('followUpNotRun', { answer: single.report.answer }));
       if (!reply.tool_calls.length) {
         if (searchRequest && !searchEvidence) return incompleteSearch(view, searchRequest);
-        if (pendingSearchSubmit) return incompleteSearch(view.app === pendingSearchSubmit.app ? view : undefined,
-          { query: pendingSearchSubmit.query, firstResult: false });
-        if (searchEvidence && !requestedFinishTool) {
+        const unmet = unmetGoal(finishView ?? view);
+        if (unmet) return unmet;
+        if ((searchEvidence || finishView) && !requestedFinishTool) {
           requestedFinishTool = true;
-          rememberDecision(history, screen, reply, [], decide.contextBytes);
+          choice.commit({ outcome: 'FINISH_EVIDENCE_REQUIRED' });
           continue;
         }
-        return { status: 'needs_review', modelCalls, answer: searchEvidence
+        return { status: 'needs_review', modelCalls: loop.modelCalls, answer: searchEvidence
           ? localizedText('remainingUnconfirmed', { answer: searchReport(searchEvidence, language) }) : reply.content };
       }
       requestedFinishTool = false;
-      const call = reply.tool_calls[0],
-        name = call.function.name;
-      let outcome =
-        reply.tool_calls.length === 1
-          ? decode(tools, name, call.function.arguments)
-          : 'ONE_ACTION_PER_OBSERVATION';
+      let outcome = choice.rejected;
+      if (name === 'swipe' && swipeRequest && single.start && outcome === 'TOOL_UNAVAILABLE')
+        outcome = 'SWIPE_LIMIT_REACHED';
       let description = name, dispatchKey = 'action';
       let verifiedPause: { tapped: boolean; evidence: string } | undefined;
+      let receipt: SkillReceipt | undefined;
       let attemptedInput: InputTarget | undefined;
       if (tryAlternative && visualMiss) visualMiss.tryAlternative = false;
+      // The two enums alone would allow the version of a different skill.
+      // Authorize the exact pair in this turn's final (possibly trimmed) offer.
+      const skill = name === 'run_skill' && !outcome
+        ? prompt.skills.find(item => item.id === a.skillId && item.version === a.skillVersion) : undefined;
+      if (!outcome && name === 'run_skill' && !skill) outcome = 'INVALID_ARGUMENTS';
       if (!outcome) {
-        const a = JSON.parse(call.function.arguments);
         if (name === 'swipe') dispatchKey = a.direction;
-        let finishView: View | undefined;
-        if (searchRequest && (name === 'finish' || name === 'finish_visual')) {
-          finishView = await observe(device, bounded);
-          screenAvailable(finishView);
+        if (searchRequest && ending && finishView) {
           if (!searchEvidence) return incompleteSearch(finishView, searchRequest);
           const current = finishView.app === searchEvidence.app ? searchField(finishView) : undefined;
           const lastWasSearch = lastDispatch === JSON.stringify([searchEvidence.app, 'verifiedSearch', searchEvidence.query]);
-          if (searchRequest.firstResult && (current || lastWasSearch) && (!current ||
-            current.value !== searchEvidence.query || firstSearchResult(finishView, current) !== searchEvidence.first)) {
+          const header = searchStart && searchResultHeader(finishView, searchStart, searchEvidence.query);
+          if ((current || lastWasSearch) && (!header || (searchRequest.firstResult
+            ? firstSearchResult(finishView, header) !== searchEvidence.first
+            : !header.editable && !searchResultMarker(finishView, searchStart!, searchEvidence.query)))) {
             const failure = { reason: 'SEARCH_RESULTS_UNVERIFIED' as const, actual: current?.value };
-            return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(searchRequest, failure, language), modelCalls };
+            return { status: 'needs_review', reason: failure.reason, answer: searchFailureMessage(searchRequest, failure, language), modelCalls: loop.modelCalls };
           }
           if (searchEvidence.first && (!a.message.includes(searchEvidence.first) || !a.message.includes(searchEvidence.query)))
             a.message = lastWasSearch ? searchReport(searchEvidence, language) : a.message + '\n' + searchReport(searchEvidence, language);
@@ -427,30 +511,47 @@ export async function runConversation(
         const hit = name === 'tap_visual' ? topControlAt(view, requestedPoint) : undefined;
         const icon = hit && icons.get(hit);
         const visualTarget = icon ?? requestedPoint;
-        const pending = pendingSearchSubmit;
+        const queryEdit = goals.inputs.pendingSearch;
+        const pending = pendingSearchSubmit ?? (queryEdit && { app: queryEdit.before.app, query: queryEdit.text });
         let queryView: View | undefined;
+        let queryButton: Control | undefined;
         let checkTarget = screenAvailable;
         if (pending) {
-          if (name === 'finish' || name === 'finish_visual') {
-            const fresh = finishView ?? await observe(device, bounded);
-            screenAvailable(fresh);
-            return incompleteSearch(fresh.app === pending.app ? fresh : undefined, { query: pending.query, firstResult: false });
-          }
-          const currentForm = view.app === pending.app && searchForm(view);
-          const submit = currentForm && matchingControls(view, currentForm.submit)[0];
+          const field = view.app === pending.app && searchField(view);
+          const buttons = field && submitButtons(view, field);
+          const submit = buttons && buttons.length === 1 && buttons[0];
           const point = name === 'tap_visual' ? visualTarget : name === 'tap' ? visual : undefined;
           if (submit && ((name === 'tap' && target?.node === submit) ||
             (point && containsPoint(submit.bounds, pointInView(view, point))))) {
+            if (queryEdit?.submitted) return unmetGoal(view)!;
             // Other controls, including matching suggestions, can still repair the query.
             checkTarget = fresh => {
               screenAvailable(fresh);
               queryView = fresh.app === pending.app ? fresh : undefined;
-              if (!queryView || searchField(queryView)?.value !== pending.query) throw Error('SEARCH_NOT_SUBMITTED');
+              const input = queryView && searchField(queryView);
+              const buttons = input && submitButtons(fresh, input);
+              if (!input || buttons?.length !== 1 ||
+                  (input.value !== pending.query && (pendingSearchSubmit || input.value !== undefined)))
+                throw Error('SEARCH_NOT_SUBMITTED');
+              queryButton = buttons[0];
             };
           }
         }
-        if (name === 'swipe' && a.note?.trim()) notes.add(a.note.trim());
-        if (name === 'inspect_screen') description = localizedText('inspect');
+        const deferVisualSubmit = () => queryView && queryButton && goals.inputs.selected(queryView, queryButton);
+        if (ending) {
+          const fresh = finishView ?? view;
+          const hits = target && matchingControls(fresh, target.selector);
+          const unmet = unmetGoal(fresh, hits?.length === 1 ? hits[0] : undefined);
+          if (unmet) return unmet;
+        }
+        const citesReceipt = name === 'finish' && (a.evidence === 'lastSkill' || a.evidence === 'foreground');
+        if (citesReceipt && asksBluetoothState(request) &&
+          !(skillEvidence && typeof workflows.last?.bluetooth === 'boolean'))
+          return partial('BLUETOOTH_STATE_UNVERIFIED', localizedText('bluetoothUnknown'));
+        const skillLabel = skill?.id.startsWith('script:') ? skill.title.slice(0, 80) :
+          skill ? skill.id + '@' + skill.version : '';
+        if (skill) description = localizedText('runSkill', { skill: skillLabel });
+        else if (name === 'inspect_screen') description = localizedText('inspect');
         else if (name === 'pause_video_center') description = localizedText('pauseVideoCenter');
         else if (name === 'verified_search' && searchRequest)
           description = localizedText('verifySearch', { query: searchRequest.query });
@@ -474,17 +575,38 @@ export async function runConversation(
         else if (name === 'wait') description = localizedText('wait');
         activity?.(description);
         try {
-          if (name === 'report_partial') {
+          if (skill) {
+            const verifyView = guardObservation(identity, view, { kind: 'check' }, screenAvailable);
+            try {
+              receipt = await workflows.run(skill, bounded, async () => {
+                await checkDeviceLock(device);
+                verifyView(await observe(device, bounded));
+              });
+            } catch (error) {
+              // Several actions can already have reached the phone. Never
+              // fall through to the ordinary single-action retry loop.
+              const code = reason(error);
+              if (bounded.aborted || ['ACTION_OUTCOME_UNKNOWN', 'UNAUTHORIZED', 'FORBIDDEN',
+                'DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
+                throw error;
+              progress(description, code);
+              return partial(code, localizedText('skillStopped', { skill: skillLabel, code }), true);
+            }
+            outcome = 'dispatched';
+            lastDispatch = JSON.stringify(['run_skill', skill.id, skill.version]);
+            inspectTextInApp = '';
+          } else if (name === 'report_partial') {
             progress(description, 'observed');
             return partial(stopReason, a.message.trim());
           } else if (name === 'read_screen_text' || name === 'inspect_screen') {
             inspectTextInApp = view.app;
             outcome = 'observed';
           } else if (name === 'verified_search' && form && searchRequest) {
+            searchStart = searchBaseline(view, form.field);
             const evidence = await executeVerifiedSearch(device, identity, view, searchRequest, bounded);
             if ('reason' in evidence) {
               progress(description, evidence.reason);
-              return { status: 'needs_review', reason: evidence.reason, answer: searchFailureMessage(searchRequest, evidence, language), modelCalls };
+              return { status: 'needs_review', reason: evidence.reason, answer: searchFailureMessage(searchRequest, evidence, language), modelCalls: loop.modelCalls };
             }
             confirmInput(view, form.input, evidence.query);
             searchEvidence = { ...evidence, app: view.app };
@@ -498,7 +620,8 @@ export async function runConversation(
               missingDispatches.delete(dispatchKey);
               const missed = missingDispatches.values().next().value;
               if (missed) return partial(missed.outcome);
-              return incompleteLaunch(view.app) ?? { status: 'succeeded', answer: searchReport(evidence, language), modelCalls };
+              return unmetGoal(goals.pendingEvidence ? await recheck(view) : view) ??
+                { status: 'succeeded', answer: searchReport(evidence, language), modelCalls: loop.modelCalls };
             }
           } else if (name === 'pause_video_center' && player) {
             verifiedPause = await pauseVideoCenter(device, identity, view, player.key, bounded);
@@ -520,7 +643,7 @@ export async function runConversation(
               guardObservation(identity, view, scope, checkTarget)(fresh);
               const livePoint = tap ? { ...visualTarget, bounds: icon ? hit?.bounds : undefined } : undefined;
               await executeImageTarget(device, identity, fresh, anchor, tap, bounded, livePoint);
-              await record(
+              if (!tap || !deferVisualSubmit()) await record(
                 recordStep(fresh, {
                   action: tap ? 'tapImage' : 'checkImage',
                   label: label.slice(0, 100),
@@ -529,7 +652,7 @@ export async function runConversation(
               );
               if (!tap) {
                 progress(description, 'observed');
-                return { status: 'succeeded', answer: label, modelCalls };
+                return { status: 'succeeded', answer: label, modelCalls: loop.modelCalls };
               }
               lastDispatch = signature;
               inspectTextInApp = view.app;
@@ -546,7 +669,7 @@ export async function runConversation(
               const fresh = await observe(device, bounded);
               guardObservation(identity, view, { kind: 'check' }, checkTarget)(fresh);
               await executeTextTarget(device, identity, fresh, visual.text, 'tap', bounded, recognizeText);
-              await record(recordStep(fresh, command));
+              if (!deferVisualSubmit()) await record(recordStep(fresh, command));
               lastDispatch = signature;
               outcome = 'dispatched';
             }
@@ -566,6 +689,10 @@ export async function runConversation(
             } else if (!a.message.trim()) outcome = 'EMPTY_MESSAGE';
             else {
               if (name === 'finish') {
+                // Older clients used foreground after a workflow. In either
+                // case a verified switch reading takes precedence over prose.
+                if (skillEvidence && citesReceipt && typeof workflows.last?.bluetooth === 'boolean')
+                  a.message = localizedText(workflows.last.bluetooth ? 'bluetoothOn' : 'bluetoothOff');
                 if (visual)
                   await executeTextTarget(device, identity, fresh, visual.text, 'check', bounded, recognizeText);
                 const command = visual
@@ -579,7 +706,7 @@ export async function runConversation(
                 status: name === 'finish' ? 'succeeded' : 'needs_review',
                 replyRequested: name === 'ask_user',
                 answer: a.message.trim(),
-                modelCalls,
+                modelCalls: loop.modelCalls,
               };
             }
           } else {
@@ -587,6 +714,7 @@ export async function runConversation(
               target, captured, native, page, pixels, checkTarget, lastDispatch,
             });
             outcome = result.outcome;
+            if (name === 'swipe' && outcome === 'dispatched' && a.note?.trim()) notes.add(a.note.trim());
             if (result.matches) {
               progress(description, outcome);
               return partial(outcome, localizedText('ambiguousApp', {
@@ -595,6 +723,8 @@ export async function runConversation(
             }
             if (outcome === 'observed') description = localizedText('verifyExistingInput');
             pendingInput = result.pendingInput;
+            if (attemptedInput && target && (outcome === 'dispatched' || outcome === 'observed'))
+              goals.inputs.defer({ before: view, field: target.node, selector: target.selector, text: a.text }, searchInstruction, true);
             pendingLaunch = result.pendingLaunch;
             labelsBeforeSwipe = result.priorLabels;
             if (result.signature) lastDispatch = result.signature;
@@ -603,8 +733,8 @@ export async function runConversation(
               if (standaloneHome) {
                 bounded.throwIfAborted();
                 progress(description, 'observed');
-                return incompleteLaunch(lastHomeApp) ??
-                  { status: 'succeeded', answer: localizedText('returnedHome'), modelCalls };
+                return unmetGoal(goals.pendingEvidence ? await recheck(view) : view) ??
+                  { status: 'succeeded', answer: localizedText('returnedHome'), modelCalls: loop.modelCalls };
               }
             }
           }
@@ -616,12 +746,12 @@ export async function runConversation(
             let current;
             try { current = visibleSwipeItem(await observe(device, bounded), single.start); }
             catch { signal.throwIfAborted(); }
-            return { status: 'needs_review', reason: code, modelCalls,
+            return { status: 'needs_review', reason: code, modelCalls: loop.modelCalls,
               answer: localizedText('swipeReceiptLost') + (current ? localizedText('currentlyReading', { text: current }) : '') };
           }
           if (code === 'COMMENT_PANEL_STILL_OPEN' || code === 'COMMENT_CLOSE_UNCONFIRMED') {
             progress(description, code);
-            return { status: 'needs_review', reason: code, modelCalls,
+            return { status: 'needs_review', reason: code, modelCalls: loop.modelCalls,
               answer: localizedText(code === 'COMMENT_PANEL_STILL_OPEN' ? 'commentsStillOpen' : 'commentCloseUnconfirmed') };
           }
           if (code === 'SEARCH_NOT_SUBMITTED' && pending) {
@@ -632,7 +762,7 @@ export async function runConversation(
             ['VIDEO_PAUSE_UNCONFIRMED', 'STALE_OBSERVATION', 'SCREENSHOT_GEOMETRY_MISMATCH', 'INVALID_PNG', 'FOREGROUND_WINDOW_AMBIGUOUS'].includes(code)) {
             progress(description, code);
             return {
-              status: 'needs_review', reason: code, modelCalls,
+              status: 'needs_review', reason: code, modelCalls: loop.modelCalls,
               answer: localizedText(code === 'VIDEO_PAUSE_UNCONFIRMED' ? 'pauseUnconfirmed' : 'playerUnverified'),
             };
           }
@@ -671,25 +801,22 @@ export async function runConversation(
         }
       }
       progress(description, outcome!);
-      rememberDecision(
-        history,
-        screen,
-        reply,
-        reply.tool_calls.map(() => JSON.stringify({ outcome, verifiedPause })),
-        decide.contextBytes,
-      );
+      choice.commit({ outcome: outcome!, verifiedPause, skill: receipt });
       if (outcome === 'SWIPE_LIMIT_REACHED') {
         if (wrappingUp || tracker.stalled())
           return partial(outcome, localizedText('followUpUnconfirmed', { answer: single.report?.answer ?? '' }).trim());
         continue;
       }
-      if (single.report && outcome === 'dispatched' && name !== 'wait') single.followed = true;
+      if (single.report && outcome === 'dispatched' && name !== 'wait' && name !== 'swipe') single.followed = true;
       if (attemptedInput && (outcome === 'dispatched' || outcome === 'observed')) {
         confirmInput(view, attemptedInput.selector, attemptedInput.text);
         if (outcome === 'observed') blocker = missingDispatches.values().next().value;
       }
       if (wrappingUp) return partial(stopReason);
       if (outcome === 'dispatched' && name !== 'wait') {
+        // A later phone action can invalidate a workflow's final state.
+        // Keep the receipt as history, but withdraw it as current evidence.
+        skillEvidence = !!receipt;
         if (name !== 'home') lastHomeApp = undefined;
         // A navigation action can prepare a retry. Only the matching gesture clears a missed swipe.
         missingDispatches.delete('action');
@@ -701,10 +828,14 @@ export async function runConversation(
         if (outcome === 'INPUT_TARGET_CHANGED') blocker.replacedField = attemptedInput;
         if (name === 'tap_visual' && outcome === 'VISUAL_TARGET_UNCLEAR')
           blocker.previousVisualTargets = new Set([...targets.values()].map(t => JSON.stringify(t.selector)));
-        if (!['INPUT_NOT_VERIFIED', 'INPUT_ALREADY_ATTEMPTED', 'APP_NOT_FOREGROUND', 'APP_LAUNCH_ALREADY_ATTEMPTED'].includes(outcome!) &&
-          ['swipe', 'tap', 'tap_visual', 'input_text', 'back', 'launch_app', 'open_app_by_name', 'home', 'dismiss_keyboard'].includes(name))
+        if (!['INPUT_NOT_VERIFIED', 'INPUT_ALREADY_ATTEMPTED', 'SWITCH_STATE_UNVERIFIED', 'APP_NOT_FOREGROUND', 'APP_LAUNCH_ALREADY_ATTEMPTED'].includes(outcome!) &&
+          ((name === 'run_skill' && !workflows.last) ||
+            ['swipe', 'tap', 'tap_visual', 'input_text', 'back', 'launch_app', 'open_app_by_name', 'home', 'dismiss_keyboard'].includes(name)))
           missingDispatches.set(dispatchKey, blocker);
-        if (
+        // The cited result became stale during the decision. Read the new
+        // page's controls first without replaying the navigation or forcing OCR.
+        if (name === 'finish' && outcome === 'STALE_OBSERVATION') inspectTextInApp = '';
+        else if (
           name !== 'input_text' && (name !== 'swipe' || sendImage || !tappable.length) &&
           (outcome === 'NO_PROGRESS' || isTargetUnavailable(outcome!) || isTransientObservation(outcome!))
         )
@@ -731,7 +862,7 @@ export async function runConversation(
     return {
       status: code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'needs_review' : 'failed',
       reason: code,
-      modelCalls,
+      modelCalls: loop.modelCalls,
     };
   }
 }

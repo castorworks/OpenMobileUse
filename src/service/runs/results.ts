@@ -1,5 +1,5 @@
 import { reason } from '../../execution/observation.js';
-import type { RecordedStep } from '../../automation/recording/step.js';
+import type { PortableStep } from '../../automation/runner.js';
 import type { ArtifactStore } from '../../storage/artifact-store.js';
 import type { Artifact, RunData, RunRow, RunResult as Result, RunStore } from '../../storage/run-store.js';
 import type { DeviceRegistry } from '../devices/registry.js';
@@ -36,17 +36,26 @@ export class RunResults {
     });
   }
 
-  confirm(row: RunRow, job: Job, step: RecordedStep) {
+  confirm(row: RunRow, job: Job, step: PortableStep) {
+    this.confirmSteps(row, job, [step]);
+  }
+
+  // A verified workflow must be replayable in full, including any paired
+  // navigation markers. Never publish a prefix if recording fails midway.
+  confirmSteps(row: RunRow, job: Job, steps: readonly PortableStep[]) {
     try {
       this.data.transaction(() => {
-        this.data.db.prepare(`
+        const insert = this.data.db.prepare(`
           INSERT INTO service_confirmed_steps (runId,sequence,body)
           SELECT ?,COALESCE(MAX(sequence),0)+1,? FROM service_confirmed_steps WHERE runId = ?
-        `).run(row.id, JSON.stringify(step), row.id);
-        if (job.conversation) {
-          this.resources.recordConversationStep?.({
-            id: job.conversation.id, turn: job.conversation.turn, runId: row.id, step,
-          });
+        `);
+        for (const step of steps) {
+          insert.run(row.id, JSON.stringify(step), row.id);
+          if (job.conversation) {
+            this.resources.recordConversationStep?.({
+              id: job.conversation.id, turn: job.conversation.turn, runId: row.id, step,
+            });
+          }
         }
       });
     } catch {
@@ -56,7 +65,7 @@ export class RunResults {
 
   async publishAndFinish(row: RunRow, result: Result) {
     const steps = this.data.db.prepare('SELECT body FROM service_confirmed_steps WHERE runId = ? ORDER BY sequence')
-      .all(row.id).map((item) => json<RecordedStep>(String(item.body)));
+      .all(row.id).map((item) => json<PortableStep>(String(item.body)));
     const hasRecording = this.data.db.prepare(`
       SELECT 1 FROM service_artifacts WHERE runId = ? AND json_extract(metadata,'$.kind') = 'recording'
     `).get(row.id);

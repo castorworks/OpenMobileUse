@@ -1,0 +1,42 @@
+// Contract between the turn coordinator and a model adapter. No device or provider dependencies.
+type Call = { id: string; type: 'function'; function: { name: string; arguments: string } };
+export interface Reply {
+  role: 'assistant';
+  content: string | null;
+  reasoning_content?: string;
+  tool_calls: Call[];
+}
+export type Message =
+  | Reply
+  | { role: 'user' | 'system'; content: string }
+  | {
+      role: 'user';
+      content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
+    }
+  | { role: 'tool'; content: string; tool_call_id: string };
+export interface Tool {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: {
+      type: 'object';
+      properties: Record<
+        string,
+        | { type: 'string'; enum?: string[]; maxLength?: number; pattern?: string }
+        | { type: 'integer'; enum: number[] }
+        | { type: 'number'; minimum: 0; maximum: 1 }
+      >;
+      required: string[];
+      additionalProperties: false;
+    };
+  };
+}
+export interface Decide {
+  (messages: Message[], tools: Tool[], deadline: number, count: () => void, options?: InferenceOptions): Promise<Reply>;
+  contextBytes?: number;
+}
+
+export type PromptImage = { url: string; text: string; width: number; height: number };
+
+export type InferenceOptions = { observationIdInInput?: boolean };

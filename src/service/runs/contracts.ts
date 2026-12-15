@@ -1,5 +1,6 @@
 import type { ModelProfile } from '../../ai/models/chat.js';
-import type { RecordedStep } from '../../automation/recording/step.js';
+import type { PortableStep } from '../../automation/runner.js';
+import type { SkillCandidate } from '../../automation/workflows/catalog.js';
 import type { Platform } from '../../devices/types.js';
 import type { RunData, RunKind, RunRow, TerminalStatus } from '../../storage/run-store.js';
 import type { NativeDriverOptions, ServiceDevice, ServiceDrivers } from '../devices/drivers.js';
@@ -21,13 +22,17 @@ type ConversationLink = {
   remainingSteps?: number;
 };
 export interface RunResources {
+  chatSkills?(principal: ServicePrincipal, platform: Platform): {
+    discover(query: string): Promise<SkillCandidate[]>;
+    resolve(candidate: SkillCandidate): Promise<unknown>;
+  } | undefined;
   resolveSkill?(id: string, version: number, platform: Platform): Promise<unknown>;
   resolveScript?(principal: ServicePrincipal, id: string, etag?: string): unknown;
   scriptTitle?(principal: ServicePrincipal, id: string): string;
   beginConversation?(principal: ServicePrincipal, request: RunRequest, runId: string): ConversationLink;
   conversationDialogue?(principal: ServicePrincipal, id: string, turn: number, contextBytes?: number):
     NonNullable<ConversationLink['dialogue']>;
-  recordConversationStep?(item: { id: string; turn: number; runId: string; step: RecordedStep }): void;
+  recordConversationStep?(item: { id: string; turn: number; runId: string; step: PortableStep }): void;
   completeConversation?(item: {
     id: string; turn: number; runId: string; status: TerminalStatus;
     answer?: string; reason?: string; replyRequested?: boolean;

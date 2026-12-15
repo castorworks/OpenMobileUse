@@ -21,6 +21,9 @@ export function singleSwipeRequest(instruction: string) {
       /^\s*(?:或|到|至|or\b|to\b)\s*(?:[两二三\d]|tw[oi])/i.test(tail)) return;
   if (!/^(?:只|仅|最多)/.test(m[0]) && /(?:再|接着|继续)\s*(?:向上|上)滑(?:动)?\s*(?:[两二三四五多\d]|若干)次/.test(tail)) return;
   const remainder = prefix + ' ' + tail;
+  // A requested sequence of different gestures needs the ordinary tool set.
+  if (/(?:^|[，,。；;\s])(?:再|然后|接着|随后|并)\s*再?(?:向|往|朝)?[下左右](?:滑|划|滚动)|\b(?:and|then)\s+(?:swipe|scroll)\s+(?:down|left|right)\b/i.test(tail))
+    return;
   const compare = /换片|换了|换到|换没换|换视频|切换|下一条|同一|作品|新视频|原视频|视频.{0,5}[换变]|作者|标题|\b(?:videos?|items?|titles?|captions?|authors?|creators?|clip|changed)\b/i.test(remainder);
   const needsChange = /(?:必须|务必).{0,8}(?:换|切)|(?:切换到|换到|切到|进入)下一(?:条|个)|停在新(?:作品|视频)|\b(?:must (?:change|switch)|go to the next)\b/i.test(remainder) &&
     !/是否|有没有|如果|若|仍是|还是同一|\b(?:whether|if)\b/i.test(remainder);
@@ -92,24 +95,28 @@ export function unverifiedSwipe(request: Request) {
 
 export async function verifySingleSwipe(device: StepDevice, start: SwipeStart, request: Request,
   first: View, signal: AbortSignal) {
+  signal.throwIfAborted();
   const checks: RecordedStep[] = [];
   const gesture = request.anyDirection ? '已滑动一次' : '已上滑一次';
   if (!request.compare) return { view: first, checks, result: { status: 'succeeded',
     answer: request.english ? 'The phone acknowledged one swipe.' : gesture + '，已收到手机回执。' } };
   let previous: Item | undefined;
-  for (let i = 0; i < 4; i++) {
+  // A transient read can erase the first observation of an incoming item.
+  // Reserve two more reads only for outcomes that would still need review.
+  const normalReads = 4, maxReads = normalReads + 2;
+  for (let i = 0; i < maxReads; i++) {
     if (i) await sleep(220, undefined, { signal });
     try {
       const view = i ? await device.snapshot() : first;
       signal.throwIfAborted();
-      if (view.app !== start.app || view.window !== start.window || view.windowIdentity !== start.windowIdentity) break;
       screenAvailable(view);
+      if (view.app !== start.app || view.window !== start.window || view.windowIdentity !== start.windowIdentity) break;
       const fields = itemFields(view), item = values(fields);
       const outcome = comparison(start.item, item);
       const stable = previous && item.title === previous.title && item.author === previous.author;
       previous = item;
       // Give an outgoing card time to leave, even if the first two reads still show it.
-      if (!outcome || !stable || (outcome === 'same' && i !== 3)) continue;
+      if (!outcome || !stable || (outcome === 'same' && i + 1 < (request.needsChange ? maxReads : normalReads))) continue;
       for (const node of [fields.title, fields.author]) {
         if (!node) continue;
         const selector = uniqueSelector(view, node);
@@ -126,7 +133,7 @@ export async function verifySingleSwipe(device: StepDevice, start: SwipeStart, r
     } catch (error) {
       signal.throwIfAborted();
       previous = undefined;
-      if (!isTransientObservation(reason(error))) break;
+      if (!isTransientObservation(reason(error))) throw error;
     }
   }
   return { view: first, checks, result: unverifiedSwipe(request) };

@@ -14,6 +14,8 @@ For older services without an idle shutdown endpoint, the workbench verifies the
 2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. Reply in the same chat when the model asks a question, or select **Stop** while a task is running.
 3. Select **Scripts** on the left to open **Scripts and skills**, import a script JSON file, or run a saved script or skill.
 
+Chat can [select workflows automatically](skills.md#use-a-workflow-in-chat). Try “Check Bluetooth and return to Settings” or “Run my script 'Morning check'” for a saved recording. Execution details show which workflow ran.
+
 If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed. When a device has actions that still need review, refresh its screen, then use connection diagnostics to confirm the current state against the phone. Stopping a run prevents further actions from being scheduled. The service still waits for acknowledgments from actions it already sent.
 
 ## Workbench settings
@@ -31,6 +33,8 @@ The service sends the task, foreground app, and a summary of visible controls to
 Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
 
 After three consecutive actions or waits with no visible change, the service prompts the model to try another route. After five, the turn can only verify the result, summarize progress or ask you for help.
+
+**Result unconfirmed** means an action was sent but the service could not verify its effect. Check the phone before retrying to avoid repeating the action. **Turn incomplete** flags unfinished steps. The service checks again for delayed app launches, edits and switch changes. If a search field becomes a static label, the service can verify the exact query alongside stable new results or a no-results notice. Suggestions and search history alone cannot confirm a search.
 
 To open an app by name, the service matches the name locally against the phone’s list of installed apps. If several apps share a name, reply with the package or bundle ID. Some devices return only identifiers. The service recognizes a few common aliases on these devices. If the name cannot be matched, supply the ID or show the app icon on the home screen. A confirmed launch is recorded using its identifier.
 

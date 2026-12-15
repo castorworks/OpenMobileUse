@@ -25,7 +25,7 @@ flowchart LR
 | `src/storage/run-store.ts`, `src/storage/api-data.ts`, `src/storage/artifact-store.ts` | Stores runs, events, conversations and scripts in SQLite. Publishes and expires files. |
 | `src/execution/executor.ts`, `src/execution/step-model.ts` | Shares preflight checks, target resolution and execution across chat, manual actions and scripts. |
 | `src/skills/` | Binds device skills to a driver session and evaluates screen state. |
-| `src/automation/workflows/` | Resolves and expands versioned workflows before queuing. |
+| `src/automation/workflows/` | Discovers versioned workflows and expands them before queuing manual runs or after model selection in chat. |
 | `src/ai/conversation/conversation.ts`, `src/ai/conversation/goal-verifier.ts` | Coordinates screen reads, context budgeting, decisions and verification. A requested app launch requires observing the target in the foreground. |
 | `src/service/devices/drivers.ts` | Manages device adapters, the Appium lifecycle, and session ports in the service process. |
 | Core | Reuses `compileCommandStep`, `compileScript`, `executeRound`, `runConversation`, `captureView`, and diagnostic probes. Operates independently of HTTP, Electron, and storage. |
@@ -83,7 +83,7 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 | `diagnose` | Empty object | Toolchain, `probes`, `controllable`, and a summary of actions awaiting review. |
 | `step` | `step`, `observationId?`, `conversationId?`, `conversationETag?` | Action result and verification. Confirmed actions can be added to the specified conversation recording. |
 | `script` | Choose `script`, `scriptId` with optional `scriptETag`, or `skillId` with `skillVersion`. `repeat` is optional. | Results for each round, step indices in the resolved script, `failedStep`, and the reason. |
-| `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?` | `conversationId`, turn, `answer`, `replyRequested`, `modelCalls`, and the confirmed recording. Omitting the conversation ID creates a conversation. |
+| `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?` | `conversationId`, turn, `answer`, `replyRequested`, `modelCalls`, and the confirmed recording. Omitting the conversation ID creates a conversation. With `scripts:read` the model can select [matching workflows](skills.md#use-a-workflow-in-chat). |
 | `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Original task checkpoints, evidence, results for each round, and failure reasons. |
 
 A capture with `blockedReason` is read-only. Disable ordinary actions even when it has a stable `observationId` until a new capture allows them. Use `screenState` and `availableSkills` to determine whether to offer screen preparation. Submit `kind: "step"` with only `{"step":{"action":"ensureDeviceReady"}}` in `input`. The service checks the current state again before dispatch. Refresh the capture after preparation.

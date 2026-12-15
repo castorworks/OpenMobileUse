@@ -25,7 +25,7 @@ flowchart LR
 | `src/storage/run-store.ts`、`src/storage/api-data.ts`、`src/storage/artifact-store.ts` | 在 SQLite 中保存运行、事件、对话和脚本，管理文件发布、过期与清理。 |
 | `src/execution/executor.ts`、`src/execution/step-model.ts` | 对话、手动操作和脚本共用写入前检查、控件定位和动作执行。 |
 | `src/skills/` | 将设备技能绑定到驱动会话，判断屏幕状态。 |
-| `src/automation/workflows/` | 解析指定版本的业务技能，在入队前展开工作流。 |
+| `src/automation/workflows/` | 发现并解析版本化业务技能。手动提交时在入队前展开，对话中在模型选定后展开。 |
 | `src/ai/conversation/conversation.ts`、`src/ai/conversation/goal-verifier.ts` | 组织画面读取、上下文裁剪、模型决策和结果核对。请求启动的目标应用需要出现在前台才能确认成功。 |
 | `src/service/devices/drivers.ts` | 在服务进程下管理设备适配器、Appium 生命周期和会话端口。 |
 | 现有核心 | 复用 `compileCommandStep`、`compileScript`、`executeRound`、`runConversation`、`captureView` 和诊断探针。保持与 HTTP、Electron 和存储无关。 |
@@ -83,7 +83,7 @@ flowchart LR
 | `diagnose` | 空对象 | 工具链、`probes`、`controllable` 和待确认动作摘要。 |
 | `step` | `step`、`observationId?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可将已确认的操作加入指定对话的录制。 |
 | `script` | 从 `script`、`scriptId`、`skillId` 加 `skillVersion` 中选择一种。引用脚本时可用 `scriptETag` 指定内容。可传 `repeat`。 | 每轮结果、展开后的脚本步骤索引、`failedStep` 和原因。 |
-| `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。 |
+| `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。具备 `scripts:read` 时，模型可选择[匹配的业务技能](skills.md#在对话中使用技能)。 |
 | `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
 
 截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用常规操作，直到取得允许操作的新画面。可根据 `screenState` 和 `availableSkills` 判断是否提供准备设备的入口。提交 `kind: "step"`，`input` 只传 `{"step":{"action":"ensureDeviceReady"}}`。服务会在派发前重新核对当前状态。准备完成后重新采集画面。

@@ -2,6 +2,23 @@
 
 English · [简体中文](zh-CN/skills.md)
 
+## Use a workflow in chat
+
+Try “Check whether Bluetooth is on and return to Settings” in desktop or CLI chat. The service matches the request and phone platform to installed workflows. The model can select `omu.bluetooth@1`, which reads Bluetooth state and returns to Settings. The model receives the result and a fresh phone observation before deciding how to proceed. It can still use individual actions such as taps and swipes.
+
+| Layer | Responsibility | Control |
+| --- | --- | --- |
+| L1 device capabilities | Readiness, lock state and platform drivers | The host calls these inside the device session. |
+| L2 individual actions | Tap, type, swipe, launch an app | The model chooses a tool offered for this view. The executor validates the action. |
+| L3 workflows | Versioned workflows and saved scripts | The model selects a candidate with `run_skill`. The service resolves, executes and records it. |
+
+- Discovery requires `scripts:read`. Chat still works without that permission. The service matches only the latest user message against IDs, titles, keywords and descriptions. It offers up to five compatible candidates, using the latest compatible version per ID. Name a version such as `omu.bluetooth@1` to pin it.
+- To replay a personal script, say “Run my script 'Morning check'”. Only active, compatible scripts owned by your account qualify. If titles collide, specify `run script:<script UUID>`. Ordinary requests do not send your script library to the model.
+- Candidate summaries sent to the model contain the ID, version, title and optional description. Only a selected workflow is expanded and compiled. The model cannot supply arbitrary steps. The service rechecks permissions, the root manifest fingerprint or script revision, and the phone observation. It reuses the chat session, device lock, cancellation signal and timeout.
+- Each workflow can run once per turn. A failed workflow stops execution. Completed phone actions cannot be rolled back automatically. With recording enabled, a successful workflow is saved as self-contained steps for the current platform. Replay does not require the original workflow file. Agent tasks retain their own restricted tools.
+
+Chat lets the model decide whether to use a workflow. For deterministic execution, use the manual controls below.
+
 ## Prepare a phone
 
 The workbench, CLI and HTTP API use the same device skills. Each capture reports display power and lock status in `screenState` and the driver's interfaces in `availableSkills`. Actions still check the current screen, lock state and sensitive controls.
@@ -38,6 +55,8 @@ On the service host, save the following UTF-8 file as `demo.settings@1.json` und
   "id": "demo.settings",
   "version": 1,
   "title": "Open Settings from Home",
+  "description": "Return to the phone's home screen, then open system settings.",
+  "keywords": ["open settings from home", "launch settings from the home screen"],
   "platforms": ["android", "harmony", "ios"],
   "steps": [
     { "action": "goHome" },
@@ -48,6 +67,7 @@ On the service host, save the following UTF-8 file as `demo.settings@1.json` und
 
 - Use the filename `<id>@<version>.json`. IDs start with a lowercase letter and allow up to 64 lowercase letters, digits, dots, underscores and hyphens. The `omu.` prefix is reserved. Use an integer version from 1 to 2147483647. Publish changes under a new version.
 - Each step can be a [script action](cli.md#scripts-and-conditional-waits) or a reference to an exact skill version. Use `platforms` on a step to limit it to selected phones. Omit transient observation tokens, nested commands and host code. Preserve checks such as `inApp` when reusing verified recorded steps.
-- The service resolves dependencies for the selected phone and compiles the workflow before queuing. It rejects cycles, incompatible platforms and invalid steps. Limits are 1 MiB per file, 4 MiB across references, eight levels and 1,000 expanded steps. Accepted jobs retain their expanded steps even when the files change.
+- Optional `description` (up to 240 characters) and `keywords` (1–12 terms up to 48 characters each) improve matching. Describe all effects. Older manifests still match by ID and title. Install only trusted workflows. Titles and descriptions can reach the configured model.
+- For manual runs the service resolves dependencies for the selected phone and compiles the workflow before queuing. It rejects cycles, incompatible platforms and invalid steps. Limits are 1 MiB per file, 4 MiB across references, eight levels and 1,000 expanded steps. Accepted jobs retain their expanded steps even when the files change. In chat, dependencies are read at invocation time. Publish a new version when changing a dependency.
 
 Page through `GET /api/skills`. Submit `kind: "script"` with `input: {"skillId":"demo.settings","skillVersion":1}` to `POST /api/runs`. Listing requires `scripts:read`. Execution also requires `runs:submit` and access to the target device. Authorized users share this catalog, so keep credentials out of skill files. See [API design](api-design.md).

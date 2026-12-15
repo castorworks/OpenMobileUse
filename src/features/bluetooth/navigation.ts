@@ -55,6 +55,19 @@ export function compileBluetoothStep(step: Record<string, unknown>, index: numbe
   throw new Error('INVALID_BLUETOOTH_STEP');
 }
 
+// An embedded round trip has an explicit start and end. Never infer a
+// successful Bluetooth check from markers across unrelated phone actions.
+export function completeBluetoothTrip(steps: Step[]) {
+  const at = steps[0]?.action === 'launchApp' ? 1 : 0;
+  if (steps.length !== at + 5) return false;
+  const [home, enter, state, leave, returned] = steps.slice(at);
+  return home.action === 'waitFor' && home.target === 'settings.homeMarker' &&
+    enter?.action === 'route' && enter.name === 'settings.toBluetooth' &&
+    state?.action === 'waitFor' && state.target === 'bluetooth.pageMarker' &&
+    leave?.action === 'route' && leave.name === 'bluetooth.toSettingsHome' &&
+    returned?.action === 'waitFor' && returned.target === 'settings.homeMarker';
+}
+
 export async function waitForPage(
   device: Device,
   match: (s: Screen) => boolean,
@@ -172,7 +185,7 @@ export async function roundTrip(
         if (page === milestones[reached]) reached++;
       }
     } catch (error) {
-      const code = (error as Error).message.split(':')[0];
+      const code = reason(error);
       progress?.({ kind: 'step', name: step.action, status: code });
       steps.push({
         ...item,

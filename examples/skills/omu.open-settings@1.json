@@ -3,6 +3,8 @@
   "id": "omu.open-settings",
   "version": 1,
   "title": "Open Settings",
+  "description": "打开手机的系统设置应用。 Open the phone's Settings app.",
+  "keywords": ["打开设置", "打开手机设置", "手机设置", "系统设置", "进入设置", "设置", "设置应用", "Open Settings", "phone settings", "system settings", "go to settings", "Settings"],
   "platforms": ["android", "harmony", "ios"],
   "steps": [
     { "action": "launchApp", "app": "settings" }

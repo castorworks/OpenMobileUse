@@ -4,10 +4,107 @@ import sharp from 'sharp';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { harmonyView, xmlControls } from '../../../dist/perception/layout/native.js';
 import { compileScript, executeRound } from '../../../dist/automation/runner.js';
-import { asksToSubmitQuery, executeVerifiedSearch, firstSearchResult, requestedSearch, searchForm } from '../../../dist/features/search/verified-search.js';
+import {
+  asksToSubmitQuery, confirmedSearchResult, executeVerifiedSearch, firstSearchResult,
+  requestedSearch, searchBaseline, searchForm, searchResultHeader,
+} from '../../../dist/features/search/verified-search.js';
 
 const app = 'example.search', id = 'android:search-test';
 const request = '把搜索框里的「猫咪」改成「橘猫」再搜索，读出实际搜索词和第一条结果。';
+
+const term = '黑神话';
+function harmonyFeed({ edit = false, query = term, fieldId = '', cards = true, notice = '', listId = '' } = {}) {
+  const node = (type, bounds, text = '', children = [], attrs = {}) => ({
+    attributes: { type, bounds, text, ...attrs }, children,
+  });
+  const row = (y, labels) => node('List', `[0,${y}][1216,${y + 80}]`, '', labels.map((label, i) =>
+    node('Text', `[${i * 200},${y}][${i * 200 + 160},${y + 60}]`, label)));
+  const children = edit ? [
+    node('TextInput', fieldId ? '[176,126][844,230]' : '[176,126][876,230]', query, [],
+      { id: fieldId, hint: query ? '' : '搜索', focused: 'true' }),
+    node('Text', '[1010,130][1170,220]', '搜索'),
+  ] : [node('Text', '[176,152][970,205]', query)];
+  if (notice) children.push(node('Text', '[20,460][760,520]', notice));
+  if (cards) children.push(row(250, ['全部', '用户', '商品', '图片', '视频']), row(360, ['综合', '最新']),
+    node('WaterFlow', '[0,540][1216,2688]', '', [
+      node('Text', '[0,600][592,680]', '黑神话的剧情分析'),
+      node('Text', '[624,780][1216,960]', '聊聊黑神话的配乐'),
+    ], { id: listId }));
+  return harmonyView(node('Window', '[0,0][1216,2688]', '', children, { bundleName: app, focused: 'true' }), 0);
+}
+
+test('a static or editable query and independent new results are visible even without the original hierarchy', () => {
+  const initial = harmonyFeed({ edit: true, query: '', cards: false });
+  const baseline = searchBaseline(initial, searchForm(initial).field);
+  const confirms = view => confirmedSearchResult({ ...view, layout: undefined }, baseline, term);
+  assert.equal(confirms(harmonyFeed()), true);
+  assert.equal(confirms(harmonyFeed({ edit: true })), true);
+  assert.equal(confirms(harmonyFeed({ cards: false, notice: '暂无搜索结果' })), true);
+  assert.equal(confirms(harmonyFeed({ cards: false })), false);
+  assert.equal(confirms(harmonyFeed({ edit: true, cards: false })), false);
+  assert.equal(confirms({ ...harmonyFeed(), app: 'example.other' }), false);
+  assert.equal(confirms(harmonyFeed({ query: term + '悟空' })), false);
+  assert.equal(confirms(harmonyFeed({ edit: true, query: '其他词' })), false);
+  const wrong = harmonyFeed({ edit: true, query: '旧词' });
+  wrong.controls.push(harmonyFeed().controls.find(c => c.labels.includes(term)));
+  assert.equal(confirms(wrong), false);
+  for (const notice of ['搜索历史', '搜索建议', '推荐搜索']) assert.equal(confirms(harmonyFeed({ notice })), false);
+  for (const listId of ['searchSuggestions', 'search_sug_list', 'history', 'recommendations'])
+    assert.equal(confirms(harmonyFeed({ listId })), false);
+  const old = harmonyFeed({ edit: true, query: '旧词' });
+  assert.equal(confirmedSearchResult(harmonyFeed(), searchBaseline(old, searchForm(old).field), term), false);
+  const result = harmonyFeed();
+  assert.equal(firstSearchResult(result, searchResultHeader(result, baseline, term)), undefined);
+});
+
+test('verifiedSearch replay checks a static query twice without retyping or submitting twice', async () => {
+  const script = await compileScript({ platform: 'harmony', steps: [
+    { inApp: app, action: 'verifiedSearch', query: term, firstResult: false },
+  ] }, 'harmony');
+  for (const mode of ['tap', 'replaced', 'auto', 'auto-unverified']) {
+    const actions = [];
+    let reads = 0;
+    const device = {
+      async snapshot() {
+        if (actions.includes('tap') || (actions.length && mode.startsWith('auto'))) {
+          reads++;
+          return harmonyFeed();
+        }
+        return harmonyFeed({ edit: true, query: actions.length ? term : '', cards: false,
+          fieldId: actions.length && mode === 'replaced' ? 'newId' : '' });
+      },
+      async perform(step) {
+        actions.push(step.kind);
+        if (step.kind === 'input' && ['auto-unverified', 'replaced'].includes(mode)) throw Error('INPUT_NOT_VERIFIED');
+      },
+    };
+    const result = await executeRound(device, 'harmony:fixture', { script }, new AbortController().signal);
+    assert.equal(result.status, 'succeeded', mode);
+    assert.ok(reads >= 2);
+    assert.deepEqual(actions, mode.startsWith('auto') ? ['input'] : ['input', 'tap']);
+  }
+});
+
+test('an ambiguous replacement or a newly edited value cannot trigger another write or submit', async () => {
+  for (const mode of ['wrong', 'ambiguous', 'window', 'changed']) {
+    const actions = [];
+    const device = {
+      async snapshot() {
+        if (!actions.length) return harmonyFeed({ edit: true, query: '', cards: false });
+        const v = harmonyFeed({ edit: true, query: mode === 'wrong' ? '其他词' : term, fieldId: 'newId', cards: false });
+        if (mode === 'ambiguous') v.controls.push({ ...searchForm(v).field, id: 'other' });
+        if (mode === 'window') v.window = 'new-window';
+        if (mode === 'changed') return harmonyFeed({ edit: true, cards: false, query: '新内容' });
+        return v;
+      },
+      async perform(step) { actions.push(step.kind); throw Error('INPUT_NOT_VERIFIED'); },
+    };
+    const result = await executeVerifiedSearch(device, 'harmony:fixture', await device.snapshot(),
+      { query: term, firstResult: false }, new AbortController().signal);
+    assert.equal(result.reason, 'SEARCH_NOT_SUBMITTED', mode);
+    assert.deepEqual(actions, ['input'], mode);
+  }
+});
 
 function harmonyPage(query, title, listId = 'searchResults') {
   const node = (type, id, bounds, text = '', children = []) => ({ attributes: { type, id, bounds, text }, children });
@@ -59,6 +156,38 @@ test('iOS tables and Android lists expose the same result title', () => {
   assert.equal(firstSearchResult(view, field), 'First');
   assert.equal(firstSearchResult({ ...view, layout }, field), 'First');
 });
+
+test('a static query on an iOS result page still needs a new, stable first card', async () => {
+  function iosPage(query, submitted, title) {
+    const role = submitted ? 'StaticText' : 'SearchField';
+    const layout = `<XCUIElementTypeApplication>
+      <node type="XCUIElementType${role}" visible="true" name="query" label="${query}" value="${query}" x="10" y="10" width="130" height="40"/>
+      <node type="XCUIElementTypeButton" visible="true" name="submit" label="Search" x="150" y="10" width="50" height="40"/>
+      <node type="XCUIElementTypeTable" visible="true" name="results" x="0" y="80" width="200" height="300">
+        <node type="XCUIElementTypeCell" visible="true" x="0" y="90" width="200" height="70">
+          <node type="XCUIElementTypeStaticText" visible="true" name="title" label="${title}" x="0" y="90" width="180" height="20"/>
+        </node>
+      </node></XCUIElementTypeApplication>`;
+    return { app, window: submitted ? 'results' : 'editor', width: 200, height: 400, rotation: 0,
+      controls: xmlControls('ios', layout, app, 200, 400), layout };
+  }
+  let query = 'Old', submitted = false, reads = 0;
+  const actions = [];
+  const device = {
+    snapshot: async () => iosPage(query, submitted, submitted && ++reads > 2 ? 'New title' : 'Old title'),
+    async perform(step) {
+      actions.push(step.kind);
+      if (step.kind === 'input') query = step.text;
+      if (step.kind === 'tap') submitted = true;
+    },
+  };
+  const result = await executeVerifiedSearch(device, 'ios:fixture', await device.snapshot(),
+    { query: 'New', firstResult: true }, new AbortController().signal);
+  assert.deepEqual(result, { query: 'New', first: 'New title' });
+  assert.equal(reads, 4);
+  assert.deepEqual(actions, ['input', 'tap']);
+});
+
 function page(query, title, listId = 'search_results') {
   const node = (role, name, bounds, attrs = '', children = '') =>
     `<node class="android.${role}" package="${app}" resource-id="${app}:id/${name}" bounds="${bounds}" ${attrs}>${children}</node>`;

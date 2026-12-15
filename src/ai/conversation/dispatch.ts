@@ -9,7 +9,7 @@ import { swipePreviewChanged } from '../../perception/image/matching.js';
 import { compileStep } from '../../automation/scripts/compiler.js';
 import { type singleSwipeRequest, swipeStart, verifySingleSwipe, type SwipeStart } from '../../features/video/single-swipe.js';
 import {
-  guardObservation, observationId, sameSwipeObservation, type swipeObservation,
+  guardObservation, matchingControls, observationId, sameSwipeObservation, type swipeObservation,
   type Control, type Selector, type StepDevice, type View,
 } from '../../execution/step-model.js';
 
@@ -47,7 +47,7 @@ export function nativeDispatcher(
   const observe = () => readObservation(() => device.snapshot(), bounded);
   let lastSwipePreview: Buffer | undefined;
   let lastSwipeView: ReturnType<typeof swipeObservation> | undefined;
-  const unverifiedInputs: { app: string; fieldId: string; text: string }[] = [];
+  const { inputs } = goals;
 
   async function dispatch(
     name: string, a: Record<string, string>, description: string, view: View,
@@ -92,8 +92,14 @@ export function nativeDispatcher(
       command,
     ]);
     const preview = name === 'swipe' && frame ? pixels : undefined;
-    const validate = guardObservation(identity, view, step, checkTarget);
+    let atDispatch = view;
+    const validate = guardObservation(identity, view, step, fresh => {
+      checkTarget(fresh);
+      atDispatch = fresh;
+    });
     if (limitedSwipe && single.start) return { outcome: 'SWIPE_LIMIT_REACHED' };
+    if (step.kind === 'tap' && target && goals.waitingForSwitch(view, target.node))
+      return { outcome: 'SWITCH_STATE_UNVERIFIED' };
     if (signature === lastDispatch &&
       (!swipeView || (lastSwipeView && sameSwipeObservation(lastSwipeView, swipeView))) &&
       !(preview && swipePreviewChanged(lastSwipePreview, preview)))
@@ -102,12 +108,10 @@ export function nativeDispatcher(
       if (target!.node.value === step.text) {
         validate(await observe());
         await record(recordStep(view, { action: 'check', ...target!.selector }, target!.node));
+        inputs.verified(view.app, target!.selector, step.text);
         return { outcome: 'observed', signature };
       }
-      const attempted = unverifiedInputs.some(previous =>
-        previous.app === view.app && previous.text === step.text &&
-        (!previous.fieldId || !target!.node.id || previous.fieldId === target!.node.id));
-      if (attempted) return { outcome: 'INPUT_ALREADY_ATTEMPTED' };
+      if (inputs.attempted(view.app, target!.node, step.text)) return { outcome: 'INPUT_ALREADY_ATTEMPTED' };
     }
     let home;
     const priorLabels = name === 'swipe'
@@ -148,13 +152,14 @@ export function nativeDispatcher(
     }
     lastSwipePreview = preview;
     lastSwipeView = swipeView;
-    await record(recording);
+    // A submit paired with a deferred search is recorded atomically as
+    // verifiedSearch once the result is visible, never as a bare submit.
+    const tapped = step.kind === 'tap' && target && matchingControls(atDispatch, target.selector)[0];
+    if (!(tapped && target && goals.tapped(atDispatch, tapped, target.selector)))
+      await record(recording);
+    if (step.kind === 'input') inputs.verified(view.app, step.selector, step.text);
     return { outcome: 'dispatched', signature, priorLabels, home };
   }
 
-  function suppressRepeat(input: PendingInput) {
-    unverifiedInputs.push({ app: input.before.app, fieldId: input.field.id, text: input.text });
-  }
-
-  return { dispatch, suppressRepeat };
+  return { dispatch };
 }

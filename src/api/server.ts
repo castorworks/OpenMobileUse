@@ -7,11 +7,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { bundledSkills } from '../paths.js';
 import { apiDocument, header, matchOperation, operationBody, operationIds, operationParameters } from './contract.js';
-import { ApiData, ApiError, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
+import { ApiData, ApiError, hasPermission, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
 import { localConnectionFile, localInstanceHeader } from '../service/local-connection.js';
 import { RunService, type RunServiceOptions } from '../service/runs/service.js';
 import { SkillCatalog } from '../automation/workflows/catalog.js';
 import { authorizeRun } from './access.js';
+import { discoverChatSkills, resolveChatSkill } from './chat-skills.js';
 import type { Delivery, Handler } from './routes/types.js';
 import { deviceRoutes } from './routes/device.js';
 import { runRoutes } from './routes/run.js';
@@ -111,6 +112,14 @@ export async function createApiServer(options: ApiServerOptions) {
     profiles: options.profiles,
     limits: options.limits,
     resources: {
+      chatSkills(principal, platform) {
+        const grant = grantFor(principal);
+        if (!hasPermission(grant, 'scripts:read')) return;
+        return {
+          discover: query => discoverChatSkills(data, grant, skills, platform, query),
+          resolve: candidate => resolveChatSkill(data, grant, skills, platform, candidate),
+        };
+      },
       resolveSkill: (id, version, platform) => skills.resolve(id, version, platform),
       resolveScript(principal, id, etag) {
         const grant = grantFor(principal);

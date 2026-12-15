@@ -1,6 +1,8 @@
-import type { Decide } from '../ai/models/chat.js';
+import type { Decide } from '../ai/loop/protocol.js';
 import { runAgent } from '../ai/agent/agent.js';
-import { compileBluetoothStep, isBluetoothMarker, roundTrip, type Device } from '../features/bluetooth/navigation.js';
+import {
+  compileBluetoothStep, completeBluetoothTrip, isBluetoothMarker, roundTrip, type Device,
+} from '../features/bluetooth/navigation.js';
 import { compileGuardedStep, executeGuardedStep, isGuardedAction } from './recording/recording.js';
 import { compileStep, executeScriptStep } from './scripts/compiler.js';
 import { isScriptPlatform, readScriptEnvelope, resolveScriptTarget } from './scripts/document.js';
@@ -24,12 +26,21 @@ type ScriptStep = { index: number; action: string } & (
   | { kind: 'plain'; command: Awaited<ReturnType<typeof compileStep>> }
   | { kind: 'guarded'; command: Awaited<ReturnType<typeof compileGuardedStep>> }
 );
+type BluetoothStep = ReturnType<typeof compileBluetoothStep>;
+type Segment = { kind: 'general'; steps: ScriptStep[] } | { kind: 'bluetooth'; steps: BluetoothStep[] };
+export type PortableStep = Record<string, unknown> & { action: string };
 
 function invalidStep(index: number, error: unknown) {
   return new Error('INVALID_SCRIPT_STEP: ' + index + ' ' + reason(error));
 }
 
 export async function compileScript(raw: unknown, platform: Platform) {
+  return (await prepareScript(raw, platform)).script;
+}
+
+// Resolve targets and platform variants once. A chat recording must be
+// self-contained even when the source script or skill is changed later.
+export async function prepareScript(raw: unknown, platform: Platform) {
   const source = readScriptEnvelope(raw);
   if (source.platform !== undefined && source.platform !== platform)
     throw Error('SCRIPT_PLATFORM_MISMATCH');
@@ -43,50 +54,68 @@ export async function compileScript(raw: unknown, platform: Platform) {
           throw Error('INVALID_STEP_PLATFORMS');
         if (!platforms.includes(platform)) return [];
       }
-      const guards = inApp !== undefined || reading !== undefined || screen !== undefined
-        ? { inApp, reading, screen }
-        : undefined;
-      return [{ index, command, target, guards }];
+      const guards = {
+        ...(inApp !== undefined && { inApp }),
+        ...(reading !== undefined && { reading }),
+        ...(screen !== undefined && { screen }),
+      };
+      const guarded = Object.keys(guards).length > 0;
+      const bluetooth = command.action === 'route' || (command.action === 'waitFor' &&
+        isBluetoothMarker(target) && !Object.hasOwn(source.targets ?? {}, target));
+      const resolved = bluetooth && target !== undefined ? { ...command, target }
+        : resolveScriptTarget(command, target, source.targets, platform);
+      const { action, ...options } = resolved;
+      if (typeof action !== 'string') throw Error('INVALID_STEP');
+      const launch = !guarded && action === 'launchApp' && options.app === 'settings' &&
+        Object.keys(options).length === 1;
+      return [{ index, command: { action, ...options }, guards: guarded ? guards : undefined, bluetooth, launch }];
     } catch (error) {
       throw invalidStep(index, error);
     }
   });
   if (!selected.length) throw Error('EMPTY_PLATFORM_SCRIPT');
-  const bluetooth = selected.some(
-    ({ command, target }) =>
-      command.action === 'route' ||
-      (command.action === 'waitFor' &&
-        isBluetoothMarker(target) &&
-        !Object.hasOwn(source.targets ?? {}, target)),
-  );
-  if (bluetooth) {
-    const steps = selected.map(({ index, command, target, guards }) => {
-      try {
-        if (guards) throw Error('INVALID_BLUETOOTH_STEP');
-        return compileBluetoothStep(target === undefined ? command : { ...command, target }, index);
-      } catch (error) {
-        throw invalidStep(index, error);
-      }
-    });
-    return { kind: 'bluetooth', mode: 'settings', steps } as const;
-  }
-
-  const steps: ScriptStep[] = [];
-  for (const { index, command, target, guards } of selected) {
+  const recording: PortableStep[] = selected.map(({ command, guards }) => ({ ...command, ...guards }));
+  const segments: Segment[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    const { index, command, guards, bluetooth, launch } = selected[i];
     try {
-      const action = resolveScriptTarget(command, target, source.targets, platform);
-      if (guards || isGuardedAction(action.action)) {
-        const guarded = await compileGuardedStep(action, platform, guards);
+      const last = segments.at(-1);
+      // A standalone launch of Settings is a regular foreground action.
+      // A launch just before a page marker belongs to that round trip.
+      if (bluetooth || (launch && selected[i + 1]?.bluetooth)) {
+        if (guards) throw Error('INVALID_BLUETOOTH_STEP');
+        const step = compileBluetoothStep(command, index);
+        if (last?.kind === 'bluetooth' && !completeBluetoothTrip(last.steps))
+          last.steps.push(step);
+        else segments.push({ kind: 'bluetooth', steps: [step] });
+        continue;
+      }
+      const steps: ScriptStep[] = last?.kind === 'general' ? last.steps : [];
+      if (!steps.length) segments.push({ kind: 'general', steps });
+      if (guards || isGuardedAction(command.action)) {
+        const guarded = await compileGuardedStep(command, platform, guards);
         steps.push({ index, kind: 'guarded', action: guarded.step?.kind ?? guarded.action, command: guarded });
       } else {
-        const plain = await compileStep(action, platform);
+        const plain = await compileStep(command, platform);
         steps.push({ index, kind: 'plain', action: plain.step.kind, command: plain });
       }
     } catch (error) {
       throw invalidStep(index, error);
     }
   }
-  return { kind: 'general', mode: 'foreground', steps } as const;
+  const first = segments[0];
+  if (segments.length === 1) {
+    const script = first.kind === 'bluetooth'
+      ? { ...first, mode: 'settings' } as const
+      : { ...first, mode: 'foreground' } as const;
+    return { script, recording };
+  }
+  for (const segment of segments)
+    if (segment.kind === 'bluetooth' && !completeBluetoothTrip(segment.steps))
+      throw invalidStep(segment.steps[0].index, Error('INVALID_BLUETOOTH_STEP'));
+  const steps = segments.flatMap<ScriptStep | BluetoothStep>(segment => segment.steps);
+  const script = { kind: 'mixed', mode: 'foreground', segments, steps } as const;
+  return { script, recording };
 }
 
 async function runScript(
@@ -146,5 +175,19 @@ export async function executeRound(
     return roundTrip(ActionExecutor.settings(device, signal), plan.script.steps, signal, progress);
   if (plan.script?.kind === 'general')
     return runScript(device, identity, plan.script.steps, signal, progress, plan.recognizeText);
+  if (plan.script?.kind === 'mixed') {
+    const steps: Awaited<ReturnType<typeof runScript>>['steps'] = [];
+    let final: boolean | undefined;
+    for (const segment of plan.script.segments) {
+      signal.throwIfAborted();
+      const result = segment.kind === 'bluetooth'
+        ? await roundTrip(ActionExecutor.settings(device, signal), segment.steps, signal, progress)
+        : await runScript(device, identity, segment.steps, signal, progress, plan.recognizeText);
+      steps.push(...result.steps);
+      if (result.status !== 'succeeded') return { ...result, steps };
+      if ('final' in result && typeof result.final === 'boolean') final = result.final;
+    }
+    return { status: 'succeeded', steps, final };
+  }
   throw new Error('MISSING_TASK_OR_SCRIPT');
 }

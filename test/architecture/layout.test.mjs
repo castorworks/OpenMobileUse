@@ -95,6 +95,12 @@ test('runtime imports resolve with exact case, respect module boundaries and hav
           assert.ok(!/^dist\/(service|storage)\//.test(target), edge);
         if (/^dist\/(devices|execution|host|perception|shared|skills)\//.test(file))
           assert.ok(!/^dist\/(ai|automation)\//.test(target), edge);
+        // The turn coordinator knows the tool protocol, never a provider,
+        // a specific task, persistence or a concrete device.
+        if (file.startsWith('dist/ai/loop/'))
+          assert.ok(/^dist\/ai\/(loop|tools)\//.test(target), edge);
+        if (/^dist\/(ai\/(agent|conversation)|automation\/tasks)\//.test(file))
+          assert.ok(!target.startsWith('dist/ai/models/'), edge);
       }
       deps.push(target);
     }

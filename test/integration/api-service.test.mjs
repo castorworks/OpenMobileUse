@@ -81,7 +81,7 @@ async function modelServer() {
     const { messages, tools } = JSON.parse(raw);
     const message = messages.findLast((entry) => entry.role === 'user' && typeof entry.content === 'string');
     const observation = JSON.parse(message.content);
-    dialogue = observation.dialogue;
+    dialogue = JSON.parse(messages[1].content).dialogue;
     const isTask = tools.some((tool) => tool.function.name === 'act');
     const arguments_ = isTask ? { action: 'open' } :
       { evidence: observation.controls[0].ref, message: 'Settings visible.' };

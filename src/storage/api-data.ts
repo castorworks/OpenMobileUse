@@ -245,6 +245,30 @@ export class ApiData {
     return rows.map(item => this.scriptSummary(item));
   }
 
+  // Do not search other users' libraries, even for administrators. Return
+  // metadata only and defer reading the recording until a tool is called.
+  namedScripts(grant: Grant, platform: Platform, name: string) {
+    requirePermission(grant, 'scripts:read');
+    const byId = /^script:[a-f0-9-]{36}$/i.test(name);
+    const rows = this.db.prepare(`
+      SELECT id,title,revision FROM api_scripts
+      WHERE source='user' AND owner=? AND archived=0
+        AND ${byId ? 'id' : 'trim(title)'}=? COLLATE NOCASE
+        AND EXISTS (SELECT 1 FROM json_each(platforms) WHERE value=?)
+      LIMIT 2
+    `).all(grant.subject, byId ? name.slice(7) : name, platform) as Pick<Script, 'id' | 'title' | 'revision'>[];
+    return rows;
+  }
+
+  recordedScript(grant: Grant, platform: Platform, id: string, revision: number) {
+    requirePermission(grant, 'scripts:read');
+    const item = this.scriptRow(grant, id);
+    if (item.source !== 'user' || item.owner !== grant.subject || item.archived ||
+        item.revision !== revision || !JSON.parse(item.platforms).includes(platform))
+      throw new ApiError(409, 'SKILL_CHANGED');
+    return JSON.parse(item.document) as unknown;
+  }
+
   createScript(grant: Grant, title: string, document: { steps: unknown[] }, supported: Platform[]) {
     const id = randomUUID(), now = timestamp();
     this.db.prepare(`INSERT INTO api_scripts

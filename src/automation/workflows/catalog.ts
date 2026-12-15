@@ -1,11 +1,22 @@
+import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Platform } from '../../devices/types.js';
 import { isScriptPlatform, maxScriptSteps } from '../scripts/document.js';
 import { object } from '../../shared/validation.js';
+import { selectCandidates } from './discovery.js';
 
 export type SkillSummary = { id: string; version: number; title: string; platforms: Platform[] };
+export type SkillCandidate = SkillSummary & {
+  description?: string;
+  keywords?: string[];
+  /** Host-only digest of this exact manifest. Never include in a model prompt. */
+  fingerprint?: string;
+};
+type Metadata = { stamp: string; candidate: SkillCandidate; compatible: Platform[] };
+const manifestFields = new Set(['schemaVersion', 'id', 'version', 'title', 'platforms', 'steps', 'description', 'keywords']);
+const maxCachedManifests = 1024;
 const maxFileBytes = 1024 * 1024;
 const maxExpandedBytes = 4 * maxFileBytes;
 const maxDepth = 8;
@@ -24,6 +35,28 @@ function validVersion(version: unknown): version is number {
 
 function validPlatforms(value: unknown): value is Platform[] {
   return Array.isArray(value) && value.length > 0 && value.every(isScriptPlatform) && new Set(value).size === value.length;
+}
+
+function validText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.length <= limit && !!value.trim() && !/[\p{Cc}\u2028\u2029]/u.test(value);
+}
+
+function metadataFields(raw: Record<string, unknown>) {
+  const result: Pick<SkillCandidate, 'description' | 'keywords'> = {};
+  if (raw.description !== undefined) {
+    if (!validText(raw.description, 240)) invalid();
+    result.description = raw.description.trim();
+  }
+  if (raw.keywords !== undefined) {
+    if (!Array.isArray(raw.keywords) || raw.keywords.length < 1 || raw.keywords.length > 12) invalid();
+    const keywords = raw.keywords.map(term => {
+      if (!validText(term, 48)) invalid();
+      return term.trim();
+    });
+    if (new Set(keywords.map(word => word.normalize('NFKC').toLowerCase())).size !== keywords.length) invalid();
+    result.keywords = keywords;
+  }
+  return result;
 }
 
 function parseStep(value: unknown) {
@@ -60,30 +93,48 @@ async function readFileBytes(directory: string, filename: string) {
   }
 }
 
-async function readSkill(directory: string, id: string, version: number) {
+async function readSkill(directory: string, id: string, version: number, expected?: string) {
   if (!validId(id) || !validVersion(version)) invalid();
   try {
     const data = await readFileBytes(directory, id + '@' + version + '.json');
+    const fingerprint = createHash('sha256').update(data).digest('hex');
+    if (expected !== undefined && expected !== fingerprint) throw Error('SKILL_CHANGED');
     const text = new TextDecoder('utf8', { fatal: true }).decode(data);
     const raw: unknown = JSON.parse(text, (key, value) => {
       if (key === '__proto__' || key === 'prototype' || key === 'constructor') invalid();
       return value;
     });
     if (!object(raw) || raw.schemaVersion !== 1 || raw.id !== id || raw.version !== version ||
-        Object.keys(raw).length !== 6 || typeof raw.title !== 'string' || !raw.title.trim() ||
+        Object.keys(raw).some(key => !manifestFields.has(key)) || typeof raw.title !== 'string' || !raw.title.trim() ||
         !validPlatforms(raw.platforms) || !Array.isArray(raw.steps) || !raw.steps.length ||
         raw.steps.length > maxScriptSteps) invalid();
     const summary: SkillSummary = { id, version, title: raw.title, platforms: raw.platforms };
-    return { summary, steps: raw.steps.map(parseStep), bytesRead: data.length };
+    return { summary, ...metadataFields(raw), fingerprint, steps: raw.steps.map(parseStep), bytesRead: data.length };
   } catch (error) {
+    if (expected !== undefined) throw Error('SKILL_CHANGED');
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw Error('UNKNOWN_SKILL');
     invalid();
   }
 }
 
+async function readMetadata(directory: string, id: string, version: number, cached?: Metadata): Promise<Metadata> {
+  const file = await lstat(join(directory, id + '@' + version + '.json'), { bigint: true });
+  if (!file.isFile() || file.size > maxFileBytes) invalid();
+  const stamp = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('/');
+  if (cached?.stamp === stamp) return cached;
+  const { summary, steps, description, keywords, fingerprint } = await readSkill(directory, id, version);
+  // Old titles have no length restriction. Bound only the discovery projection.
+  const title = summary.title.trim().slice(0, 120).replace(/\p{Cs}$/u, '').replace(/\s+/g, ' ');
+  const candidate = { ...summary, title, fingerprint, ...(description && { description }), ...(keywords && { keywords }) };
+  const compatible = summary.platforms.filter(platform =>
+    steps.some(step => !step.platforms || step.platforms.includes(platform)));
+  return { stamp, candidate, compatible };
+}
+
 export class SkillCatalog {
   private readonly directory: string;
   private readonly bundled?: string;
+  private metadata = new Map<string, Metadata>();
 
   constructor(directory: string, bundled?: string) {
     // POSIX lstat follows a directory symlink when the path ends in '/'.
@@ -95,8 +146,7 @@ export class SkillCatalog {
     return this.bundled !== undefined && id.startsWith('omu.') ? this.bundled : this.directory;
   }
 
-  async list(): Promise<SkillSummary[]> {
-    const result: SkillSummary[] = [];
+  private async *entries() {
     for (const directory of new Set([this.directory, this.bundled])) {
       if (!directory || !(await lstat(directory).catch(() => undefined))?.isDirectory()) continue;
       const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
@@ -104,14 +154,40 @@ export class SkillCatalog {
         if (!entry.isFile()) continue;
         const match = /^([^@]+)@([1-9]\d*)\.json$/.exec(entry.name);
         if (!match || this.root(match[1]) !== directory) continue;
-        const skill = await readSkill(directory, match[1], Number(match[2])).catch(() => undefined);
-        if (skill) result.push(skill.summary);
+        const id = match[1], version = Number(match[2]);
+        if (validId(id) && validVersion(version)) yield { directory, id, version };
       }
+    }
+  }
+
+  async list(): Promise<SkillSummary[]> {
+    const result: SkillSummary[] = [];
+    for await (const { directory, id, version } of this.entries()) {
+      const skill = await readSkill(directory, id, version).catch(() => undefined);
+      if (skill) result.push(skill.summary);
     }
     return result.sort((a, b) => a.id === b.id ? b.version - a.version : a.id < b.id ? -1 : 1);
   }
 
-  async resolve(id: string, version: number, platform: Platform): Promise<unknown> {
+  async discover(platform: Platform, query: string): Promise<SkillCandidate[]> {
+    if (!isScriptPlatform(platform) || typeof query !== 'string') invalid();
+    if (!query.trim()) return [];
+    const candidates: SkillCandidate[] = [];
+    const refreshed = new Map<string, Metadata>();
+    for await (const { directory, id, version } of this.entries()) {
+      const key = id + '@' + version;
+      const entry = await readMetadata(directory, id, version, this.metadata.get(key)).catch(() => undefined);
+      if (!entry) continue;
+      if (refreshed.size < maxCachedManifests) refreshed.set(key, entry);
+      if (entry.compatible.includes(platform)) candidates.push(entry.candidate);
+    }
+    // Cache only validated metadata. No steps, referenced workflows or compiled
+    // plans are retained. Callers cannot mutate future rankings through a result.
+    this.metadata = refreshed;
+    return structuredClone(selectCandidates(candidates, query));
+  }
+
+  async resolve(id: string, version: number, platform: Platform, fingerprint?: string): Promise<unknown> {
     if (!validId(id) || !validVersion(version) || !isScriptPlatform(platform)) invalid();
     // Cache only for this resolution. Count each occurrence against the budget,
     // including repeated references to the same immutable version.
@@ -122,7 +198,8 @@ export class SkillCatalog {
     const expand = async (name: string, revision: number): Promise<void> => {
       const key = name + '@' + revision;
       if (stack.size >= maxDepth || stack.has(key)) invalid();
-      const skill = cache.get(key) ?? await readSkill(this.root(name), name, revision);
+      const skill = cache.get(key) ?? await readSkill(this.root(name), name, revision,
+        stack.size === 0 ? fingerprint : undefined);
       cache.set(key, skill);
       bytes += skill.bytesRead;
       if (bytes > maxExpandedBytes) invalid();

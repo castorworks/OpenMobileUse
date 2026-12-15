@@ -1,4 +1,4 @@
-import type { Tool } from '../models/chat.js';
+import type { Tool } from '../loop/protocol.js';
 export function tool(
   id: string,
   name: string,
@@ -22,7 +22,10 @@ export function tool(
     },
   };
 }
-export function decode(tools: Tool[], name: string, raw: string) {
+// Only validated arguments may cross into an action handler. The function schema
+// determines the individual fields and rejects all undeclared keys.
+export type ToolArguments = Record<string, any>;
+export function validateCall(tools: Tool[], name: string, raw: string): string | ToolArguments {
   const schema = tools.find((t) => t.function.name === name)?.function.parameters;
   if (!schema) return 'TOOL_UNAVAILABLE';
   let args;
@@ -39,13 +42,17 @@ export function decode(tools: Tool[], name: string, raw: string) {
     Object.keys(args).some((k) => !Object.hasOwn(schema.properties, k))
   )
     return 'INVALID_ARGUMENTS';
-  if (args.observationId !== (schema.properties.observationId as { enum: string[] }).enum[0])
+  const observation = schema.properties.observationId;
+  if (observation?.type !== 'string' || observation.enum?.length !== 1 || args.observationId !== observation.enum[0])
     return 'STALE_OBSERVATION';
   // Providers can ignore JSON Schema. Enforce the same constraints locally
   // before invoking a device method, including read-only app discovery.
   for (const [key, value] of Object.entries(args)) {
     const field = schema.properties[key];
-    if (field.type === 'number') {
+    if (field.type === 'integer') {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || !field.enum.includes(value))
+        return 'INVALID_ARGUMENTS';
+    } else if (field.type === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value < field.minimum || value > field.maximum)
         return 'INVALID_ARGUMENTS';
     } else if (typeof value !== 'string' ||
@@ -55,5 +62,10 @@ export function decode(tools: Tool[], name: string, raw: string) {
       return 'INVALID_ARGUMENTS';
     }
   }
-  return null;
+  return args;
+}
+
+export function decode(tools: Tool[], name: string, raw: string) {
+  const result = validateCall(tools, name, raw);
+  return typeof result === 'string' ? result : null;
 }

@@ -19,6 +19,28 @@ The CLI and desktop workbench share a service. For a manual action, the renderer
 
 For a new platform capability, implement the driver in `src/devices/<platform>/` and bind it in `src/skills/registry.ts`. Route device writes through the executor. To combine existing actions, see [workflow skills](skills.md) and `examples/skills/`. Keep regular scripts in `examples/scripts/` and agent tasks in `examples/tasks/`.
 
+## One agent turn
+
+The [run service](../src/service/runs/execution.ts) manages device sessions and persists conversations, runs, events and results. Each chat turn, Bluetooth agent round or custom task round gets its own [AgentTurn](../src/ai/loop/turn.ts). All three share the [model protocol](../src/ai/loop/protocol.ts) and [context builder](../src/ai/loop/context.ts).
+
+1. `AgentTurn` counts model attempts, including retries, separately from returned decisions. It allows one tool call per observation and checks it against the final tool list and argument constraints after context trimming.
+2. Domain code rechecks the device state, runs the action or workflow, verifies the outcome and handles recovery.
+3. Before requesting another decision, the caller must use `decision.commit(...)` to record the observation, reply and tool receipts as one group. Failed inference leaves committed history intact.
+
+[Chat](../src/ai/conversation/context.ts) puts `dialogue` in the first user message after the system instructions. Each request then includes committed groups from this turn and the latest observation. History omits old screenshots and full skill lists. For dense screens, the host retains evidence for validated references. If even the latest exchange cannot fit, `previousStep` in the current observation preserves just the tool name and outcome, leaving out old arguments.
+
+The [Chat Completions adapter](../src/ai/models/chat.ts) needs no provider-managed session. Only chat sends `observationId` as a required string without a fixed value. The host still checks the exact current ID. Other dynamic choices remain constrained, and Bluetooth and custom tasks keep the single-ID enum on the wire.
+
+The design draws on the [Codex App Server](https://openai.com/index/unlocking-the-codex-harness/) and [agent loop](https://openai.com/index/unrolling-the-codex-agent-loop/). Changing tools or trimming history can break the shared prefix required for [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching/).
+
+## How chat invokes a workflow
+
+1. **L1 device capabilities** bind to the live driver in the [device registry](../src/skills/registry.ts). The host handles readiness, lock state and recovery.
+2. **L2 individual actions** come from [conversation tools](../src/ai/conversation/tools.ts) according to the platform, capabilities, controls and current turn restrictions. The model selects one tool. The service validates its arguments and observation ID.
+3. **L3 workflows** use the [service adapter](../src/api/chat-skills.ts) to look up permitted workflows or explicitly named personal scripts. [Chat skills](../src/ai/conversation/skills.ts) expose summaries and a single `run_skill` tool. Context trimming also narrows the permitted IDs and versions. The [run service](../src/service/runs/execution.ts) loads and runs a chosen workflow in the current session. Steps, keywords, host paths and fingerprints stay local.
+
+The tool receipt and the next observation's `lastSkill` report the result. See [device and workflow skills](skills.md) for examples and permissions.
+
 ## Entry points and dependencies
 
 - Keep `desktop/main.cjs`, `desktop/preload.cjs` and `desktop/index.html` stable. The renderer imports only renderer modules and reaches the main process through the preload bridge. Add IPC methods to both the bridge and the allowlist in `desktop/main/ipc/requests.cjs`.

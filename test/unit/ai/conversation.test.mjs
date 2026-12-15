@@ -517,7 +517,8 @@ for (const tokens of [4096, 8192, 1_000_000]) {
     }));
     const { result, records } = await run(phone(controls), (obs, names, messages, tools) => {
       assert.ok(Buffer.byteLength(JSON.stringify([messages, tools])) <= contextBytes);
-      assert.equal(obs.dialogue.at(-1).user, '找到阅读器');
+      assert.equal(JSON.parse(messages[1].content).dialogue.at(-1).user, '找到阅读器');
+      assert.equal(obs.dialogue, undefined);
       const refs = obs.controls.map(c => c.ref);
       const schema = name => tools.find(t => t.function.name === name).function.parameters.properties;
       assert.deepEqual(schema('tap').target.enum, refs);
@@ -890,6 +891,161 @@ test('late input verification compares the full field value beyond the model pre
   assert.equal(writes, 1);
   assert.ok(events.includes('INPUT_NOT_VERIFIED'));
   assert.deepEqual(records, []);
+});
+
+test('a full field value arriving during finish preserves the edit before the check', async () => {
+  const device = phone([field('memo', '旧值')]);
+  device.snapshot = async () => structuredClone(device.view);
+  let writes = 0;
+  device.perform = async () => { writes++; throw Error('INPUT_NOT_VERIFIED'); };
+  const { result, records } = await run(device, obs => {
+    if (!writes) return typeQuery(obs.controls[0]);
+    device.view.controls[0].value = query;
+    return ['finish', { evidence: obs.controls[0].ref, message: '已输入。' }];
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.modelCalls, 2);
+  assert.equal(writes, 1);
+  assert.deepEqual(records.map(s => [s.action, s.reading.value]), [['input', '旧值'], ['check', query]]);
+});
+
+for (const action of ['tap', 'back']) {
+  test('a late page transition invalidates the old finish reference without repeating ' + action, async () => {
+    const device = phone([control('entry', 'Button')]);
+    device.snapshot = async () => structuredClone(device.view);
+    let moves = 0;
+    device.perform = device.back = async () => { moves++; };
+    const { result, records } = await run(device, obs => {
+      const [current] = obs.controls;
+      if (!moves) return [action, action === 'tap' ? { target: current.ref } : {}];
+      if (current.id === 'entry') device.view.controls = [control('destination', 'Text')];
+      return ['finish', { evidence: current.ref, message: current.id }];
+    });
+    assert.equal(result.answer, 'destination');
+    assert.equal(moves, 1);
+    assert.deepEqual(records.map(s => s.action), [action, 'check']);
+  });
+}
+
+function searchPage(term, showingResults, app = 'example.search') {
+  const node = (id, role, label, y, height = 18, x = 10, width = 120) =>
+    ({ ...control(id, role, { x, y, height, width }), labels: label ? [label] : [] });
+  const controls = showingResults ? [
+    node('', 'Text', term, 16),
+    node('', 'Text', '全部', 42, 18, 10, 50),
+    node('', 'Text', '图片', 42, 18, 80, 50),
+    node('', 'WaterFlow', '', 70, 320),
+    node('', 'Text', '黑神话的故事', 95),
+  ] : [
+    { ...node(term === '旧词' ? '' : 'redrawn', 'TextInput', term, 10, 25),
+      editable: true, value: term, focused: true },
+    node('', 'Text', '搜索', 10, 25, 150, 45),
+    node('', 'Text', term + '攻略', 55),
+  ];
+  return { app, window: 'main', width: 200, height: 400, rotation: 0, controls };
+}
+
+function searchPhone({ auto, error = true } = {}) {
+  const actions = [];
+  return {
+    actions, view: searchPage('旧词', false),
+    async snapshot() { return structuredClone(this.view); },
+    async perform(step) {
+      actions.push(step.kind);
+      if (step.kind === 'input') {
+        this.view = searchPage(step.text, auto);
+        if (error) throw Error('INPUT_NOT_VERIFIED');
+      } else if (step.kind === 'tap') this.view = searchPage('黑神话', true);
+    },
+  };
+}
+
+const searchOptions = { platform: 'harmony', user: '打开阅读器，搜索黑神话' };
+function ordinarySearch(obs) {
+  const target = obs.controls.find(c => c.editable);
+  if (target?.value === '旧词') return ['input_text', { target: target.ref, text: '黑神话' }];
+  if (target) return ['tap', { target: obs.controls.find(c => c.label === '搜索').ref }];
+  return ['finish', { evidence: obs.controls.find(c => c.label === '黑神话的故事').ref, message: '已搜索黑神话。' }];
+}
+
+for (const auto of [true, false]) {
+  test('direct search confirms a static result and replays once, auto-submit=' + auto, async () => {
+    const device = searchPhone({ auto });
+    const { result, records } = await run(device, ordinarySearch, false, searchOptions);
+    assert.equal(result.status, 'succeeded');
+    assert.deepEqual(device.actions, auto ? ['input'] : ['input', 'tap']);
+    assert.deepEqual(records.map(s => s.action), ['verifiedSearch', 'check']);
+    assert.equal(records[0].query, '黑神话');
+    const replay = searchPhone({ auto });
+    const script = await compileScript({ platform: 'harmony', steps: records }, 'harmony');
+    const round = await executeRound(replay, 'harmony:test', { script }, new AbortController().signal);
+    assert.equal(round.status, 'succeeded');
+    assert.deepEqual(replay.actions, device.actions);
+  });
+}
+
+test('a search must still match at finish, and neither typing nor suggestions constitute a submitted search', async () => {
+  for (const mode of ['wrong query', 'another app', 'only suggestions', 'verified field only', 'stale result']) {
+    const device = searchPhone({ error: mode !== 'verified field only' });
+    const { result, records } = await run(device, obs => {
+      if (device.actions.length === 1 && ['verified field only', 'only suggestions'].includes(mode))
+        return ['finish', { evidence: 'foreground', message: '已完成。' }];
+      if (device.actions.length === 1 && mode === 'stale result') {
+        device.view.controls.push(...searchPage('黑神话', true).controls.slice(1));
+      }
+      if (device.actions.length === 2) {
+        if (mode === 'wrong query') device.view = searchPage('黑神话悟空', true);
+        if (mode === 'another app') device.view.app = 'example.other';
+      }
+      return ordinarySearch(obs);
+    }, false, searchOptions);
+    assert.equal(result.status, 'needs_review', mode);
+    assert.ok(!records.some(s => s.action === 'verifiedSearch'), mode);
+  }
+});
+
+test('ordinary search checks the query at dispatch and cannot submit a different or repeated query', async () => {
+  for (const changed of [true, false]) {
+    const device = searchPhone();
+    device.perform = async step => {
+      device.actions.push(step.kind);
+      device.view = searchPage('黑神话', false);
+      if (step.kind === 'input') throw Error('INPUT_NOT_VERIFIED');
+    };
+    const { result, records } = await run(device, obs => {
+      if (changed && device.actions.length) device.view = searchPage('另一个词', false);
+      return ordinarySearch(obs);
+    }, false, searchOptions);
+    assert.equal(result.status, 'needs_review');
+    assert.deepEqual(device.actions, changed ? ['input'] : ['input', 'tap']);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('an automatic transition does not add a submit step to a typing-only recording', async () => {
+  const device = searchPhone({ auto: true });
+  const { records, result } = await run(device, ordinarySearch, false,
+    { ...searchOptions, user: '只输入黑神话，不提交' });
+  assert.equal(result.status, 'needs_review');
+  assert.deepEqual(device.actions, ['input']);
+  assert.ok(records.every(step => step.action === 'check'));
+});
+
+test('a verified search remains settled after opening a result for a follow-up', async () => {
+  const device = searchPhone();
+  const perform = device.perform.bind(device);
+  device.perform = async step => {
+    if (device.actions.length < 2) return perform(step);
+    device.actions.push(step.kind);
+    device.view.controls = [control('detail', 'Text')];
+  };
+  const { result, records } = await run(device, obs => {
+    if (device.actions.length < 2) return ordinarySearch(obs);
+    if (device.actions.length === 2) return ['tap', { target: obs.controls.find(c => c.label === '黑神话的故事').ref }];
+    return ['finish', { evidence: obs.controls[0].ref, message: '已打开详情。' }];
+  }, false, { ...searchOptions, user: '搜索黑神话，然后打开黑神话的故事' });
+  assert.equal(result.status, 'succeeded');
+  assert.deepEqual(records.map(step => step.action), ['verifiedSearch', 'tap', 'check']);
 });
 
 test('an unresolved edit survives navigation and changed refs while another app remains editable', async () => {

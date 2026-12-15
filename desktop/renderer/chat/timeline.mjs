@@ -42,6 +42,36 @@ function turnDuration(started, ended) {
     : t('seconds', { seconds });
 }
 
+const turnMessages = {
+  running: 'inProgress',
+  queued: 'queued',
+  starting: 'connectingDevice',
+  cancelling: 'stopping',
+  succeeded: 'turnSucceeded',
+  cancelled: 'turnCancelled',
+  interrupted: 'turnInterrupted',
+  unknown: 'unknownOutcome',
+  failed: 'turnFailed',
+};
+
+// Only include uncertain outcomes. For example, INPUT_FOCUS_UNCONFIRMED
+// means no text was sent, whereas INPUT_NOT_VERIFIED follows a write.
+const unverifiedResults = new Set([
+  'INPUT_NOT_VERIFIED', 'INPUT_ALREADY_ATTEMPTED', 'SEARCH_RESULTS_UNVERIFIED',
+  'APP_NOT_FOREGROUND', 'BLUETOOTH_STATE_UNVERIFIED', 'SWITCH_STATE_UNVERIFIED',
+  'SWIPE_RESULT_UNCONFIRMED', 'VIDEO_PAUSE_UNCONFIRMED', 'COMMENT_CLOSE_UNCONFIRMED',
+  'KEYBOARD_DISMISS_UNVERIFIED', 'ACTION_OUTCOME_UNKNOWN',
+]);
+
+export function turnStatusText({ status, replyRequested, reason }, hasFollowingTurn) {
+  if (status === 'needs_review') {
+    if (replyRequested) return t(hasFollowingTurn ? 'replied' : 'waitingForReply');
+    if (replyRequested !== false) return t('unconfirmed');
+    return t(unverifiedResults.has(reason) ? 'turnUnverified' : 'turnIncomplete');
+  }
+  return Object.hasOwn(turnMessages, status) ? t(turnMessages[status]) : '';
+}
+
 export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   if (!row.firstChild) {
     const details = element('details', undefined, 'turn-process');
@@ -64,21 +94,7 @@ export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   const [summary, list, activity] = details.children;
   const running = runActive(turn);
   const events = turn.events || [];
-  const stateText =
-    {
-      running: t('inProgress'),
-      queued: t('queued'),
-      starting: t('connectingDevice'),
-      cancelling: t('stopping'),
-      succeeded: t('turnSucceeded'),
-      cancelled: t('turnCancelled'),
-      interrupted: t('turnInterrupted'),
-      unknown: t('unknownOutcome'),
-      failed: t('turnFailed'),
-      needs_review: turn.replyRequested
-        ? (hasFollowingTurn ? t('replied') : t('waitingForReply'))
-        : (turn.replyRequested === false ? t('turnIncomplete') : t('unconfirmed')),
-    }[turn.status] || '';
+  const stateText = turnStatusText(turn, hasFollowingTurn);
   const phase = turn.activity ? nice(turn.activity) : events.length ? '' : t('connectingDevice');
   if (row.dataset.status !== turn.status && (running || runActive({ status: row.dataset.status }))) details.open = running;
   row.dataset.status = turn.status;

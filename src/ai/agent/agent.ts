@@ -1,7 +1,9 @@
 import type { Progress } from '../../automation/runner.js';
-import { tool, decode } from '../tools/definitions.js';
+import { AgentTurn } from '../loop/turn.js';
+import { tool } from '../tools/definitions.js';
+import { bluetoothInstruction, observationTools } from './prompts.js';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { messagesFor, remember, type Decide, type History, type Tool } from '../models/chat.js';
+import type { Decide, Tool } from '../loop/protocol.js';
 import {
   prepareBluetooth,
   readBluetooth,
@@ -14,7 +16,7 @@ import { isTargetUnavailable, isTransientObservation, reason } from '../../execu
 
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
 export { bluetoothTask } from '../../features/bluetooth/task.js';
-const { goal: instruction, checks } = bluetoothDefinition;
+const { checks } = bluetoothDefinition;
 type Check = (typeof checks)[number];
 type Phase = 'preflight' | 'execution' | 'verification';
 type Evidence = {
@@ -34,15 +36,13 @@ function availableTools(id: string, nodes: Node[], canBack: boolean): Tool[] {
   return [
     ...(nodes.length
       ? [
-          tool(id, 'tap', 'Tap one task-relevant navigation entry from this observation.', {
+          tool(id, 'tap', 'Open one listed navigation row on the way to Bluetooth. Copy its nodeId.', {
             nodeId: nodes.map((n) => n.id),
           }),
         ]
       : []),
-    ...(canBack ? [tool(id, 'back', 'Use the current Settings back control.')] : []),
-    tool(id, 'wait', 'Wait briefly and observe again.'),
-    tool(id, 'finish', 'Ask the host to verify completion.'),
-    tool(id, 'request_help', 'Stop for human review.'),
+    ...(canBack ? [tool(id, 'back', 'Return one level toward Settings home.')] : []),
+    ...observationTools(id),
   ].filter((t) => bluetoothDefinition.actions.includes(t.function.name));
 }
 function sameView(a: Screen, b: Screen) {
@@ -63,21 +63,19 @@ export async function runAgent(
 ) {
   const started = Date.now(),
     deadline = started + limits.ms;
+  const turn = new AgentTurn(decide, deadline, checkTime);
   const evidence: Evidence[] = [],
-    actions: Action[] = [],
-    history: History = [];
+    actions: Action[] = [];
   const satisfied: Partial<Record<Check, string>> = {};
   const missing = () => checks.filter((c) => !satisfied[c]);
-  let decisions = 0,
-    modelCalls = 0,
-    seq = 0,
+  let seq = 0,
     initial: boolean | undefined,
     final: boolean | undefined;
   const result = (status: 'succeeded' | 'needs_review' | 'failed', reason?: string) => ({
     status,
     reason,
-    decisions,
-    modelCalls,
+    decisions: turn.decisions,
+    modelCalls: turn.modelCalls,
     durationMs: Date.now() - started,
     initial,
     final,
@@ -127,41 +125,31 @@ export async function runAgent(
     let screen = await waitForPage(bounded, (s) => s.page === 'home', 1800, 'home');
     let id = record('execution', screen),
       lastStall = '';
-    while (decisions < limits.turns) {
+    while (turn.decisions < limits.turns) {
       checkTime();
       const nodes = visibleRows(screen);
-      const tools = availableTools(id, nodes, screen.page !== 'home');
+      // Keep IDs aligned with the driver's full row list, even when rows
+      // outside the route are omitted from the model's view and tap enum.
+      const entries = satisfied.arrived ? [] : nodes.filter((_, i) => screen.entries?.[i].allowed);
+      const tools = availableTools(id, entries, screen.page !== 'home');
       const observation = {
         observationId: id,
         app: 'Settings',
         page: screen.page,
-        navigationEntries: nodes,
+        navigationEntries: entries,
         bluetooth: screen.bluetooth,
         verified: Object.keys(satisfied),
         remaining: missing(),
+        lastOutcome: actions.at(-1)?.outcome,
       };
-      const reply = await decide(
-        messagesFor(instruction, history, observation, tools, decide.contextBytes),
-        tools,
-        deadline,
-        () => {
-          modelCalls++;
-        },
-      );
-      decisions++;
-      checkTime();
-      const call = reply.tool_calls[0];
-      let rejected =
-        reply.tool_calls.length !== 1
-          ? 'ONE_ACTION_PER_OBSERVATION'
-          : decode(tools, call.function.name, call.function.arguments);
+      const decision = await turn.next({ instructions: bluetoothInstruction, input: observation, tools });
+      let { rejected } = decision;
       let entry;
-      if (!rejected && call.function.name === 'tap') {
-        const nodeId = JSON.parse(call.function.arguments).nodeId;
-        entry = screen.entries?.[nodes.findIndex((n) => n.id === nodeId)];
+      if (!rejected && decision.name === 'tap') {
+        entry = screen.entries?.[nodes.findIndex((n) => n.id === decision.args.nodeId)];
         if (!entry?.allowed) rejected = 'TARGET_OUT_OF_SCOPE';
       }
-      const name = rejected ? 'rejected' : call.function.name;
+      const name = rejected ? 'rejected' : decision.name;
       const action: Action = { observationId: id, tool: name, outcome: rejected || 'observed' };
       actions.push(action);
       const fresh = await observeSettings();
@@ -219,19 +207,12 @@ export async function runAgent(
         : '';
       if (stall && stall === lastStall) return result('needs_review', 'NO_PROGRESS');
       lastStall = stall;
-      remember(
-        history,
-        observation,
-        reply,
-        reply.tool_calls.map(() =>
-          JSON.stringify({
-            outcome: action.outcome,
-            observationId: nextId,
-            page: next.page,
-            remaining: missing(),
-          }),
-        ),
-      );
+      decision.commit({
+        outcome: action.outcome,
+        observationId: nextId,
+        page: next.page,
+        remaining: missing(),
+      });
       screen = next;
       id = nextId;
     }

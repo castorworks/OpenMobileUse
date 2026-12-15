@@ -39,7 +39,11 @@ function phone(views) {
   let i = 0;
   const clicks = [];
   return { clicks, screenshot: async () => screenshot,
-    snapshot: async () => views[Math.min(i++, views.length - 1)],
+    snapshot: async () => {
+      const view = views[Math.min(i++, views.length - 1)];
+      if (view instanceof Error) throw view;
+      return view;
+    },
     perform: async step => { assert.equal(step.kind, 'tap'); assert.ok(step.point); clicks.push(step.point); } };
 }
 
@@ -48,6 +52,19 @@ test('pause uses the visible video centre once and verifies the play action on t
   const result = await pauseVideoCenter(phoneDevice, identity, playing, item(), signal);
   assert.deepEqual(phoneDevice.clicks, [{ x: 100 / 199, y: 160 / 399 }]);
   assert.deepEqual(result, { tapped: true, evidence: '播放视频，按钮' });
+});
+
+test('a delayed pause survives a transient read without tapping again', async () => {
+  const device = phone([playing, playing, playing, Error('OBSERVATION_TIMEOUT'), paused]);
+  const result = await pauseVideoCenter(device, identity, playing, item(), signal);
+  assert.deepEqual(result, { tapped: true, evidence: '播放视频，按钮' });
+  assert.equal(device.clicks.length, 1);
+});
+
+test('a blocked screen stops pause verification even when the next frame looks paused', async () => {
+  const device = phone([playing, Error('DEVICE_LOCKED'), paused]);
+  await assert.rejects(pauseVideoCenter(device, identity, playing, item(), signal), /DEVICE_LOCKED/);
+  assert.equal(device.clicks.length, 1);
 });
 
 test('an already paused player is verified without a toggle', async () => {
@@ -128,8 +145,10 @@ test('missing pause evidence never retries the toggle, including on recording re
   const script = await compileScript({ schemaVersion: 2, platform: 'android', steps: [
     { inApp: app, command: { action: 'pauseVideoCenter', item: item() } },
   ] }, 'android');
-  const phoneDevice = phone([playing, playing, frame({ label: '播放视频，按钮', caption: '下一条' })]);
-  const result = await executeRound(phoneDevice, identity, { script }, signal, () => {});
-  assert.equal(result.reason, 'VIDEO_PAUSE_UNCONFIRMED');
-  assert.equal(phoneDevice.clicks.length, 1);
+  for (const after of [frame({ label: '播放视频，按钮', caption: '下一条' }), Error('ELEMENT_NOT_FOUND')]) {
+    const phoneDevice = phone([playing, playing, after, paused]);
+    const result = await executeRound(phoneDevice, identity, { script }, signal, () => {});
+    assert.equal(result.reason, 'VIDEO_PAUSE_UNCONFIRMED');
+    assert.equal(phoneDevice.clicks.length, 1);
+  }
 });

@@ -23,6 +23,7 @@ import type { RunCaptures } from './capture.js';
 import { json, type LiveRun, type ModelProfile, type RunResources, type ServicePrincipal } from './contracts.js';
 import { failed, type RunResults } from './results.js';
 import { requireProfile } from './submission.js';
+import { conversationSkills, workflowDevice } from './workflows.js';
 
 function roundReport(value: Awaited<ReturnType<typeof executeRound>>) {
   const { status } = value;
@@ -122,6 +123,18 @@ export class RunExecution {
       ) ?? [];
       let confirmed = 0;
       const capture = input.record !== false;
+      const remaining = () => (conversation.remainingSteps ?? maxScriptSteps) - confirmed;
+      const skills = conversationSkills({
+        run, resources: this.resources, results: this.results, progress, preview,
+        check: () => { lastView = undefined; check(); },
+        recording: capture ? {
+          remaining,
+          confirm: steps => {
+            this.results.confirmSteps(row, job, steps);
+            confirmed += steps.length;
+          },
+        } : undefined,
+      });
       let lastViewAt = 0;
       const watched = preview ? {
         screen: device.screen,
@@ -152,10 +165,12 @@ export class RunExecution {
           confirmed++;
         },
         (name, status) => progress({ kind: 'action', name, status }),
-        () => !capture || confirmed < (conversation.remainingSteps ?? maxScriptSteps),
+        () => !capture || remaining() > 0,
         (message) => this.results.event(row.id, 'run.progress', { name: 'activity', message }),
         input.useImages === true,
         preview,
+        undefined,
+        skills,
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
       // captureView still takes a new PNG and validates it against a second read.
@@ -167,7 +182,7 @@ export class RunExecution {
         reason: chat.reason,
         result: {
           kind: 'chat', conversationId: conversation.id, turn: conversation.turn,
-          answer: chat.answer, replyRequested: chat.replyRequested,
+          answer: chat.answer, replyRequested: chat.replyRequested === true,
           modelCalls: chat.modelCalls, confirmedStepCount: confirmed,
           ...(preview && !signal.aborted ? await this.captures.frameResult(run, initialView) : {}),
         },
@@ -176,26 +191,7 @@ export class RunExecution {
 
     const rounds: ReturnType<typeof roundReport>[] = [];
     const repeat = Number(input.repeat ?? 1);
-    if (preview) {
-      // Each recorded native operation shares the active session and device lock with the run.
-      const watch = <A extends unknown[], R>(operation: (...args: A) => Promise<R>) => async (...args: A) => {
-        const result = await operation(...args);
-        await preview();
-        return result;
-      };
-      device = {
-        screen: device.screen,
-        dismissKeyboard: device.dismissKeyboard && watch(device.dismissKeyboard.bind(device)),
-        listApps: device.listApps?.bind(device),
-        isLocked: device.isLocked?.bind(device),
-        snapshot: device.snapshot.bind(device), screenshot: device.screenshot.bind(device),
-        foregroundApp: device.foregroundApp.bind(device), observe: device.observe.bind(device),
-        close: device.close.bind(device), launch: watch(device.launch.bind(device)),
-        perform: watch(device.perform.bind(device)), back: watch(device.back.bind(device)),
-        goHome: device.goHome && watch(device.goHome.bind(device)),
-        move: watch(device.move.bind(device)),
-      };
-    }
+    if (preview) device = workflowDevice(device, check, preview);
     for (let index = 0; index < repeat; index++) {
       check();
       const result = roundReport(await executeRound(

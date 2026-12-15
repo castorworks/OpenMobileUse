@@ -1,7 +1,12 @@
-// A launch can time out on a chooser or splash screen, then succeed after another
-// decision. Its recording slot expires immediately, but its goal lasts the turn.
+import { matchingControls, type Control, type Selector, type View } from '../../execution/step-model.js';
+import { InputEvidence } from './input-evidence.js';
+
+// An acknowledgement and a visible effect can arrive in different observations.
+// Keep each pending target separate, even when a later action succeeds.
 export class GoalVerifier {
+  readonly inputs = new InputEvidence();
   private readonly pending = new Set<string>();
+  private switches: { app: string; window: string; selector: Selector; expected: boolean }[] = [];
   private recoveredApp?: string;
 
   guardLaunch(targetApp: string) {
@@ -22,4 +27,29 @@ export class GoalVerifier {
   get unconfirmedApp() {
     return this.pending.values().next().value;
   }
+
+  tapped(view: View, node: Control, selector: Selector) {
+    if (node.checked !== undefined && /(?:Switch(?:Compat)?|Toggle|ToggleButton)$/i.test(node.role)) {
+      this.switches.push({ app: view.app, window: view.window, selector, expected: !node.checked });
+    }
+    return this.inputs.selected(view, node);
+  }
+
+  waitingForSwitch(view: View, node: Control) {
+    return this.switches.some(s => s.app === view.app && s.window === view.window &&
+      matchingControls(view, s.selector).includes(node) && node.checked !== s.expected);
+  }
+
+  // A switch may optimistically flip and immediately revert. Keep the
+  // expectation through the model decision, until finish or another action.
+  confirmSwitches(view: View) {
+    this.switches = this.switches.filter(s => {
+      if (s.app !== view.app || s.window !== view.window) return true;
+      const matches = matchingControls(view, s.selector);
+      return matches.length !== 1 || matches[0].checked !== s.expected;
+    });
+  }
+
+  get pendingSwitch() { return this.switches.length > 0; }
+  get pendingEvidence() { return !!this.unconfirmedApp || this.pendingSwitch || !!this.inputs.pendingCount; }
 }

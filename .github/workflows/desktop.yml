@@ -29,6 +29,7 @@ jobs:
       - run: npm ci
       - run: npm --prefix desktop ci
       - run: npm test
+      - run: node scripts/prompt-eval.mjs
       - run: npm run smoke
       - name: Verify the packaged macOS runtime
         if: runner.os == 'macOS'

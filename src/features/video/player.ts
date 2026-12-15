@@ -4,6 +4,7 @@ import { DOMParser } from '@xmldom/xmldom';
 import { screenshotSize } from '../../perception/capture.js';
 import { bounds } from '../../perception/layout/native.js';
 import { ActionExecutor } from '../../execution/executor.js';
+import { isTargetUnavailable, isTransientObservation, reason } from '../../execution/observation.js';
 import { containsPoint, guardObservation, screenAvailable, visibleCenter, type StepDevice, type View } from '../../execution/step-model.js';
 
 function playbackState(label: string) {
@@ -80,21 +81,25 @@ export async function pauseVideoCenter(device: StepDevice, identity: string, vie
   function playerOn(fresh: View) {
     signal.throwIfAborted();
     sameWindow(fresh);
-    const player = readVideoPlayer(fresh);
-    if (!player || player.key !== item) throw Error('STALE_OBSERVATION');
-    return player;
+    return readVideoPlayer(fresh);
   }
   // Capture the actual frame, then recheck the work and the centre's hit targets before dispatch.
   screenshotSize(await device.screenshot(), view);
   async function confirmPause() {
-    for (let attempt = 0; attempt < 3; attempt++) {
+    signal.throwIfAborted();
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await sleep(250, undefined, { signal });
       try {
         const after = playerOn(await device.snapshot());
-        if (after.state === 'paused') return after.evidence;
-      } catch {
+        if (after && after.key !== item) break;
+        if (after?.state === 'paused') return after.evidence;
+      } catch (error) {
         signal.throwIfAborted();
+        // A target error after the tap must not cause replay to retry the toggle.
+        const code = reason(error);
+        if (isTargetUnavailable(code)) break;
+        if (!isTransientObservation(code)) throw error;
       }
-      if (attempt < 2) await sleep(250, undefined, { signal });
     }
     throw Error('VIDEO_PAUSE_UNCONFIRMED');
   }
@@ -102,6 +107,7 @@ export async function pauseVideoCenter(device: StepDevice, identity: string, vie
   const executor = new ActionExecutor(device, identity, signal);
   const tapped = await executor.tapWhen(fresh => {
     const player = playerOn(fresh);
+    if (!player || player.key !== item) throw Error('STALE_OBSERVATION');
     if (player.state === 'paused') {
       evidence = player.evidence;
       return;

@@ -10,6 +10,7 @@
   "scripts": {
     "build": "tsc --noEmitOnError && node scripts/prepare-dist.mjs",
     "test": "npm run build && node --test \"test/**/*.test.mjs\"",
+    "eval:prompts": "npm run build && node scripts/prompt-eval.mjs",
     "smoke": "npm run build:desktop && node scripts/smoke.mjs",
     "omu": "node dist/cli.js",
     "serve": "node dist/cli.js serve",

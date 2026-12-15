@@ -3,6 +3,8 @@
   "id": "omu.bluetooth",
   "version": 1,
   "title": "Check Bluetooth page and return to Settings",
+  "description": "查看蓝牙页面并返回设置，保留原来的开关状态。 Inspect Bluetooth and return to Settings without toggling it.",
+  "keywords": ["蓝牙", "查看蓝牙", "检查蓝牙", "蓝牙状态", "Bluetooth", "Bluetooth settings", "check Bluetooth"],
   "platforms": ["android", "harmony", "ios"],
   "steps": [
     { "skillId": "omu.open-settings", "skillVersion": 1 },

@@ -1,3 +1,4 @@
+import type { Decide, Reply, Tool } from '../loop/protocol.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export type ModelProfile = { id: string; allowsImages?: boolean; config: ReturnType<typeof modelConfig> };
@@ -31,120 +32,10 @@ export function modelConfig(
     ...(contextTokens === undefined ? {} : { contextTokens }) };
 }
 
-type Call = { id: string; type: 'function'; function: { name: string; arguments: string } };
-export interface Reply {
-  role: 'assistant';
-  content: string | null;
-  reasoning_content?: string;
-  tool_calls: Call[];
-}
-type Message =
-  | Reply
-  | { role: 'user' | 'system'; content: string }
-  | {
-      role: 'user';
-      content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
-    }
-  | { role: 'tool'; content: string; tool_call_id: string };
-export interface Tool {
-  type: 'function';
-  function: {
-    name: string;
-    description: string;
-    parameters: {
-      type: 'object';
-      properties: Record<
-        string,
-        | { type: 'string'; enum?: string[]; maxLength?: number; pattern?: string }
-        | { type: 'number'; minimum: 0; maximum: 1 }
-      >;
-      required: string[];
-      additionalProperties: false;
-    };
-  };
-}
-export interface Decide {
-  (messages: Message[], tools: Tool[], deadline: number, count: () => void): Promise<Reply>;
-  contextBytes?: number;
-}
+// Preserve the original imports for existing model clients.
+export type { Decide, PromptImage, Reply, Tool } from '../loop/protocol.js';
+export { messagesFor, promptBytes, remember, historyGroupBytes, type History } from '../loop/context.js';
 
-export type PromptImage = { url: string; text: string; width: number; height: number };
-
-function imageMessage(text: string, url: string): Message {
-  return {
-    role: 'user',
-    content: [{ type: 'text', text }, { type: 'image_url', image_url: { url } }],
-  };
-}
-
-// Charge for the image at model resolution, not the base64 transport encoding.
-// Tile cost is a host-side estimate. The endpoint controls actual tokenization.
-function prompt(system: string, current: object, tools: Tool[], image?: PromptImage) {
-  const first: Message = { role: 'system', content: system };
-  const last: Message = { role: 'user', content: JSON.stringify(current) };
-  const messages: Message[] = [first, last];
-  let vision = 0;
-  if (image) {
-    messages.push(imageMessage(image.text, ''));
-    const tiles = Math.ceil(image.width / 512) * Math.ceil(image.height / 512);
-    vision = (128 + tiles * 256) * 3;
-  }
-  return { first, last, bytes: Buffer.byteLength(JSON.stringify([messages, tools])) + vision };
-}
-
-export function promptBytes(system: string, current: object, tools: Tool[], image?: PromptImage) {
-  return prompt(system, current, tools, image).bytes;
-}
-
-// Keep assistant calls, reasoning, and their tool results as one group when pruning.
-export function messagesFor(
-  system: string,
-  history: Message[][],
-  current: object,
-  tools: Tool[],
-  limit: number | { historyBytes: number } = 32000,
-  image?: PromptImage,
-) {
-  const { first, last, bytes } = prompt(system, current, tools, image);
-  let remaining = typeof limit === 'number'
-    ? limit - bytes
-    : limit.historyBytes;
-  // Replacing a group's array brackets with a message separator saves one byte.
-  const groupBytes = (group: Message[]) => Buffer.byteLength(JSON.stringify(group)) - 1;
-  const latest = history.length ? groupBytes(history[history.length - 1]) : 0;
-  if (typeof limit === 'number' && remaining < latest && 'dialogue' in current && Array.isArray(current.dialogue)) {
-    // Prioritize the latest request and tool result over older dialogue nested in the user message.
-    const turns = current.dialogue;
-    let start = 0;
-    while (remaining < latest && start < turns.length - 1) {
-      remaining += Buffer.byteLength(JSON.stringify(JSON.stringify(turns[start++]))) - 1;
-    }
-    last.content = JSON.stringify({ ...current, dialogue: turns.slice(start) });
-  }
-  if (remaining < 0) throw new Error('CONTEXT_BUDGET');
-  let start = history.length;
-  while (start > 0) {
-    remaining -= start === history.length ? latest : groupBytes(history[start - 1]);
-    if (remaining < 0) break;
-    start--;
-  }
-  history.splice(0, start);
-  const messages = [first, ...history.flat(), last];
-  if (image) messages.push(imageMessage(image.text, image.url));
-  return messages;
-}
-export type History = Message[][];
-export function remember(history: History, observation: object, reply: Reply, results: string[]) {
-  history.push([
-    { role: 'user', content: JSON.stringify(observation) },
-    reply,
-    ...reply.tool_calls.map((c, i) => ({
-      role: 'tool' as const,
-      tool_call_id: c.id,
-      content: results[i],
-    })),
-  ]);
-}
 function parseReply(
   data: {
     error?: unknown;
@@ -199,6 +90,19 @@ function parseReply(
     tool_calls: msg.tool_calls,
   };
 }
+// For chat the current short observation ID is already in the user input.
+// Keep it required on the wire without changing every tool's declaration at
+// each new observation. The turn still validates the exact host-side enum.
+function chatToolSchemas(tools: Tool[]) {
+  return tools.map(tool => {
+    const fn = tool.function;
+    const schema = fn.parameters;
+    if (!schema?.properties.observationId) return tool;
+    const properties = { ...schema.properties, observationId: { type: 'string' as const } };
+    return { ...tool, function: { ...fn, parameters: { ...schema, properties } } };
+  });
+}
+
 export function chatClient(
   config: ReturnType<typeof modelConfig> & { requestTimeoutMs?: number | ((bytes: number) => number); maxRetries?: number },
   transport: typeof fetch = fetch,
@@ -207,11 +111,11 @@ export function chatClient(
   allowText = false,
 ): Decide {
   const maxRetries = config.maxRetries ?? 2;
-  const decide: Decide = async (messages, tools, deadline, count) => {
+  const decide: Decide = async (messages, tools, deadline, count, options) => {
     const body = JSON.stringify({
       model: config.model,
       messages,
-      tools,
+      tools: options?.observationIdInInput ? chatToolSchemas(tools) : tools,
       stream: false,
       max_tokens: maxReplyTokens,
     });

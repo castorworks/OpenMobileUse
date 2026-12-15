@@ -19,6 +19,28 @@ CLI 和桌面工作台共用一套本机服务。以工作台上的单步动作�
 
 新增平台能力时，先在 `src/devices/<平台>/` 实现驱动，再通过 `src/skills/registry.ts` 绑定。涉及手机写入的操作走执行器。只想组合已有动作时，参考 [业务技能说明](skills.md) 和 `examples/skills/`。普通脚本和 Agent 任务分别放在 `examples/scripts/` 和 `examples/tasks/`。
 
+## Agent 如何完成一轮任务
+
+[运行服务](../../src/service/runs/execution.ts) 管理设备会话，持久化对话、运行记录、事件和结果。每轮对话、蓝牙检查或自定义任务各自创建一个 [AgentTurn](../../src/ai/loop/turn.ts)，共用[模型协议](../../src/ai/loop/protocol.ts)和[上下文构建逻辑](../../src/ai/loop/context.ts)。
+
+1. `AgentTurn` 分别统计模型调用次数（含重试）和返回的决策数。每次观察只允许调用一个工具，调用时按上下文裁剪后的工具列表和参数约束校验。
+2. 具体业务模块复核设备状态，执行动作或技能，验证结果并处理异常恢复。
+3. 请求下一次决策前，调用方必须通过 `decision.commit(...)` 将本次观察、模型回复和工具回执成组写入历史。推理失败时，已提交的历史保持不变。
+
+[对话模块](../../src/ai/conversation/context.ts) 将 `dialogue` 放在系统指令后的第一条用户消息里，然后依次附上本轮已提交的记录和最新观察。历史中不保留旧截图和完整技能列表。对于控件密集的画面，宿主端按已校验的引用保留相关证据。若最近一组交互也放不下，当前观察中的 `previousStep` 只保留工具名和执行结果，避免重用过期参数。
+
+[模型适配器](../../src/ai/models/chat.ts) 使用兼容 Chat Completions 的接口，无需服务商托管会话。只有对话请求将 `observationId` 声明为必填字符串，由本地严格核对当前观察 ID。其他动态枚举仍按本次观察裁剪。蓝牙和自定义任务发给模型的工具定义仍将 ID 限定为当前唯一取值。
+
+设计参考了 [Codex App Server](https://openai.com/index/unlocking-the-codex-harness/) 和 [Agent 循环](https://openai.com/index/unrolling-the-codex-agent-loop/)。工具变化或历史裁剪可能打断[提示词缓存](https://developers.openai.com/api/docs/guides/prompt-caching/)所需的相同前缀。
+
+## 对话如何调用技能
+
+1. **L1 设备能力**由 [设备注册表](../../src/skills/registry.ts) 绑定到当前驱动会话。就绪检查、锁屏处理和动作恢复留在宿主端。
+2. **L2 原子操作**由 [对话工具](../../src/ai/conversation/tools.ts) 根据平台、可用能力、屏幕控件和本轮限制生成。模型每次选择一个工具，服务端复核参数和观察标识。
+3. **L3 业务技能**在 [服务入口](../../src/api/chat-skills.ts) 按权限查询技能目录或点名的个人脚本。[对话技能](../../src/ai/conversation/skills.ts) 只暴露候选摘要和 `run_skill`。上下文裁剪同时缩小允许调用的 ID 和版本范围。模型选定后，[运行服务](../../src/service/runs/execution.ts) 在当前会话中加载流程并执行。步骤、关键词、主机路径和内容指纹留在本地。
+
+工作流的执行结果会通过工具回执和下一次观察的 `lastSkill` 返回。技能目录、示例和权限见[设备技能和业务技能](skills.md)。
+
 ## 入口与依赖
 
 - 保留 `desktop/main.cjs`、`desktop/preload.cjs` 和 `desktop/index.html`。渲染层只导入本层模块，通过预加载桥访问主进程。新增 IPC 方法时同步预加载桥和 `desktop/main/ipc/requests.cjs` 的允许列表。

@@ -211,6 +211,10 @@ const chineseErrors: Record<string, string> = {
 };
 
 const apiErrors: Record<string, Record<CliLocale, string>> = {
+  SKILL_CHANGED: {
+    en: 'The selected workflow changed before it could run. Review the current version before retrying.',
+    'zh-CN': '所选技能或脚本在执行前发生了变化，请核对当前版本后重试。',
+  },
   UNKNOWN_SKILL: {
     en: 'Use omu skills to check the installed skill IDs and versions.',
     'zh-CN': '用 omu skills 查看已安装的技能 ID 和版本。',

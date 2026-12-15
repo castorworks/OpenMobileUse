@@ -50,7 +50,8 @@ async function smoke() {
       const turn = args[2] ? 1 : 2;
       return {
         id: 'chat', revision: '1', nextCursor: turn === 2 ? 'older' : undefined, turns: [
-          { turn, runId: 'chat-' + turn, user: 'Read screen', assistant: 'Paused', status: 'needs_review', replyRequested: false },
+          { turn, runId: 'chat-' + turn, user: 'Read screen', assistant: 'Paused', status: 'needs_review',
+            reason: turn === 2 ? 'INPUT_NOT_VERIFIED' : 'SWIPE_NOT_DISPATCHED', replyRequested: false },
         ],
       };
     },
@@ -135,6 +136,7 @@ async function smoke() {
   await check("$('transcript').textContent.includes('Verify chat-2')");
   await evaluate("$('older-turns').click()");
   await check("$('transcript').children.length === 2 && $('older-turns').hidden && !!$('transcript').querySelector('details[open]')");
+  await check("$('transcript').textContent.includes('Result unconfirmed') && $('transcript').textContent.includes('Turn incomplete')");
   await evaluate("$('script-mode').click(); $('journal-toggle').click()");
   await check("$('events').textContent.includes('Verify script')");
   assert.equal(calls.filter(name => name === 'runDetails').length, 2);
