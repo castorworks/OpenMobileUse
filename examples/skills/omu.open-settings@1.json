@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.open-settings",
+  "version": 1,
+  "title": "Open Settings",
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    { "action": "launchApp", "app": "settings" }
+  ]
+}

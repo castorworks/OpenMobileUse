@@ -4,13 +4,15 @@ English · [简体中文](zh-CN/desktop.md)
 
 By default, the workbench starts or reuses a local `omu serve` process that runs independently and configures its own access token. On macOS, you can double-click `Open Mobile Use.app`. On Windows and macOS, you can run `npm run desktop` from the repository root. The service and any accepted runs continue after the workbench closes. Reopen it to review history or follow runs still in progress. [Installation and device setup](setup.md)
 
-On startup the workbench checks its local service version. It can restart a desktop-managed service with a different build of the same protocol when no requests or runs are active or queued. If busy, reopen the workbench after the task finishes. For legacy or manually started services, update and restart the service on its host.
+On startup the workbench checks its managed local service. If the service is older, uses a different build or lacks version information, the workbench restarts it when idle and reconnects automatically. You can keep using the workbench while it waits. Leave it open and it will check every five seconds until all queued, running and cancelling tasks finish.
+
+For older services without an idle shutdown endpoint, the workbench verifies the local process, launch arguments and log. It then locks the task database and checks for unfinished tasks and active device sessions. If it cannot verify ownership or confirm that the service is idle, it leaves the process running. Manually started services, custom connections and known newer versions are also left running.
 
 ## Getting started
 
 1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.
 2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. Reply in the same chat when the model asks a question, or select **Stop** while a task is running.
-3. Select **Scripts** on the left to open the script library, import a JSON file, or run a saved script.
+3. Select **Scripts** on the left to open **Scripts and skills**, import a script JSON file, or run a saved script or skill.
 
 If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed. When a device has actions that still need review, refresh its screen, then use connection diagnostics to confirm the current state against the phone. Stopping a run prevents further actions from being scheduled. The service still waits for acknowledgments from actions it already sent.
 
@@ -28,7 +30,7 @@ The service sends the task, foreground app, and a summary of visible controls to
 
 Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
 
-When chat detects a locked phone, unlock it on the device and reply “continue” in the same conversation. After three consecutive actions or waits with no visible change, the service prompts the model to try another route. After five, the turn can only verify the result, summarize progress or ask you for help.
+After three consecutive actions or waits with no visible change, the service prompts the model to try another route. After five, the turn can only verify the result, summarize progress or ask you for help.
 
 To open an app by name, the service matches the name locally against the phone’s list of installed apps. If several apps share a name, reply with the package or bundle ID. Some devices return only identifiers. The service recognizes a few common aliases on these devices. If the name cannot be matched, supply the ID or show the app icon on the home screen. A confirmed launch is recorded using its identifier.
 
@@ -36,7 +38,15 @@ When closing the comments panel in Douyin, the service taps once inside the butt
 
 Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Add manual actions to this chat recording** to append confirmed manual actions to the selected chat.
 
-Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire. Missing status on older services appears as unknown. A locked or protected screen stays readable. Refresh after unlocking before sending an action.
+Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire. Missing status on older services appears as unknown.
+
+### Preparing a locked phone
+
+On supported Android and HarmonyOS devices, the service can recognize a sleeping display or a lock screen that only needs an upward swipe. Under **Manual controls**, select **Wake screen**, **Swipe to unlock**, or **Wake and swipe up**, depending on the phone's state. The workbench checks the result and refreshes the preview. This action stays out of chat recordings.
+
+Starting a chat task, script, or skill also prepares a supported phone automatically. Selecting a device, running diagnostics, and refreshing the preview leave the lock screen in place. Ordinary manual controls become available once the workbench confirms a usable screen.
+
+If the phone requests a PIN, pattern, or biometric check, complete it on the phone and select **Refresh screen**. Follow the same steps for a locked iPhone or when an older service cannot identify the lock type. If a sensitive screen appears, use the phone to navigate away from it before refreshing. If a chat paused for your help, reply “continue” in that chat.
 
 ### Recording
 
@@ -49,6 +59,8 @@ To continue recording an existing script, import the original recording into the
 ## Script library
 
 The library shows service-provided scripts, imported JSON files, and copies of saved recordings. Search, import, or export scripts, and use **Manage** to rename or archive your own scripts. To restore an archived script, select **Show archived scripts** and open the script's management menu.
+
+When the service provides [skills](skills.md), each **Skill** row shows its ID, version, and supported phone platforms. Search by name, skill ID, or version such as `v2`. If several versions share an ID, select a compatible device and choose **Run** on the row for the exact version you want. The service host manages skill definitions. Renaming, continuing a recording, and archiving apply only to scripts. Older services without a skills list still show their scripts.
 
 Return the device to the screen the task expects at the start, then select **Run** on a compatible device to replay it directly through the service. Replay stops at the step where the foreground app, a control, or a required reading differs from the recording.
 

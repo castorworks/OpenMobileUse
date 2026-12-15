@@ -1,0 +1,124 @@
+import { randomUUID } from 'node:crypto';
+import { reason } from '../../execution/observation.js';
+import { checkDeviceLock, screenAvailable, uniqueSelector, type View } from '../../execution/step-model.js';
+import { captureView } from '../../perception/capture.js';
+import { availableSkills, deviceSkills } from '../../skills/registry.js';
+import type { ArtifactStore } from '../../storage/artifact-store.js';
+import { ServiceError, type RunData, type RunResult as Result } from '../../storage/run-store.js';
+import type { LiveRun } from './contracts.js';
+
+type SavedObservation = { deviceId: string; at: number; expires: number; before: string; view: string };
+
+// Submission, acknowledgement and dispatch all validate the token against
+// the same device and expiry. Gesture frames never authorize acknowledgements.
+export function requireObservation(
+  db: RunData['db'], id: string, deviceId: string, after?: number, allowGesture = false,
+): SavedObservation {
+  const row = db.prepare('SELECT * FROM service_observations WHERE id = ?').get(id) as
+    unknown as SavedObservation | undefined;
+  if (!row || id.startsWith('reconcile-') || (id.startsWith('gesture-') && !allowGesture) ||
+      row.deviceId !== deviceId || row.expires <= Date.now() ||
+      (after !== undefined && row.at <= after)) {
+    throw new ServiceError(409, 'STALE_OBSERVATION');
+  }
+  return row;
+}
+
+export class RunCaptures {
+  constructor(
+    private readonly db: RunData['db'],
+    private readonly artifacts: ArtifactStore,
+    private readonly observationTtlMs: number,
+    private readonly reconcile: (run: LiveRun, evidence: string, observedAt: number) => void,
+  ) {}
+
+  requireForStep(id: string, deviceId: string, gesture: boolean) {
+    return requireObservation(this.db, id, deviceId, undefined, gesture);
+  }
+
+  invalidate(id: string, deviceId: string) {
+    this.db.prepare('DELETE FROM service_observations WHERE id=? AND deviceId=?').run(id, deviceId);
+  }
+
+  async frameResult(run: LiveRun, initialView?: View, onView?: (view: View) => void) {
+    try {
+      return { frame: (await this.capture(run, initialView, onView)).result };
+    } catch (error) {
+      run.signal.throwIfAborted();
+      return { captureError: reason(error) };
+    }
+  }
+
+  async capture(run: LiveRun, initialView?: View, onView?: (view: View) => void): Promise<Result> {
+    const { row, request, device, signal, platform } = run;
+    signal.throwIfAborted();
+    const captured = await captureView(device, row.deviceId, initialView);
+    signal.throwIfAborted();
+    const { metadata, view, before, image, layout } = captured;
+    onView?.(view);
+    let blockedReason: string | undefined;
+    const skills = deviceSkills(device);
+    const screenState = await skills.getLockState?.();
+    try {
+      if (screenState?.lock === 'authentication') throw Error('DEVICE_AUTH_REQUIRED');
+      if (screenState?.lock === 'swipe' && view.controls.some(c => c.secret || c.editable))
+        throw Error('DEVICE_AUTH_REQUIRED');
+      if (screenState?.lock === 'swipe' && view.controls.some(c => /Alert|Dialog|Sheet/.test(c.role)))
+        throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+      await checkDeviceLock(device, screenState);
+      screenAvailable(view);
+    } catch (error) {
+      blockedReason = reason(error);
+    }
+    signal.throwIfAborted();
+    const stable = !metadata.controlsChangedDuringCapture;
+    const token = stable ? randomUUID() : undefined;
+    const gestureToken = !stable && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
+    const reconcile = request.kind === 'capture' && request.input.reconcilePendingActions === true &&
+      before.windowIdentity === view.windowIdentity;
+    const evidence = token ?? gestureToken ?? (reconcile ? 'reconcile-' + randomUUID() : undefined);
+    const stripLayout = (observed: View) => JSON.stringify({
+      ...observed, layout: undefined, commentOrigin: device.commentOrigin, blockedReason,
+    });
+    const observedAt = Date.parse(metadata.observedAt);
+    const expires = observedAt + this.observationTtlMs;
+    await this.artifacts.save(row.id, 'screenshot', 'image/png', image, {
+      observationId: token, observedAt: metadata.observedAt,
+    }, evidence ? () => {
+      this.db.prepare('INSERT INTO service_observations(id,deviceId,at,expires,before,view) VALUES(?,?,?,?,?,?)')
+        .run(evidence, row.deviceId, observedAt, expires, stripLayout(before), stripLayout(view));
+    } : undefined);
+    if (reconcile && evidence && expires > Date.now()) {
+      signal.throwIfAborted();
+      // Capture verified the same foreground window and geometry around the screenshot.
+      this.reconcile(run, evidence, observedAt);
+    }
+    if (request.input.includeLayout === true) {
+      const xml = typeof layout === 'string';
+      await this.artifacts.save(row.id, 'layout', xml ? 'application/xml' : 'application/json',
+        xml ? layout : JSON.stringify(layout ?? null), { observedAt: metadata.observedAt });
+    }
+    const controls = view.controls.map((control) => {
+      const selector = control.card && !control.secret ? uniqueSelector(view, control) : undefined;
+      return {
+        id: control.secret ? undefined : control.id, role: control.role,
+        labels: control.secret ? [] : control.labels, bounds: control.bounds,
+        enabled: control.enabled, editable: control.editable && !control.secret,
+        focused: control.focused, secret: control.secret, clickable: control.clickable,
+        checked: control.secret ? undefined : control.checked,
+        value: control.secret ? undefined : control.value, navigation: control.navigation,
+        cardSelector: selector?.within ? selector : undefined,
+      };
+    });
+    return {
+      status: 'succeeded',
+      result: {
+        kind: 'capture', observedAt: metadata.observedAt, stable, blockedReason, screenState,
+        availableSkills: availableSkills(skills),
+        observationId: token, gestureObservationId: gestureToken,
+        width: metadata.width, height: metadata.height, rotation: metadata.rotation,
+        actionWidth: metadata.actionWidth, actionHeight: metadata.actionHeight, app: metadata.app, controls,
+      },
+    };
+  }
+}

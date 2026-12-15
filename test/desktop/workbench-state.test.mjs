@@ -1,0 +1,300 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createSession } from '../../desktop/renderer/state.mjs';
+import { bindEvents } from '../../desktop/renderer/events.mjs';
+import { createStatus } from '../../desktop/renderer/components/status.mjs';
+import { renderButtons } from '../../desktop/renderer/components/buttons.mjs';
+import { createHistory } from '../../desktop/renderer/chat/history.mjs';
+import { canAct } from '../../desktop/renderer/devices/access.mjs';
+import { createDevices } from '../../desktop/renderer/devices/list.mjs';
+import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
+import { bindManualControls } from '../../desktop/renderer/devices/manual.mjs';
+import { ApiError } from '../../dist/api/client.js';
+import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
+
+const record = { id: 'run', mode: 'script', started: '2026-01-01', status: 'running', lastEventId: 2 };
+
+// Use the real event handler and button logic with the expensive painting stubbed out.
+function desktop(history, runDetails, action) {
+  let emit;
+  const elements = new Map();
+  const getElementById = id => {
+    if (!elements.has(id)) elements.set(id, { setAttribute() {}, dataset: {} });
+    return elements.get(id);
+  };
+  const ui = createSession({ onEvent(fn) { emit = fn; }, history, runDetails, action }, getElementById);
+  ui.selected = 'phone';
+  ui.devices = [{ id: ui.selected, available: true, platform: 'harmony' }];
+  ui.state().draft = 'Test';
+  const status = createStatus(ui);
+  const render = () => renderButtons(ui);
+  const renderFrame = () => { ui.displayedFrame = ui.state().frame; render(); };
+  const preview = createPreview(ui, { renderFrame, render, status });
+  const { loadTurnDetails } = createHistory(ui, status);
+  const refreshLibrary = () => {};
+  const { selectDevice } = createDevices(ui, { render, status, refreshLibrary, refresh() {} });
+  bindManualControls(ui, { preview, renderFrame, message: status.message, refreshLibrary });
+  bindEvents(ui, { preview, status, render, refreshLibrary, delay() {} });
+  return {
+    emit, button: getElementById, state: ui.state, canAct: () => canAct(ui),
+    select: () => selectDevice(ui.devices[0]),
+    show(frame) {
+      preview.markFrame(ui.selected, frame);
+      clearTimeout(ui.state().expiryTimer);
+    },
+    switchTo(id) { ui.devices.push({ ...ui.devices[0], id }); ui.selected = id; render(); },
+    scripts() { ui.workspaceMode = 'script'; render(); },
+    load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
+  };
+}
+
+test('A delayed history response cannot undo a terminal event or remove the script result', async () => {
+  const delayed = Promise.withResolvers();
+  const ui = desktop(() => delayed.promise);
+  const selecting = ui.select();
+  ui.emit({ type: 'run', device: 'phone', record });
+  ui.emit({ type: 'run', device: 'phone', record: { ...record, lastEventId: 1, status: 'queued' } });
+  assert.equal(ui.state().active.status, 'running');
+  ui.emit({ type: 'run', device: 'phone', record: { ...record, status: 'succeeded', lastEventId: 3 } });
+  delayed.resolve({ current: record, history: [] });
+  await selecting;
+  ui.emit({ type: 'run', device: 'phone', record });
+  assert.equal(ui.state().active, null);
+  assert.equal(ui.state().current.status, 'succeeded');
+  assert.equal(ui.state().history[0].status, 'succeeded');
+  assert.equal(ui.button('refresh').disabled, false);
+  assert.equal(ui.button('start').disabled, false);
+});
+
+test('Expanding old turns coalesces requests, keeps outcomes and survives cleanup', async () => {
+  const pending = Promise.withResolvers();
+  let requests = 0;
+  const ui = desktop(undefined, (id, runId) => {
+    requests++;
+    assert.equal(id, 'phone');
+    assert.equal(runId, 'old');
+    return pending.promise;
+  });
+  const turn = { runId: 'old', status: 'needs_review', reason: 'NO_PROGRESS' };
+  const chat = { turns: [turn] };
+  const first = ui.load(chat, turn);
+  await ui.load(chat, turn);
+  pending.resolve({ events: [], historyError: 'RUN_DETAILS_EXPIRED' });
+  await first;
+  await ui.load(chat, turn);
+  assert.equal(requests, 1);
+  assert.equal(turn.historyError, 'RUN_DETAILS_EXPIRED');
+  assert.equal(turn.reason, 'NO_PROGRESS');
+  assert.equal(turn.status, 'needs_review');
+});
+
+test('An unrecoverable watcher failure leaves no phantom run, even during history load', async t => {
+  const delayed = Promise.withResolvers();
+  const ui = desktop(() => delayed.promise);
+  const selecting = ui.select();
+  const api = { async json() { throw new ApiError('FORBIDDEN', 403); } };
+  const bench = new Workbench(ui.emit, { api });
+  t.after(() => bench.shutdown());
+  bench.watch(api, bench.context().signal, { ...record, kind: 'script', deviceId: 'phone' });
+  await bench.watchers.get(record.id).done;
+  delayed.resolve({ current: record, history: [] });
+  await selecting;
+  assert.equal(bench.watchers.size, 0);
+  assert.equal(ui.state().watchError, 'FORBIDDEN');
+  assert.equal(ui.state().active, null);
+  assert.equal(ui.state().current.status, 'disconnected');
+  assert.equal(ui.button('refresh').disabled, false);
+  ui.emit({ type: 'run', device: 'phone', record });
+  assert.equal(ui.state().watchError, undefined);
+  assert.equal(ui.state().active.id, record.id);
+});
+
+test('Locked and protected screens remain readable while writes are disabled until the next fresh capture', () => {
+  const ui = desktop();
+  const frame = { observationId: 'valid', observedAt: new Date().toISOString(), observationTtlMs: 60_000 };
+  for (const blockedReason of ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN']) {
+    ui.show({ ...frame, blockedReason });
+    assert.equal(ui.state().diagnostic.controllable, false);
+    assert.equal(ui.canAct(), false);
+    assert.equal(ui.button('start').disabled, true);
+    assert.equal(ui.button('prepare-device').hidden, true);
+    assert.equal(ui.button('back').disabled, true);
+    assert.equal(ui.button('refresh').disabled, false);
+    assert.equal(ui.button('diagnose').disabled, false);
+    ui.show(frame);
+    assert.equal(ui.canAct(), true);
+    assert.equal(ui.button('start').disabled, false);
+  }
+  ui.show({ ...frame, observedAt: '2020-01-01T00:00:00Z' });
+  assert.equal(ui.canAct(), false);
+  ui.show(frame);
+  ui.emit({ type: 'run', device: 'phone', record: { ...record, status: 'needs_review', reason: 'DEVICE_LOCKED' } });
+  assert.equal(ui.canAct(), false);
+  assert.equal(ui.button('refresh').disabled, false);
+});
+
+test('Only a confirmed swipe lock or sleeping unlocked screen enables preparation, chat and scripts', async () => {
+  const ready = { observationId: 'new', screenState: { power: 'awake', lock: 'unlocked' } };
+  const actions = [];
+  const ui = desktop(undefined, undefined, async (...args) => {
+    actions.push(args);
+    return { frame: ready, result: { action: 'ensureDeviceReady', status: 'succeeded' } };
+  });
+  const prepare = ui.button('prepare-device');
+  const locked = { observationId: 'old', blockedReason: 'DEVICE_LOCKED', screenState: { power: 'asleep', lock: 'swipe' } };
+  ui.state().recordManual = true;
+  ui.state().chat = { id: 'conversation', revision: '1' };
+  ui.show(locked);
+  assert.equal(actions.length, 0);
+  assert.equal(ui.canAct(), false);
+  assert.equal(ui.button('start').disabled, false);
+  assert.equal(ui.button('swipe-mode').disabled, true);
+  assert.equal(ui.button('manual-record').disabled, true);
+  assert.equal(prepare.hidden, false);
+  assert.equal(prepare.disabled, false);
+  assert.equal(prepare.textContent, 'Wake and swipe up');
+  ui.show({ ...locked, availableSkills: ['ensureDeviceReady', 'wakeScreen'] });
+  assert.equal(prepare.hidden, true);
+  assert.equal(ui.button('start').disabled, true);
+  ui.show({ ...locked, availableSkills: ['ensureDeviceReady', 'wakeScreen', 'dismissLockScreen'] });
+  assert.equal(prepare.disabled, false);
+  await Promise.all([prepare.onclick(), prepare.onclick()]);
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0][0], 'phone');
+  assert.equal(actions[0][1].action, 'ensureDeviceReady');
+  assert.ok(actions[0].slice(2).every(value => value === undefined));
+  assert.equal(ui.state().frame, ready);
+  assert.equal(ui.canAct(), true);
+  assert.equal(prepare.hidden, true);
+
+  const run = { dataset: { platforms: 'harmony' } };
+  ui.button('script-list').querySelectorAll = () => [run];
+  ui.scripts();
+  for (const lock of ['swipe', 'unlocked', 'authentication', 'unknown']) {
+    ui.show({ ...locked, screenState: { power: 'asleep', lock } });
+    const blocked = lock === 'authentication' || lock === 'unknown';
+    assert.equal(ui.button('start').disabled, blocked);
+    assert.equal(prepare.hidden, blocked);
+    assert.equal(run.disabled, blocked);
+    assert.equal(ui.canAct(), false);
+  }
+  assert.equal(actions.length, 1);
+});
+
+test('A legacy capture with native lock markers stays read-only even with a stable token', async t => {
+  const api = { request: async () => new Response('image', { headers: { 'Content-Type': 'image/png' } }) };
+  const bench = new Workbench(() => {}, { api });
+  t.after(() => bench.shutdown());
+  const frame = await bench.frame(api, bench.context().signal, record,
+    { id: 'screen', mediaType: 'image/png' }, {
+      stable: true, app: 'com.ohos.sceneboard', observationId: 'stable',
+      controls: [{ id: 'ScreenLockRootComponent', role: 'Text', labels: [], bounds: { width: 0, height: 0 } }],
+    });
+  assert.equal(frame.blockedReason, 'DEVICE_LOCKED');
+  assert.equal(frame.observationId, 'stable');
+});
+
+test('Preparation sends only an unrecorded step and preserves a verification challenge in the preview', async t => {
+  const sent = [];
+  const api = {
+    async submitRun(body) { sent.push(body); return { id: 'prepare' }; },
+    async waitRun() {
+      return {
+        id: 'prepare', status: 'needs_review', reason: 'DEVICE_AUTH_REQUIRED',
+        artifacts: [{ id: 'preview', mediaType: 'image/png', kind: 'screenshot' }],
+        result: { action: 'ensureDeviceReady', frame: {
+          stable: true, observationId: 'new', screenState: { power: 'awake', lock: 'authentication' },
+        } },
+      };
+    },
+    request: async () => new Response('image', { headers: { 'Content-Type': 'image/png' } }),
+  };
+  const bench = new Workbench(() => {}, { api });
+  t.after(() => bench.shutdown());
+  const step = { action: 'ensureDeviceReady' };
+  const receipt = await bench.action('phone', step, 'old', 'conversation', 'version');
+  assert.deepEqual(sent, [{ deviceId: 'phone', kind: 'step', preview: true, input: { step } }]);
+  assert.equal(receipt.result.status, 'needs_review');
+  assert.equal(receipt.frame.blockedReason, 'DEVICE_AUTH_REQUIRED');
+  assert.equal(receipt.frame.observationId, 'new');
+});
+
+const locked = { blockedReason: 'DEVICE_LOCKED', screenState: { power: 'awake', lock: 'swipe' } };
+const unlocked = { screenState: { power: 'awake', lock: 'unlocked' }, stable: true, observationId: 'new' };
+function prepareFixture(t, preview, { capture = unlocked, reason, failDownload = false } = {}) {
+  const sent = [];
+  const bench = new Workbench(() => {}, { api: {
+    async submitRun(body) { sent.push(body); return { id: body.kind }; },
+    async waitRun(id) {
+      return {
+        id, status: reason ? 'needs_review' : 'succeeded', reason,
+        artifacts: [{ id: 'screen', kind: 'screenshot', mediaType: 'image/png' }],
+        result: id === 'step' ? { action: 'ensureDeviceReady', ...preview } : { kind: 'capture', ...capture },
+      };
+    },
+    async request(path) {
+      if (failDownload && path.includes('/step/')) throw Error('SCREENSHOT_UNAVAILABLE');
+      return new Response('image', { headers: { 'Content-Type': 'image/png' } });
+    },
+  } });
+  t.after(() => bench.shutdown());
+  const ui = desktop(undefined, undefined, (...args) => bench.action(...args));
+  ui.show(locked);
+  return { sent, ui, prepare: () => ui.button('prepare-device').onclick() };
+}
+
+test('Successful preparation retries a failed or tokenless preview with one plain capture on the original phone', async t => {
+  for (const preview of [{ captureError: 'SCREENSHOT_UNAVAILABLE' }, { frame: unlocked },
+    { frame: { ...unlocked, stable: false } }, { frame: { stable: false } }, {}]) {
+    const { sent, ui, prepare } = prepareFixture(t, preview, { failDownload: preview.frame === unlocked });
+    const pending = prepare();
+    ui.switchTo('second-phone');
+    ui.show({ ...locked, blockedReason: 'DEVICE_AUTH_REQUIRED' });
+    await pending;
+    assert.deepEqual(sent, [
+      { deviceId: 'phone', kind: 'step', preview: true, input: { step: { action: 'ensureDeviceReady' } } },
+      { deviceId: 'phone', kind: 'capture', input: {} },
+    ]);
+    assert.equal(ui.state('phone').blockedReason, undefined);
+    assert.equal(ui.state('phone').frame.observationId, 'new');
+    assert.equal(ui.state().blockedReason, 'DEVICE_AUTH_REQUIRED');
+    assert.equal(ui.button('start').disabled, true);
+  }
+});
+
+test('A second unstable preview prompts for a refresh and never repeats the gesture', async t => {
+  const unstable = { stable: false, screenState: unlocked.screenState };
+  const { sent, ui, prepare } = prepareFixture(t, { frame: unstable }, { capture: unstable });
+  await prepare();
+  assert.deepEqual(sent.map(run => run.kind), ['step', 'capture']);
+  assert.equal(ui.canAct(), false);
+  assert.equal(ui.button('refresh').disabled, false);
+  assert.match(ui.button('notice').textContent, /Refresh the screen/);
+});
+
+test('Successful preparation preserves protected screens, legacy lock flags and usable gesture previews', async t => {
+  for (const blockedReason of ['DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'DEVICE_LOCKED']) {
+    const { sent, ui, prepare } = prepareFixture(t, { frame: { blockedReason } });
+    await prepare();
+    assert.equal(sent.length, 1);
+    assert.equal(ui.state().blockedReason, blockedReason);
+    assert.equal(ui.button('prepare-device').hidden, true);
+    assert.equal(ui.button('start').disabled, true);
+  }
+  const { sent, ui, prepare } = prepareFixture(t, { frame: { stable: false, gestureObservationId: 'gesture' } });
+  await prepare();
+  assert.equal(sent.length, 1);
+  assert.equal(ui.canAct(), true);
+});
+
+test('A preparation awaiting review never captures again or acknowledges pending actions', async t => {
+  for (const reason of ['PENDING_ACTION_REVIEW_REQUIRED', 'ACTION_OUTCOME_UNKNOWN', 'DEVICE_AUTH_REQUIRED']) {
+    const { sent, ui, prepare } = prepareFixture(t, {}, { reason });
+    await prepare();
+    assert.equal(sent.length, 1);
+    assert.equal(ui.canAct(), false);
+    assert.equal(ui.button('start').disabled, true);
+    assert.equal(ui.button('refresh').disabled, false);
+    assert.match(ui.button('notice').textContent, new RegExp(reason));
+  }
+});

@@ -44,7 +44,9 @@ Choose **Workbench settings → Display language** to switch between English and
 - [Installation and device setup](docs/setup.md) covers setup from source or a package and connecting HarmonyOS, iPhone, and Android devices.
 - [Desktop workbench](docs/desktop.md) covers conversations, image recognition, the script library, and settings.
 - [CLI](docs/cli.md) covers single-step commands, scripts, agent tasks, and diagnostics.
+- [Device and workflow skills](docs/skills.md) covers screen preparation, built-in workflows and installing a versioned skill.
 - [Standalone service and HTTP API](docs/api-design.md) covers integration, access control, and the run contract.
+- [Architecture and project layout](docs/architecture.md) explains where to make changes and how to verify them.
 
 See [AGENTS.md](AGENTS.md) for repository development conventions.
 

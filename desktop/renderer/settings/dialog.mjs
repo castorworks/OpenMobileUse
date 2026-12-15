@@ -1,0 +1,224 @@
+import { t, displayLanguage, localized, issueMessages, describe, nice, clock } from '../i18n/index.mjs';
+import { element } from '../components/dom.mjs';
+import { blockedScreens } from '../devices/access.mjs';
+
+export function createSettings(ui, { status, busy, deviceList, library, render, composer, changeLanguage }) {
+  const { $, api, states } = ui;
+  const { feedback, setStatus } = status;
+  const { prepareAndroid, rescanAndroid, rescan } = deviceList;
+  const { resetScripts, refreshScripts } = library;
+
+  function dialog(title, settings = false) {
+    $('dialog-title').textContent = title;
+    $('diagnostic-content').hidden = settings;
+    $('model-content').hidden = !settings;
+    if (!$('dialog').open) $('dialog').showModal();
+  }
+
+  let platformEnvironment;
+  function showPlatformTools() {
+    return api
+      .environment()
+      .then((env) => {
+        platformEnvironment = env;
+        renderPlatformTools(env);
+      })
+      .catch((e) => {
+        feedback('settings-status', () => describe(e.message), 'error');
+      });
+  }
+  function renderPlatformTools(env) {
+    $('platforms').replaceChildren(
+      ...(ui.model.macHost ? ['ios', 'android', 'harmony'] : ['android', 'harmony']).map((k) => {
+        const row = element('p', nice(k) + ' · ' + t(env[k] ? 'toolchainFound' : 'toolchainMissing'));
+        if (ui.scanErrors[k]) row.append(' · ' + t('lastScanFailed') + ' · ' + describe(ui.scanErrors[k]));
+        if (k === 'android' && env.androidSetup.supported) {
+          if (!env.android) {
+            const setup = element('button', t('preparePlatform'), 'text-button');
+            setup.onclick = prepareAndroid;
+            row.append(setup);
+          }
+          const choose = element('button', t('chooseAndroidSdk'), 'text-button');
+          choose.onclick = async () => {
+            if (ui.androidPreparing) return;
+            choose.disabled = true;
+            try {
+              if (await api.chooseAndroidSdk()) {
+                await rescanAndroid();
+                await showPlatformTools();
+              }
+            } catch (e) {
+              feedback('settings-status', () => describe(e.message), 'error');
+            } finally {
+              choose.disabled = false;
+            }
+          };
+          row.append(choose);
+        } else if (!env[k]) {
+          const link = element('button', t('getPlatformTools'), 'text-button');
+          link.onclick = async () => {
+            link.disabled = true;
+            try {
+              await api.platformSetup(k);
+            } catch (e) {
+              feedback('settings-status', () => describe(e.message), 'error');
+            } finally {
+              link.disabled = false;
+            }
+          };
+          row.append(link);
+        }
+        return row;
+      }),
+    );
+  }
+
+  function showModel() {
+    if (!ui.model) return;
+    dialog(t('settings'), true);
+    $('display-language').value = displayLanguage;
+    $('connection-mode').value = ui.model.mode || 'custom';
+    $('endpoint').value = ui.model.customEndpoint || ui.model.endpoint;
+    $('host-setup').hidden = !ui.model.local;
+    if (ui.model.local) showPlatformTools();
+    $('key').value = '';
+    showConnectionFields();
+    setStatus('settings-status', () => describe(ui.model.storageWarning || ui.model.connectionError || ui.model.serviceWarning));
+    $('display-language').focus();
+  }
+
+  function showConnectionFields() {
+    const mode = $('connection-mode').value;
+    const manual = mode === 'custom';
+    const { model: profile = '', useImages = false } = ui.model.profiles?.[mode] || ui.model;
+    const current = mode === (ui.model.mode || 'custom');
+    const known = current ? (ui.model.modelProfiles || []).map((item) => item.id) : [];
+    const profiles = [...new Set(profile ? [...known, profile] : known)];
+    $('custom-connection').hidden = !manual;
+    if (!manual) $('key').value = '';
+    $('local-service-detail').hidden = manual;
+    $('model-id').replaceChildren(new Option('', ''), ...profiles.map((id) => new Option(id, id)));
+    $('model-id').value = profile;
+    $('use-images').checked = useImages;
+    refreshSettingsText();
+  }
+  function refreshSettingsText() {
+    $('dialog-title').textContent = t('settings');
+    $('local-service-detail').textContent = t('localServiceHint');
+    $('key').placeholder = (ui.model.customHasKey ?? ui.model.hasKey) ? t('keepToken') : t('enterToken');
+    if ($('model-id').options[0]) $('model-id').options[0].textContent = t('defaultModel');
+  }
+
+  $('display-language').onchange = async (event) => {
+    const select = event.currentTarget;
+    select.disabled = true;
+    try {
+      const { language } = await api.setLanguage(select.value);
+      changeLanguage(language);
+    } catch (error) {
+      select.value = displayLanguage;
+      feedback('settings-status', () => describe(error.message), 'error');
+    } finally {
+      select.disabled = false;
+    }
+  };
+  $('connection-mode').onchange = showConnectionFields;
+  $('model-settings').onclick = showModel;
+  $('diagnose-service').onclick = async () => {
+    const button = $('diagnose-service');
+    button.disabled = true;
+    try {
+      const checks = await api.diagnoseService();
+      feedback('settings-status', () => checks.map(({ label, labelKey, status }) =>
+        (labelKey ? t(labelKey) : nice(label)) + ' · ' + (status === 'ok' ? nice(status) : describe(status)),
+      ).join(' | '), checks.some((check) => check.status !== 'ok') ? 'error' : 'success');
+    } catch (error) {
+      feedback('settings-status', () => describe(error.message), 'error');
+    } finally {
+      button.disabled = false;
+    }
+  };
+
+  function showConnection() {
+    $('service-warning').textContent = ui.model.serviceWarning && ui.model.connectionStatus === 'online'
+      ? localized(issueMessages, ui.model.serviceWarning, ui.model.serviceWarning) : '';
+    $('service-location').textContent = ui.model.mode === 'local'
+      ? t('automaticLocal')
+      : ui.model.local ? t('customLocal') : t('remoteService');
+    $('service-location').title = ui.model.endpoint;
+    $('emulator').hidden = !ui.model.local || !ui.model.macHost;
+  }
+
+  $('save-key').onclick = async () => {
+    try {
+      $('save-key').disabled = true;
+      const nextMode = $('connection-mode').value;
+      const changed = nextMode !== (ui.model.mode || 'custom') ||
+        (nextMode === 'custom' && (ui.model.endpoint !== $('endpoint').value.trim().replace(/\/$/, '') || !!$('key').value.trim()));
+      ui.model = await api.saveSettings({
+        mode: nextMode,
+        endpoint: $('endpoint').value,
+        model: $('model-id').value,
+        useImages: $('use-images').checked,
+        key: $('key').value,
+      });
+      if (changed) {
+        states.clear();
+        ui.devices = [];
+        ui.selected = '';
+        ui.androidSetup = null;
+        resetScripts();
+        render();
+      }
+      $('key').value = '';
+      $('dialog').close();
+      showConnection();
+      composer();
+      await rescan();
+      if (ui.model.storageWarning) setStatus('scan-status', () => describe(ui.model.storageWarning));
+      if (ui.workspaceMode === 'script') await refreshScripts();
+    } catch (e) {
+      feedback('settings-status', () => describe(e.message), 'error');
+    } finally {
+      $('save-key').disabled = false;
+    }
+  };
+  $('dialog').onclose = () => {
+    $('key').value = '';
+  };
+
+  $('diagnose').onclick = () => {
+    const id = ui.selected;
+    busy(id, async (s) => {
+      const report = await api.probe(id);
+      s.diagnostic = report;
+      const blocked = report.probes.find(p => blockedScreens.has(p.error));
+      if (blocked) s.blockedReason = blocked.error;
+      if (ui.selected !== id) return;
+      dialog(t('diagnostics'));
+      const rows = [
+        report.controllable ? t('deviceControllable') : t('deviceUncontrollable'),
+        ...report.probes.map(
+          (p) =>
+            nice(p.stage) +
+            ' · ' +
+            (p.ok ? nice('ok') : describe(p.error)) +
+            (p.next && !Object.hasOwn(issueMessages, p.error) ? ' · ' + p.next : ''),
+        ),
+      ];
+      const pending = report.unconfirmed.map(action =>
+        element('p', t('pendingReview') + ' · ' + nice(action.action) + ' · ' + clock(action.dispatchedAt)));
+      $('diagnostic-content').replaceChildren(...rows.map((v) => element('p', v)), ...pending);
+    });
+  };
+
+  function translateSettings() {
+    if (ui.model) showConnection();
+    if (ui.model && $('dialog').open && !$('model-content').hidden) {
+      refreshSettingsText();
+      if (ui.model.local && platformEnvironment) renderPlatformTools(platformEnvironment);
+    }
+  }
+
+  return { showPlatformTools, showConnection, showModel, translateSettings };
+}

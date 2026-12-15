@@ -56,6 +56,17 @@ node dist/cli.js doctor --device "$DEVICE" --json
 
 单步命令直接操作前台界面，无需配置模型。
 
+对支持的 Android 和 HarmonyOS 手机，`prepare` 会按需唤醒，并在确认只需上滑时尝试解锁。遇到密码或生物识别提示，请在手机上完成验证。对话、Agent 和脚本启动时会自动准备设备。准备完成后请重新采集画面，再使用坐标操作。
+
+```sh
+node dist/cli.js prepare --device "$DEVICE" --json
+node dist/cli.js goHome --device "$DEVICE" --json
+node dist/cli.js switchApp --device "$DEVICE" --app com.android.settings --json
+node dist/cli.js dismissKeyboard --device "$DEVICE" --json
+```
+
+`switchApp` 接收已安装应用的包名或 bundle ID。上例用的是 Android 设置。应用已在前台时，服务会跳过启动并核对结果。若驱动无法收起键盘或无法确认结果，请在手机上检查后继续。
+
 ### 启动指定 App
 
 用 `launch --app` 打开已安装的应用。`settings` 是三端通用的系统设置别名。其他应用在 Android 上传入包名，在鸿蒙和 iOS 上传入 bundle ID。
@@ -91,16 +102,18 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 ## 脚本和条件等待
 
-`run` 按顺序执行 JSON 脚本，不调用模型。加 `--repeat <次数>` 可连续执行 1 到 100 轮，加 `--output <目录>` 会为每次运行保存一份 JSON 报告。下例使用 [examples/settings-search.json](../../examples/settings-search.json)，它在三端的系统设置中搜索并退出，按简体中文界面编写。
+用 `node dist/cli.js skills --json` 查看可用版本。用 `node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json` 运行[业务技能](skills.md)。每次运行从 `--script` 和 `--skill` 中选一项。
+
+`run` 按顺序执行 JSON 脚本，不调用模型。加 `--repeat <次数>` 可连续执行 1 到 100 轮，加 `--output <目录>` 会为每次运行保存一份 JSON 报告。下例使用 [examples/scripts/settings-search.json](../../examples/scripts/settings-search.json)，它在三端的系统设置中搜索并退出，按简体中文界面编写。
 
 ```sh
-node dist/cli.js run --device "$DEVICE" --script examples/settings-search.json --output ./results --json
+node dist/cli.js run --device "$DEVICE" --script examples/scripts/settings-search.json --output ./results --json
 node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
 ```
 
 手写脚本和新对话录制使用同一种 JSON。CLI 也可以直接重放已有的 V2 录制。顶层包含 `steps`，每一步把 `action` 和参数写在同一个对象里。可在顶层用 `platform` 限定手机平台，或用 `targets` 定义按平台选择的控件，再通过步骤中的 `target` 引用。`platforms` 可限定某一步适用的手机平台。
 
-录制中的 `goHome` 会核对安卓默认主屏幕，`pauseVideoCenter` 会核对同一作品的暂停状态，`verifiedSearch` 会核对实际搜索词和请求的结果。
+录制中的 `goHome` 会核对 Android、HarmonyOS 或 iOS 的主屏幕，`pauseVideoCenter` 会核对同一作品的暂停状态，`verifiedSearch` 会核对实际搜索词和请求的结果。
 
 常用动作有 `launchApp`、`tap`、`swipe`、`input`、`back` 和 `waitFor`。参数沿用单步命令，JSON 中使用 `fromX`、`durationMs`、`timeoutMs` 等小驼峰字段。可用 `id`、`label` 和 `role` 定位控件。iOS 的 `back` 指定页面上的导航或取消按钮，鸿蒙与 Android 使用系统返回键。软件键盘打开时，第一次返回可能只收起键盘。
 
@@ -131,11 +144,11 @@ node dist/cli.js run --device "$DEVICE" --script ./recording.json
 
 配置上下文窗口后，服务会计入工具参数定义，并根据缩放后的图片尺寸估算图像开销。遇到控件密集的页面，对话优先保留与指令匹配的控件、新出现的标签、本机识别文字和近期笔记。裁剪控件时会同步移除工具参数中的对应引用。如果上下文无法同时容纳截图和本轮请求，对话会改用原生控件和本机文字识别。
 
-下例从 Android 简体中文设置首页打开搜索，其他设备换用对应的任务文件：[Android](../../examples/agent-open-search-android.json) · [鸿蒙](../../examples/agent-open-search-harmony.json) · [iPhone](../../examples/agent-open-search-ios.json)。这个任务使用视觉定位，所选模型需要支持图像和函数调用。
+下例从 Android 简体中文设置首页打开搜索，其他设备换用对应的任务文件：[Android](../../examples/tasks/agent-open-search-android.json) · [鸿蒙](../../examples/tasks/agent-open-search-harmony.json) · [iPhone](../../examples/tasks/agent-open-search-ios.json)。这个任务使用视觉定位，所选模型需要支持图像和函数调用。
 
 ```sh
 node dist/cli.js launch --device "$DEVICE" --app settings
-node dist/cli.js agent --device "$DEVICE" --task examples/agent-open-search-android.json --vision --json
+node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-search-android.json --vision --json
 ```
 
 报告中的状态：检查点全部通过为 `succeeded`；需要人工处理时为 `needs_review`，例如出现未授权 App、可识别的敏感输入或阻塞弹窗，或模型请求接管；模型协议、鉴权、设备故障或超出决策次数和时长时为 `failed`。

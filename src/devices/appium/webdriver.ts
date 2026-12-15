@@ -1,0 +1,243 @@
+import {
+  checkDeviceLock, isAppIdentifier, type Control, type InstalledApp, type LaunchStep, type Step, type StepDevice, type View,
+} from '../../execution/step-model.js';
+import type { Device, Move, Screen } from '../../features/bluetooth/navigation.js';
+import { commentCloseTarget, commentVideo, type CommentVideo } from '../../features/video/comment-panel.js';
+import { nodeXPath, xmlControls } from '../../perception/layout/native.js';
+import { AndroidAdapter, androidCapabilities } from '../android/adapter.js';
+import { androidTitle, classifyAndroidSettings } from '../android/settings.js';
+import { androidTapURL, closeCommentPanel } from '../android/tap.js';
+import { IOSAdapter, iosCapabilities } from '../ios/adapter.js';
+import { classifyIOSSettings } from '../ios/settings.js';
+import type { Dispatch } from '../session.js';
+import { dismissKeyboard, writeInput } from './input.js';
+import { observed, request } from './protocol.js';
+import { AppiumSession, type DeviceProbes, type Family, type WebDriverOptions } from './session.js';
+import { other, type SettingsView } from './settings.js';
+
+export { appiumEndpoint } from './protocol.js';
+export type { WebDriverOptions } from './session.js';
+
+export function classifyXml(platform: Family, source: string): SettingsView {
+  return platform === 'ios' ? classifyIOSSettings(source) : classifyAndroidSettings(source);
+}
+
+export class WebDriver implements Device, StepDevice {
+  readonly platform: Family;
+  readonly id: string;
+  readonly sessionId: string;
+  private readonly adapter: AndroidAdapter | IOSAdapter;
+  readonly screen: AndroidAdapter['screen'] | IOSAdapter['screen'];
+  commentOrigin?: CommentVideo;
+
+  private constructor(private readonly session: AppiumSession) {
+    this.platform = session.platform;
+    this.id = session.id;
+    this.sessionId = session.sessionId;
+    const probes: DeviceProbes = {
+      snapshot: () => this.snapshot(),
+      foregroundApp: () => this.foregroundApp(),
+      checkLock: () => checkDeviceLock(this),
+    };
+    this.adapter = session.platform === 'ios'
+      ? new IOSAdapter(session, probes)
+      : new AndroidAdapter(session, probes, (...args) => this.screenShell(...args));
+    this.screen = this.adapter.screen;
+  }
+
+  static async open(
+    platform: Family,
+    id: string,
+    dispatch: Dispatch,
+    mode: 'settings' | 'foreground' = 'settings',
+    optionsOrTimeout: WebDriverOptions | number = {},
+    legacyIdleTimeoutMs?: number,
+  ) {
+    const options: WebDriverOptions = typeof optionsOrTimeout === 'number'
+      ? { newCommandTimeoutSeconds: optionsOrTimeout }
+      : optionsOrTimeout;
+    const capabilities = platform === 'ios'
+      ? iosCapabilities(mode, options)
+      : androidCapabilities(options, legacyIdleTimeoutMs);
+    return new WebDriver(await AppiumSession.open(platform, id, dispatch, mode, options, capabilities));
+  }
+
+  static closeSession(endpoint: string, sessionId: string) {
+    return AppiumSession.closeSession(endpoint, sessionId);
+  }
+
+  private screenShell(...args: string[]) {
+    if (!(this.adapter instanceof AndroidAdapter)) throw Error('ANDROID_UNAVAILABLE');
+    return this.adapter.shell(args, 4000);
+  }
+
+  private gestureDisplay() {
+    if (!(this.adapter instanceof AndroidAdapter)) throw Error('ANDROID_UNAVAILABLE');
+    return this.adapter.shell(['dumpsys', 'window', 'displays']).catch(() => {
+      throw Error('COMMENT_CLOSE_POINT_UNAVAILABLE');
+    });
+  }
+
+  async isLocked() {
+    return (await this.session.mobile<unknown>('isLocked')) === true;
+  }
+
+  async listApps(): Promise<InstalledApp[]> {
+    type AppInfo = { CFBundleDisplayName?: string; CFBundleName?: string };
+    const result = await this.session.mobile<Record<string, AppInfo> | string[]>('listApps', this.adapter.listOptions);
+    const apps: InstalledApp[] = [];
+    if (Array.isArray(result)) {
+      // Older UiAutomator2 drivers return just the package names.
+      for (const id of new Set(result)) if (isAppIdentifier(id)) apps.push({ id });
+    } else if (result && typeof result === 'object') {
+      for (const [id, info] of Object.entries(result)) {
+        if (!isAppIdentifier(id) || !info || typeof info !== 'object') continue;
+        const name = [info.CFBundleDisplayName, info.CFBundleName]
+          .find((label) => typeof label === 'string' && label.trim())?.trim();
+        apps.push(name ? { id, name } : { id });
+      }
+    }
+    if (!apps.length) throw Error('APP_LIST_UNAVAILABLE');
+    return apps;
+  }
+
+  async foregroundApp() {
+    const app = await observed(this.adapter.foregroundApp());
+    if (!app) throw new Error('FOREGROUND_APP_UNAVAILABLE');
+    return app;
+  }
+
+  goHome(signal?: AbortSignal) {
+    return this.adapter.goHome(signal);
+  }
+
+  async launch(step: LaunchStep, guard?: (targetApp: string) => void, signal?: AbortSignal) {
+    if (!isAppIdentifier(step.app)) throw new Error('INVALID_APP_ID');
+    return this.adapter.launch(step, guard, signal);
+  }
+
+  async observe(): Promise<SettingsView> {
+    if (await this.foregroundApp() !== this.adapter.settings) return other;
+    return classifyXml(this.platform, await observed(request<string>(this.session.url + '/source', 'GET')));
+  }
+
+  settingsScreen(view: View): Screen {
+    return view.app === this.adapter.settings && typeof view.layout === 'string'
+      ? classifyXml(this.platform, view.layout)
+      : other;
+  }
+
+  async snapshot(): Promise<View> {
+    const view = await observed(this.readSnapshot());
+    if (this.platform === 'android') this.commentOrigin = commentVideo(view, this.commentOrigin);
+    return view;
+  }
+
+  private async readSnapshot(): Promise<View> {
+    const app = await this.foregroundApp();
+    const rotation = async () => {
+      const current = await request<{ z: number } | null>(this.session.url + '/rotation', 'GET');
+      if (!current || !Number.isFinite(current.z)) throw new Error('DISPLAY_ROTATION_UNAVAILABLE');
+      return current.z;
+    };
+    const angle = await rotation();
+    const rect = await request<{ width: number; height: number } | null>(
+      this.session.url + '/window/rect',
+      'GET',
+    );
+    if (
+      !rect ||
+      !Number.isInteger(rect.width) ||
+      rect.width <= 0 ||
+      !Number.isInteger(rect.height) ||
+      rect.height <= 0
+    )
+      throw new Error('DISPLAY_GEOMETRY_UNAVAILABLE');
+    const { width, height } = rect;
+    const layout = await request<string>(this.session.url + '/source', 'GET');
+    if (app !== (await this.foregroundApp()) || angle !== (await rotation()))
+      throw new Error('STALE_OBSERVATION');
+    const controls = xmlControls(this.platform, layout, app, width, height);
+    if (this.adapter instanceof IOSAdapter) await this.adapter.resolveFocus(controls);
+    const window = this.platform === 'android' ? await this.session.mobile<string>('getCurrentActivity') : app;
+    return {
+      app,
+      window,
+      width,
+      height,
+      rotation: angle,
+      controls,
+      layout,
+    };
+  }
+
+  screenshot() {
+    return this.session.screenshot();
+  }
+
+  async back() {
+    if (this.platform !== 'android') throw new Error('NAVIGATION_BUTTON_REQUIRED');
+    await this.session.dispatch('back', () => request(this.session.url + '/back', 'POST', {}));
+  }
+
+  dismissKeyboard(signal?: AbortSignal) {
+    return dismissKeyboard(this.adapter, signal);
+  }
+
+  async perform(step: Step, view: View, node?: Control, signal?: AbortSignal, verify?: () => Promise<boolean>) {
+    if (this.adapter instanceof AndroidAdapter && step.kind === 'tap') {
+      const close = commentCloseTarget(view, step, node);
+      if (close) return closeCommentPanel(this.adapter, view, step, close, this.commentOrigin, await this.gestureDisplay(), signal);
+    }
+    if (step.kind === 'swipe' || 'point' in step) {
+      await this.session.touch(step, view, verify);
+      return;
+    }
+    const field = node!;
+    const url = this.platform === 'android' && step.kind === 'tap' && field.id && field.role
+      ? await androidTapURL(this.session, view, field, step.selector)
+      : await this.session.elementURL({
+          using: 'xpath', value: nodeXPath(this.platform, view.app, field, step.selector.label),
+        });
+    signal?.throwIfAborted();
+    if (step.kind === 'tap') {
+      await this.session.dispatch('tap', () => this.session.click(url), verify);
+      return;
+    }
+    return writeInput(this.adapter, url, view, field, step, signal);
+  }
+
+  async move(action: Move, from: Screen, entryKey?: string) {
+    if (action === 'openSettings') {
+      await this.session.dispatch(action, () => this.adapter.openSettings());
+      return;
+    }
+    const now = await this.observe();
+    if (now.page !== from.page || now.marker !== from.marker || now.layoutKey !== from.layoutKey)
+      throw new Error('STALE_OBSERVATION');
+    if (
+      action === 'back' &&
+      this.platform === 'android' &&
+      ['connected', 'bluetooth', 'preferences'].includes(now.page)
+    ) {
+      await this.session.dispatch(action, () => request(this.session.url + '/back', 'POST', {}));
+      return;
+    }
+    let locator = action === 'forward' ? now.forward : now.back;
+    if (action === 'tap') {
+      const entry = now.entries?.find((e) => e.key === entryKey && e.allowed);
+      if (!entry) throw new Error('TARGET_OUT_OF_SCOPE');
+      locator =
+        this.platform === 'ios'
+          ? { using: 'accessibility id', value: entry.key }
+          : androidTitle(entry.key);
+    }
+    if (!locator) throw new Error('Unsupported Settings navigation target');
+    const url = await this.session.elementURL(locator);
+    await this.session.dispatch(action, () => request(url + '/click', 'POST', {}));
+  }
+
+  close() {
+    return this.session.close();
+  }
+}

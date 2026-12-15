@@ -1,9 +1,9 @@
-const { app } = require('electron');
-const { startWorkbench } = require('./window.cjs');
+const { app, shell } = require('electron');
+const { startWorkbench } = require('./main/window.cjs');
 if (process.argv.includes('--create-shortcuts')) {
   app.whenReady().then(() => {
     if (process.platform !== 'win32') throw Error('This command creates Windows shortcuts.');
-    require('./windows-shell.cjs').updateShortcuts({ create: true });
+    require('./main/platform/windows-shell.cjs').createWindowsShell(app, shell).updateShortcuts({ create: true });
     app.exit(0);
   }).catch((error) => {
     console.error(error.message);

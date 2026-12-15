@@ -1,0 +1,82 @@
+import { t } from '../i18n/index.mjs';
+
+export const blockedScreens = new Set(['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN']);
+
+export function preparation(s) {
+  // Older services cannot distinguish a swipe-only screen from a passcode prompt.
+  if (s.blockedReason !== 'DEVICE_LOCKED') return;
+  const screen = s.frame?.screenState;
+  const skills = s.frame?.availableSkills;
+  if (Array.isArray(skills) && (!skills.includes('ensureDeviceReady') ||
+      (screen?.power === 'asleep' && !skills.includes('wakeScreen')) ||
+      (screen?.lock === 'swipe' && !skills.includes('dismissLockScreen')))) return;
+  if (screen?.lock === 'swipe' && screen.power === 'asleep') return 'wakeAndSwipe';
+  if (screen?.lock === 'swipe' && screen.power === 'awake') return 'dismissLockScreen';
+  if (screen?.lock === 'unlocked' && screen.power === 'asleep') return 'wakeScreen';
+}
+
+export function deviceWarning(s) {
+  if (!s.blockedReason) return t('probeFailed');
+  if (s.blockedReason === 'DEVICE_AUTH_REQUIRED') return t('authenticationRequired');
+  const prepare = preparation(s);
+  if (!prepare) return t('readOnlyScreen');
+  return t(prepare === 'wakeScreen' ? 'screenAsleep' : 'swipeAvailable');
+}
+
+export function applyBlockedStatus(s, reason, frame) {
+  // A transition frame may still show the prior swipe screen after the
+  // driver has detected a verification prompt.
+  const blocked = reason === 'DEVICE_AUTH_REQUIRED' || reason === 'SENSITIVE_OR_BLOCKED_SCREEN'
+    ? reason : frame?.blockedReason || reason;
+  if (!blockedScreens.has(blocked)) return;
+  s.blockedReason = blocked;
+  s.diagnostic = { controllable: false };
+}
+
+export function label(ui, device) {
+  const title = device.platform === 'android' && device.connection === 'emulator' ? t('androidEmulator') : device.model;
+  return ui.devices.some(
+    (other) => other.id !== device.id && other.model === device.model && other.platform === device.platform,
+  )
+    ? title + ' · ' + device.id.slice(-5)
+    : title;
+}
+
+export function frameLifetime(frame) {
+  if (!frame?.observationTtlMs || !frame.observedAt) return Infinity;
+  return Date.parse(frame.observedAt) + frame.observationTtlMs - Date.now();
+}
+
+function canReadFrame(ui) {
+  const { state } = ui;
+  const s = state(),
+    t = ui.devices.find((x) => x.id === ui.selected);
+  return !!(
+    s.frame &&
+    ui.displayedFrame === s.frame &&
+    t?.available &&
+    ui.model?.connectionStatus !== 'offline' && ui.model?.connectionStatus !== 'connecting' &&
+    !t.needsReview &&
+    !s.busy &&
+    !s.active &&
+    frameLifetime(s.frame) > 0 &&
+    (s.frame.observationId || s.frame.gestureObservationId)
+  );
+}
+
+export function canAct(ui) {
+  return canReadFrame(ui) && !ui.state().blockedReason && !ui.state().frame.blockedReason;
+}
+
+export function hasCurrentChatFrame(ui, run) {
+  const s = ui.state(), frame = s.frame, final = run.result?.frame;
+  const review = run.status === 'needs_review' &&
+    (blockedScreens.has(run.reason) || run.reason === 'NO_PROGRESS' || (!run.reason && run.result?.replyRequested));
+  if (run.mode !== 'chat' || (run.status !== 'succeeded' && !review) || run.cleanupError ||
+      s.reviewAfterRun || s.pendingActions.length || !canReadFrame(ui) || !final?.stable ||
+      !frame?.observationId || frame.observationId !== final.observationId || !frame.observationTtlMs) return false;
+  // Each verified capture has its own token. A delayed terminal event after
+  // reconnecting must not suppress a refresh, even if the token is still valid.
+  const age = Date.now() - Date.parse(frame.observedAt);
+  return age >= 0 && age < Math.min(5000, frame.observationTtlMs);
+}

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.bluetooth",
+  "version": 1,
+  "title": "Check Bluetooth page and return to Settings",
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    { "skillId": "omu.open-settings", "skillVersion": 1 },
+    { "action": "waitFor", "target": "settings.homeMarker", "state": "visible", "timeoutMs": 5000 },
+    { "action": "route", "name": "settings.toBluetooth" },
+    { "action": "waitFor", "target": "bluetooth.pageMarker", "state": "visible", "timeoutMs": 5000 },
+    { "action": "route", "name": "bluetooth.toSettingsHome" },
+    { "action": "waitFor", "target": "settings.homeMarker", "state": "visible", "timeoutMs": 5000 }
+  ]
+}

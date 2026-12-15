@@ -56,6 +56,17 @@ node dist/cli.js doctor --device "$DEVICE" --json
 
 Single-step commands control the foreground app directly and run without a model.
 
+Run `prepare` to wake a supported Android or HarmonyOS phone and dismiss a verified swipe-only lock. A passcode or biometric prompt requires confirmation on the phone. Chat, agent and script runs prepare the device automatically. Refresh the observation after preparation before using coordinates.
+
+```sh
+node dist/cli.js prepare --device "$DEVICE" --json
+node dist/cli.js goHome --device "$DEVICE" --json
+node dist/cli.js switchApp --device "$DEVICE" --app com.android.settings --json
+node dist/cli.js dismissKeyboard --device "$DEVICE" --json
+```
+
+Use the installed package or bundle ID with `switchApp`. The example uses Android. The service skips launching an app that is already in the foreground and verifies the result. If keyboard dismissal is unavailable or unconfirmed, check the phone before continuing.
+
 ### Launch an App
 
 Use `launch --app` to open an installed app. The `settings` alias opens system settings on all three platforms. For other apps, supply the package name on Android or the bundle ID on HarmonyOS and iOS.
@@ -91,16 +102,18 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 ## Scripts and Conditional Waits
 
-`run` executes JSON script steps in order without calling a model. Add `--repeat <count>` to run the script 1 to 100 times and `--output <directory>` to save a JSON report for each run. The following example uses [examples/settings-search.json](../examples/settings-search.json) to open search and return in system settings on all three platforms. The script targets a phone set to Simplified Chinese.
+Use `node dist/cli.js skills --json` to list available versions. Run a [workflow skill](skills.md) with `node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json`. Specify one of `--script` and `--skill` for each run.
+
+`run` executes JSON script steps in order without calling a model. Add `--repeat <count>` to run the script 1 to 100 times and `--output <directory>` to save a JSON report for each run. The following example uses [examples/scripts/settings-search.json](../examples/scripts/settings-search.json) to open search and return in system settings on all three platforms. The script targets a phone set to Simplified Chinese.
 
 ```sh
-node dist/cli.js run --device "$DEVICE" --script examples/settings-search.json --output ./results --json
+node dist/cli.js run --device "$DEVICE" --script examples/scripts/settings-search.json --output ./results --json
 node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
 ```
 
 Handwritten scripts and new chat recordings use the same JSON format. The CLI can also replay existing V2 recordings. The top-level `steps` array contains an object for each action and its arguments. Use the top-level `platform` to restrict the script to a phone platform, or define platform-specific controls in `targets` and refer to them with each step's `target`. Use `platforms` to limit an individual step to specific phone platforms.
 
-In recordings, `goHome` verifies the default Android home screen, `pauseVideoCenter` verifies that the same video is paused, and `verifiedSearch` verifies the actual query and the requested result.
+In recordings, `goHome` verifies the home screen on Android, HarmonyOS and iOS, `pauseVideoCenter` verifies that the same video is paused, and `verifiedSearch` verifies the actual query and the requested result.
 
 Common actions include `launchApp`, `tap`, `swipe`, `input`, `back`, and `waitFor`. Arguments follow the single-step commands and use lower camel case in JSON, such as `fromX`, `durationMs`, and `timeoutMs`. Select controls by `id`, `label`, or `role`. On iOS, use `back` with the page's navigation or cancel button. On HarmonyOS and Android, `back` presses the system back button. If the software keyboard is open, the first press may dismiss it.
 
@@ -131,11 +144,11 @@ For a model with a 1M context window, set `OMU_MODEL_CONTEXT_TOKENS=1000000` or 
 
 With a configured window, the service budgets for the tool schemas and estimates image cost from the resized image dimensions. On dense screens, chat prioritizes controls matching the request, new labels, local text and recent notes. It omits lower-priority controls and their tool references together. If the screenshot cannot fit with the current request, chat switches to native controls and local text recognition.
 
-The following example opens search from the Android Settings home page with the phone set to Simplified Chinese. Choose the task file for your device ([Android](../examples/agent-open-search-android.json), [HarmonyOS](../examples/agent-open-search-harmony.json), or [iPhone](../examples/agent-open-search-ios.json)). This task uses visual targeting and requires a model that supports images and function calls.
+The following example opens search from the Android Settings home page with the phone set to Simplified Chinese. Choose the task file for your device ([Android](../examples/tasks/agent-open-search-android.json), [HarmonyOS](../examples/tasks/agent-open-search-harmony.json), or [iPhone](../examples/tasks/agent-open-search-ios.json)). This task uses visual targeting and requires a model that supports images and function calls.
 
 ```sh
 node dist/cli.js launch --device "$DEVICE" --app settings
-node dist/cli.js agent --device "$DEVICE" --task examples/agent-open-search-android.json --vision --json
+node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-search-android.json --vision --json
 ```
 
 The report shows `succeeded` once all checkpoints pass. It shows `needs_review` when a person needs to intervene, such as when an unauthorized app, a detected sensitive input field, or a blocking dialog appears, or when the model asks someone to take over. It shows `failed` for model protocol, authentication, or device failures, or when the decision or time limit is exceeded.

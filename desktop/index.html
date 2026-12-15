@@ -8,12 +8,15 @@
       content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
     />
     <title data-i18n="pageTitle">Open Mobile Use · Device Workbench</title>
-    <link rel="stylesheet" href="theme.css" />
-    <link rel="stylesheet" href="style.css" />
-    <script src="renderer-i18n.js" defer></script>
-    <script src="timeline.js" defer></script>
-    <script src="renderer-history.js" defer></script>
-    <script src="renderer.js" defer></script>
+    <link rel="stylesheet" href="renderer/styles/theme.css" />
+    <link rel="stylesheet" href="renderer/styles/controls.css" />
+    <link rel="stylesheet" href="renderer/styles/layout.css" />
+    <link rel="stylesheet" href="renderer/styles/chat.css" />
+    <link rel="stylesheet" href="renderer/styles/scripts.css" />
+    <link rel="stylesheet" href="renderer/styles/devices.css" />
+    <link rel="stylesheet" href="renderer/styles/dialogs.css" />
+    <link rel="stylesheet" href="renderer/styles/responsive.css" />
+    <script type="module" src="renderer/index.mjs"></script>
   </head>
   <body>
     <div class="shell">
@@ -101,9 +104,9 @@
           </div>
           <p class="hint recording-note" data-i18n="recordingNote">AI can read controls and on-screen text. Save confirmed actions from a chat to the script library.</p>
         </section>
-        <section id="script-panel" aria-label="Script library" data-i18n-aria-label="scriptLibrary" hidden>
-          <label for="script-search" class="sr-only" data-i18n="searchScripts">Search by script name</label>
-          <input type="search" id="script-search" placeholder="Search by script name" data-i18n-placeholder="searchScripts" />
+        <section id="script-panel" aria-label="Scripts and skills" data-i18n-aria-label="scriptLibrary" hidden>
+          <label for="script-search" class="sr-only" data-i18n="searchScripts">Search by name, skill ID or version</label>
+          <input type="search" id="script-search" placeholder="Search by name, skill ID or version" data-i18n-placeholder="searchScripts" />
           <label class="checkbox"><input type="checkbox" id="show-archived" /><span data-i18n="showArchived">Show archived scripts</span></label>
           <p class="hint" id="script-target"></p>
           <div id="script-list"></div>
@@ -112,7 +115,7 @@
         <section class="journal" id="script-journal" hidden>
           <div class="section-head">
             <button id="journal-toggle" aria-controls="journal-content" aria-expanded="false" data-i18n="runHistory">
-              Script run history
+              Run history
             </button>
             <span id="run-status" class="badge">Ready to run</span>
             <button class="stop" id="stop" hidden>Stop task</button>
@@ -127,7 +130,7 @@
               <div><small data-i18n="rechecked">Rechecked</small><b>—</b></div>
             </div>
             <ol id="events"></ol>
-            <p id="journal-empty" class="muted" data-i18n="journalEmpty">Run a script to see its steps and verification results.</p>
+            <p id="journal-empty" class="muted" data-i18n="journalEmpty">Run a script or skill to see its steps and verification results.</p>
           </div>
         </section>
       </main>
@@ -165,7 +168,8 @@
         <section class="manual">
           <div class="section-head">
             <h2 data-i18n="manualControls">Manual controls</h2>
-            <div class="seg" aria-label="Screen interaction mode" data-i18n-aria-label="gestureModes">
+            <button id="prepare-device" class="primary" aria-describedby="manual-hint" hidden></button>
+            <div id="gesture-modes" class="seg" aria-label="Screen interaction mode" data-i18n-aria-label="gestureModes">
               <button id="select-mode" aria-pressed="true" data-i18n="selectPoint">Select</button>
               <button id="swipe-mode" aria-pressed="false" data-i18n="swipe">Swipe</button>
             </div>

@@ -1,0 +1,508 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as sleep } from 'node:timers/promises';
+import test from 'node:test';
+import { RunService } from '../../dist/service/runs/service.js';
+import { ActionRejected, withDevice } from '../../dist/devices/session.js';
+
+const actor = { subject: 'fixture' };
+const png = Buffer.alloc(24);
+Buffer.from('89504e470d0a1a0a', 'hex').copy(png);
+png.write('IHDR', 12);
+png.writeUInt32BE(100, 16);
+png.writeUInt32BE(100, 20);
+
+async function fixture(t, options = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'omu-run-service-'));
+  const previousRoot = process.env.OMU_STATE_DIR;
+  process.env.OMU_STATE_DIR = root;
+  const db = new DatabaseSync(join(root, 'api.sqlite'));
+  db.exec('PRAGMA foreign_keys = ON');
+  const data = {
+    db,
+    transaction(work) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const result = work();
+        db.exec('COMMIT');
+        return result;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+  };
+  const state = {
+    app: 'com.example', window: 'main', width: 100, height: 100, rotation: 0,
+    controls: [], taps: 0, opens: 0, action: async () => {}, connection: 'usb', alias: 'native-usb',
+  };
+  const drivers = {
+    async discover(platform) {
+      if (platform === 'android') await state.onScan?.();
+      return platform === 'android' ? [{
+        id: state.alias, hardwareKey: state.hardwareKey ?? 'same-phone', platform,
+        available: true, model: 'Fixture Android', connection: state.connection,
+      }] : [];
+    },
+    async status(platform) { return { platform, available: platform === 'android' }; },
+    async open(target, dispatch) {
+      state.opens++;
+      const snapshot = async () => ({
+        app: state.app, window: state.window, width: state.width, height: state.height,
+        rotation: state.rotation, controls: typeof state.controls === 'function' ? state.controls() : state.controls,
+      });
+      const device = {
+        screen: state.screen,
+        snapshot,
+        screenshot: async () => png,
+        perform: async (step) => dispatch(step.kind, async () => {
+          state.taps++;
+          await state.action();
+        }),
+        back: async () => dispatch('back', async () => {}),
+        launch: async (step) => dispatch('launch', async () => {
+          state.app = step.app;
+          return step.app;
+        }).then(() => state.app),
+        foregroundApp: async () => state.app,
+        observe: async () => ({ page: 'other' }),
+        move: async () => {},
+        close: async () => {},
+      };
+      return { device, owned: { endpoint: 'http://127.0.0.1:4723', sessionId: randomUUID(), ports: [4724] }, close: device.close };
+    },
+    async close() {},
+  };
+  let service;
+  const start = async () => {
+    service = new RunService({ data, artifactDir: join(root, 'artifacts'), drivers, ...options });
+    await service.start();
+    return service;
+  };
+  t.after(async () => {
+    await service?.close();
+    db.close();
+    if (previousRoot === undefined) delete process.env.OMU_STATE_DIR;
+    else process.env.OMU_STATE_DIR = previousRoot;
+    await rm(root, { recursive: true, force: true });
+  });
+  await start();
+  const [{ id }] = await service.listDevices();
+  return {
+    get service() { return service; }, id, state, db,
+    async restart() { await service.close(); return start(); },
+  };
+}
+
+async function waitForRun(service, id, status) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const run = service.getRun(id);
+    if (status ? run.status === status : ['succeeded', 'failed', 'cancelled', 'needs_review'].includes(run.status))
+      return run;
+    await sleep(5);
+  }
+  assert.fail('Run did not reach expected state: ' + JSON.stringify(service.getRun(id)));
+}
+
+async function accept(service, deviceId, kind, input, key = randomUUID(), fields = {}) {
+  return service.submit({ deviceId, kind, input, ...fields }, actor, key);
+}
+
+test('capture and ordinary gestures never dismiss a lock, preparation and replay verify readiness', async t => {
+  const { service, state, id } = await fixture(t);
+  const actions = [];
+  let power = 'asleep', lock = 'swipe';
+  state.screen = {
+    getLockState: async () => ({ power, lock }),
+    async wakeScreen() { actions.push('wake'); power = 'awake'; },
+    async dismissLockScreen() { actions.push('swipe'); lock = 'unlocked'; },
+  };
+  state.controls = () => lock === 'swipe' ? [{ id: 'keyguard_clock_container', labels: [], role: 'Text',
+    bounds: { x: 0, y: 0, width: 60, height: 10 }, enabled: true, editable: false, secret: false }] : [];
+  state.app = 'com.android.systemui';
+  const run = async (kind, input) => waitForRun(service, (await accept(service, id, kind, input)).id);
+  const capture = await run('capture', {});
+  assert.equal(capture.result.blockedReason, 'DEVICE_LOCKED');
+  assert.deepEqual(capture.result.screenState, { power, lock });
+  const gesture = await run('step', { step: { action: 'swipe', fromX: .5, fromY: .9, toX: .5, toY: .2 },
+    observationId: capture.result.observationId });
+  assert.equal(gesture.reason, 'DEVICE_LOCKED');
+  assert.equal(state.taps, 0);
+  assert.deepEqual(actions, []);
+  const prepare = { step: { action: 'ensureDeviceReady' } };
+  await assert.rejects(accept(service, id, 'step', { ...prepare, observationId: capture.result.observationId }), /INVALID_STEP/);
+  const prepared = await run('step', prepare);
+  assert.equal(prepared.status, 'succeeded');
+  assert.deepEqual(actions, ['wake', 'swipe']);
+  assert.equal(prepared.artifacts.length, 0);
+  lock = 'swipe';
+  const script = { steps: [{ action: 'tap', x: .5, y: .3 }] };
+  assert.equal((await run('script', { script })).status, 'succeeded');
+  assert.deepEqual(actions, ['wake', 'swipe', 'swipe']);
+  assert.equal(state.taps, 1);
+  lock = 'authentication';
+  const paused = await run('script', { script });
+  assert.equal(paused.status, 'needs_review');
+  assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
+  assert.equal((await run('capture', {})).result.blockedReason, 'DEVICE_AUTH_REQUIRED');
+  assert.equal(state.taps, 1);
+  assert.equal(actions.length, 3);
+});
+
+test('a read-only capture cannot authorize a gesture after waking into the same app', async t => {
+  const { service, state, id } = await fixture(t);
+  let power = 'asleep';
+  state.screen = {
+    getLockState: async () => ({ power, lock: 'unlocked' }),
+    async wakeScreen() { power = 'awake'; },
+  };
+  const run = async (kind, input) => waitForRun(service, (await accept(service, id, kind, input)).id);
+  const capture = await run('capture', {});
+  assert.equal(capture.result.blockedReason, 'DEVICE_LOCKED');
+  assert.ok(capture.result.availableSkills.includes('wakeScreen'));
+  assert.ok(!capture.result.availableSkills.includes('dismissLockScreen'));
+  assert.equal((await run('step', { step: { action: 'ensureDeviceReady' } })).status, 'succeeded');
+  const tap = observationId => run('step', { step: { action: 'tap', x: 0.5, y: 0.5 }, observationId });
+  assert.equal((await tap(capture.result.observationId)).reason, 'STALE_OBSERVATION');
+  assert.equal(state.taps, 0);
+  const fresh = await run('capture', {});
+  assert.equal((await tap(fresh.result.observationId)).status, 'succeeded');
+  assert.equal(state.taps, 1);
+});
+
+test('a readable system lock screen is not reported as controllable by diagnostics', async t => {
+  const { service, id, state } = await fixture(t);
+  state.app = 'com.android.systemui';
+  state.controls = [{ id: 'keyguard_clock_container' }];
+  const run = await waitForRun(service, (await accept(service, id, 'diagnose', {})).id);
+  assert.equal(run.result.controllable, false);
+  assert.equal(run.result.probes.at(-1).error, 'DEVICE_LOCKED');
+  state.app = 'example.bank';
+  state.controls = [{ secret: true }];
+  const sensitive = await waitForRun(service, (await accept(service, id, 'diagnose', {})).id);
+  assert.equal(sensitive.result.controllable, false);
+  assert.equal(sensitive.result.probes.at(-1).error, 'SENSITIVE_OR_BLOCKED_SCREEN');
+  assert.equal(state.taps, 0);
+});
+
+test('a chat reuses only a fresh terminal read and still checks the screen after its final PNG', async (t) => {
+  const { service, id, state } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources: { beginConversation: () => ({ id: randomUUID(), turn: 1 }) },
+  });
+  let reads, moving = false, ask = true;
+  state.app = 'com.android.systemui';
+  state.controls = () => {
+    reads++;
+    return [{
+      id: state.app === 'com.android.systemui' ? 'keyguard_clock_container' : 'title',
+      labels: [moving ? String(reads) : 'Title'], role: 'Text',
+      bounds: { x: 0, y: 0, width: 60, height: 10 }, enabled: true, editable: false, secret: false,
+    }];
+  };
+  const model = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { observationId } = JSON.parse(JSON.parse(body).messages.at(-1).content);
+    const reply = ask ? { finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
+      id: 'question', type: 'function', function: {
+        name: 'ask_user', arguments: JSON.stringify({ observationId, message: 'Which item?' }),
+      },
+    }] } } : { finish_reason: 'stop', message: { role: 'assistant', content: 'No item selected.' } };
+    return Response.json({ choices: [reply] });
+  });
+  async function chat() {
+    reads = 0;
+    const request = await accept(service, id, 'chat', { message: 'Pick an item' }, randomUUID(), { preview: true });
+    return waitForRun(service, request.id);
+  }
+  const locked = await chat();
+  assert.equal(locked.reason, 'DEVICE_LOCKED');
+  assert.equal(model.mock.callCount(), 0);
+  assert.equal(reads, 2);
+  assert.equal(locked.artifacts.length, 1);
+  assert.ok(locked.result.frame.observationId);
+  assert.equal(locked.result.frame.blockedReason, 'DEVICE_LOCKED');
+
+  state.app = 'example.unlocked';
+  const question = await chat();
+  assert.equal(question.result.replyRequested, true);
+  assert.equal(reads, 3); // initial, verified question (also before the PNG), after the PNG
+  assert.equal(question.result.frame.app, state.app);
+  assert.ok(question.result.frame.observationId);
+  assert.notEqual(question.result.frame.observationId, locked.result.frame.observationId);
+
+  moving = true;
+  const changed = await chat();
+  assert.equal(reads, 3);
+  assert.equal(changed.result.frame.stable, false);
+  assert.equal(changed.result.frame.observationId, undefined);
+
+  ask = false;
+  moving = false;
+  const plain = await chat();
+  assert.equal(plain.status, 'needs_review');
+  assert.equal(reads, 3); // initial, two new samples after the model returned without a guard
+
+  ask = true;
+  let now = 0;
+  t.mock.method(performance, 'now', () => now += 501);
+  const delayed = await chat();
+  assert.equal(delayed.result.replyRequested, true);
+  assert.equal(reads, 4); // the verified question is too old to reuse
+});
+
+test('capture observations, raw artifacts, idempotency and transport changes share the persistent run engine', async (t) => {
+  const { service, id, state } = await fixture(t);
+  const capture = await accept(service, id, 'capture', {});
+  const screen = await waitForRun(service, capture.id);
+  assert.equal(screen.status, 'succeeded');
+  assert.equal(screen.result.stable, true);
+  const artifact = await service.getArtifact(capture.id, screen.artifacts[0].id);
+  assert.equal(artifact.mediaType, 'image/png');
+  assert.deepEqual(artifact.data, png);
+
+  const input = { step: { action: 'tap', x: 0.3, y: 0.5 }, observationId: screen.result.observationId };
+  const key = randomUUID();
+  const accepted = await Promise.all([
+    accept(service, id, 'step', input, key),
+    accept(service, id, 'step', { ...input, step: { y: 0.5, x: 0.3, action: 'tap' } }, key),
+  ]);
+  assert.equal(accepted[0].id, accepted[1].id);
+  const step = await waitForRun(service, accepted[0].id);
+  assert.equal(step.status, 'succeeded');
+  assert.equal(state.taps, 1);
+  await assert.rejects(accept(service, id, 'step', { ...input, step: { action: 'back' } }, key),
+    { code: 'IDEMPOTENCY_CONFLICT' });
+  const events = service.events(step.id).items;
+  assert.deepEqual(events.map((event) => event.sequence), [1, 2, 3, 4, 5]);
+  assert.equal(events.at(-2).type, 'step.result');
+
+  state.connection = 'network';
+  state.alias = 'tcp-alias';
+  const [device] = await service.listDevices(true);
+  assert.equal(device.id, id);
+  assert.equal(device.connection, 'network');
+});
+
+test('ambiguous dispatch gates device writes until a matching, fresh capture is acknowledged', async (t) => {
+  const { service, id, state } = await fixture(t);
+  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
+  state.action = async () => { throw Error('lost receipt'); };
+  const first = await accept(service, id, 'script', { script });
+  assert.equal((await waitForRun(service, first.id)).reason, 'ACTION_OUTCOME_UNKNOWN');
+  const [marker] = service.listPendingActions(id);
+  assert.equal(marker.runId, first.id);
+  await assert.rejects(accept(service, id, 'script', { script }), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+
+  await assert.rejects(service.acknowledgeAction(id, marker.id, {
+    observationId: randomUUID(), outcome: 'accepted_current_state',
+  }, actor), { code: 'STALE_OBSERVATION' });
+  let tick = 0;
+  state.controls = () => [{ id: 'timer', role: 'Text', labels: [String(++tick)],
+    bounds: { x: 0, y: 0, width: 10, height: 10 }, enabled: true, focused: false, editable: false, secret: false }];
+  const moving = await waitForRun(service, (await accept(service, id, 'capture', {})).id);
+  assert.ok(moving.result.gestureObservationId);
+  assert.deepEqual(service.listPendingActions(id), [marker]);
+  await assert.rejects(service.acknowledgeAction(id, marker.id, {
+    observationId: moving.result.gestureObservationId, outcome: 'applied',
+  }, actor), { code: 'STALE_OBSERVATION' });
+  state.controls = [];
+  const capture = await accept(service, id, 'capture', {});
+  const screen = await waitForRun(service, capture.id);
+  const evidence = { observationId: screen.result.observationId, outcome: 'accepted_current_state' };
+  state.window = 'changed';
+  await assert.rejects(service.acknowledgeAction(id, marker.id, evidence, actor), { code: 'STALE_OBSERVATION' });
+  state.window = 'main';
+  const acknowledgement = await service.acknowledgeAction(id, marker.id, evidence, actor);
+  assert.deepEqual(await service.acknowledgeAction(id, marker.id, evidence, actor), acknowledgement);
+  assert.deepEqual(service.listPendingActions(id), []);
+
+  state.action = async () => {};
+  const second = await accept(service, id, 'script', { script });
+  assert.equal((await waitForRun(service, second.id)).status, 'succeeded');
+  assert.equal(state.taps, 2);
+});
+
+test('a definite driver rejection reports the failure without blocking a new run', async (t) => {
+  const { service, id, state } = await fixture(t);
+  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
+  state.action = async () => { throw new ActionRejected('STALE_OBSERVATION'); };
+  const rejected = await accept(service, id, 'script', { script });
+  assert.equal((await waitForRun(service, rejected.id)).reason, 'STALE_OBSERVATION');
+  assert.deepEqual(service.listPendingActions(id), []);
+
+  state.action = async () => {};
+  const retried = await accept(service, id, 'script', { script });
+  assert.equal((await waitForRun(service, retried.id)).status, 'succeeded');
+});
+
+for (const interrupt of ['cancel', 'timeout']) {
+  test(interrupt + ' while scanning cannot revive a queued run', async t => {
+    const { service, id, state, db } = await fixture(t);
+    const gate = Promise.withResolvers();
+    const scanning = Promise.withResolvers();
+    state.onScan = () => { scanning.resolve(); return gate.promise; };
+    const { id: run } = await accept(service, id, 'script', {
+      script: { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] },
+    }, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    await scanning.promise;
+    if (interrupt === 'cancel') {
+      service.cancelRun(run);
+      service.cancelRun(run);
+    } else db.prepare('UPDATE service_runs SET queueUntil=0 WHERE id=?').run(run);
+    gate.resolve();
+    await waitForRun(service, run);
+    await service.close();
+    const cancelled = interrupt === 'cancel';
+    assert.equal(service.getRun(run).reason, cancelled ? 'CANCELLED' : 'QUEUE_TIMEOUT');
+    assert.deepEqual(service.events(run).items.map(event => event.data.status),
+      ['queued', cancelled ? 'cancelled' : 'failed']);
+    assert.equal(state.opens, 0);
+    assert.equal(state.taps, 0);
+  });
+}
+
+test('cancellation while waiting on an external device lock prevents driver open', async t => {
+  const { service, id, state } = await fixture(t);
+  const scanning = Promise.withResolvers();
+  state.onScan = () => scanning.resolve();
+  await withDevice({ platform: 'android', id: state.alias }, randomUUID(), async () => {
+    const { id: run } = await accept(service, id, 'script', {
+      script: { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] },
+    }, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    await scanning.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(service.cancelRun(run).status, 'cancelled');
+    await service.close();
+    assert.deepEqual(service.events(run).items.map(event => event.data.status), ['queued', 'cancelled']);
+    assert.equal(state.opens, 0);
+  });
+});
+
+test('a transport reassigned to another phone while waiting for a lock cannot receive the action', async t => {
+  const { service, id, state } = await fixture(t);
+  const scanned = Promise.withResolvers();
+  state.onScan = () => scanned.resolve();
+  const run = await withDevice({ platform: 'android', id: state.alias }, randomUUID(), async () => {
+    const accepted = await accept(service, id, 'script', {
+      script: { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] },
+    }, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    await scanned.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    state.hardwareKey = 'another-phone';
+    await service.listDevices(true);
+    return accepted;
+  });
+  assert.equal((await waitForRun(service, run.id)).reason, 'DEVICE_IDENTITY_CONFLICT');
+  assert.equal(state.opens, 0);
+  assert.equal(state.taps, 0);
+});
+
+test('a cancellation waits for driver acknowledgement and a queued cancellation never dispatches', async (t) => {
+  const { service, id, state } = await fixture(t);
+  const gate = Promise.withResolvers();
+  const dispatched = Promise.withResolvers();
+  state.action = async () => {
+    dispatched.resolve();
+    await gate.promise;
+  };
+  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
+  const running = await accept(service, id, 'script', { script });
+  await dispatched.promise;
+  t.after(() => gate.resolve());
+  await assert.rejects(accept(service, id, 'script', { script }), { code: 'DEVICE_BUSY' });
+  const queued = await accept(service, id, 'script', { script }, randomUUID(), { onBusy: 'queue', startWithinMs: 2000 });
+  assert.equal(service.cancelRun(queued.id).status, 'cancelled');
+  assert.equal(service.cancelRun(running.id).status, 'cancelling');
+  await sleep(10);
+  assert.equal(service.getRun(running.id).status, 'cancelling');
+  gate.resolve();
+  assert.equal((await waitForRun(service, running.id)).status, 'cancelled');
+  assert.equal(state.taps, 1);
+});
+
+test('cancelling an in-flight write preserves a lost receipt and blocks later writes', async t => {
+  const { service, id, state } = await fixture(t);
+  const dispatched = Promise.withResolvers(), ack = Promise.withResolvers();
+  state.action = async () => {
+    dispatched.resolve();
+    await ack.promise;
+    throw Error('TRANSPORT_DISCONNECTED');
+  };
+  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }, { action: 'tap', x: 0.6, y: 0.5 }] };
+  const run = await accept(service, id, 'script', { script });
+  await dispatched.promise;
+  const cancelling = service.cancelRun(run.id);
+  ack.resolve();
+  assert.equal(cancelling.status, 'cancelling');
+  assert.equal((await waitForRun(service, run.id)).reason, 'ACTION_OUTCOME_UNKNOWN');
+  assert.equal(state.taps, 1);
+  assert.equal(service.listPendingActions(id).length, 1);
+  await assert.rejects(accept(service, id, 'script', { script }), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+});
+
+test('restart preserves completed records and fails claimed work without repeating actions', async (t) => {
+  const context = await fixture(t);
+  const { id, state, db } = context;
+  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
+  const accepted = await accept(context.service, id, 'script', { script });
+  assert.equal((await waitForRun(context.service, accepted.id)).status, 'succeeded');
+  await context.service.close();
+  // Simulate a durable claim surviving abrupt process termination.
+  db.prepare("UPDATE service_runs SET status = 'running', finishedAt = NULL WHERE id = ?").run(accepted.id);
+  const service = await context.restart();
+  assert.equal(service.getRun(accepted.id).reason, 'RUN_INTERRUPTED');
+  assert.equal(state.taps, 1);
+});
+
+test('external Appium receives separate local forwarding ports and only this service closes its sessions', async (t) => {
+  const { createServer } = await import('node:http');
+  const { NativeServiceDrivers } = await import('../../dist/service/devices/drivers.js');
+  const active = new Map();
+  const deleted = [];
+  const server = createServer(async (request, response) => {
+    response.setHeader('Content-Type', 'application/json');
+    if (request.method === 'GET' && request.url === '/status') {
+      response.end(JSON.stringify({ value: { ready: true, build: { version: '3.9.1' } } }));
+    } else if (request.method === 'POST' && request.url === '/session') {
+      let data = '';
+      for await (const chunk of request) data += chunk;
+      const sessionId = randomUUID();
+      const caps = JSON.parse(data).capabilities.alwaysMatch;
+      active.set(sessionId, caps);
+      response.end(JSON.stringify({ value: { sessionId } }));
+    } else if (request.method === 'DELETE' && request.url?.startsWith('/session/')) {
+      const sessionId = request.url.split('/').at(-1);
+      deleted.push(sessionId);
+      active.delete(sessionId);
+      response.end(JSON.stringify({ value: null }));
+    } else {
+      response.statusCode = 404;
+      response.end(JSON.stringify({ value: { error: 'invalid session id' } }));
+    }
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const drivers = new NativeServiceDrivers({ appiumUrl: 'http://127.0.0.1:' + server.address().port });
+  const target = (id) => ({ platform: 'android', id, model: id, available: true });
+  const signal = new AbortController().signal;
+  const [first, second] = await Promise.all([
+    drivers.open(target('one'), (_kind, work) => work(), 'foreground', signal),
+    drivers.open(target('two'), (_kind, work) => work(), 'foreground', signal),
+  ]);
+  const firstPort = active.get(first.owned.sessionId)['appium:systemPort'];
+  const secondPort = active.get(second.owned.sessionId)['appium:systemPort'];
+  assert.ok(Number.isInteger(firstPort));
+  assert.ok(Number.isInteger(secondPort));
+  assert.notEqual(firstPort, secondPort);
+  await first.close();
+  await drivers.recover(second.owned);
+  await drivers.close();
+  assert.deepEqual(deleted, [first.owned.sessionId, second.owned.sessionId]);
+});

@@ -1,63 +1,97 @@
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app } = require('electron');
 
 app.disableHardwareAcceleration();
 app.dock?.hide();
-const desktop = join(__dirname, '..', 'desktop');
+const desktop = process.argv.at(-1);
+const { createWorkbenchWindow, entry } = require(join(desktop, 'main', 'window.cjs'));
 
 async function smoke() {
   await app.whenReady();
-  const window = new BrowserWindow({
-    show: false,
-    webPreferences: {
-      preload: join(desktop, 'preload.cjs'),
-      contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false,
-    },
-  });
   const calls = [];
+  const errors = [];
   let scans = 0, captures = 0;
-  const success = value => ({ ok: true, value });
-  // Use the real preload and renderer with a closed set of local IPC replies.
-  // Starting the normal main process would discover the user's daemon and devices.
-  ipcMain.handle('omu:request', (_event, name, ...args) => {
-    calls.push(name);
-    if (name === 'config') return success({
+  const frame = () => ({
+    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    observedAt: new Date().toISOString(), controls: [], observationId: 'token',
+  });
+  // Exercise the production window, IPC handlers, preload and renderer without
+  // discovering the user's daemon, devices, saved settings or shortcuts.
+  const replies = {
+    config: () => ({
       mode: 'local', language: 'en', local: true, connectionStatus: 'online', serviceWarning: 'SERVICE_BUILD_MISMATCH',
-    });
-    if (name === 'devices') return success({
+    }),
+    setLanguage: language => ({ language }),
+    assertLocalHost() {},
+    devices: () => ({
       devices: scans++ ? [{ id: 'phone', model: 'Fixture', available: true, platform: 'harmony' }] : [],
       unavailable: [],
-    });
-    if (name === 'history') return success({ history: [
+    }),
+    history: () => ({ history: [
       { id: 'script', mode: 'script', title: 'Example', status: 'succeeded', summaryOnly: true },
-    ] });
-    if (name === 'refresh') return success({ frame: {
-      image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
-      observedAt: new Date().toISOString(), controls: [], observationId: 'token',
-      blockedReason: captures++ ? undefined : 'DEVICE_LOCKED',
-    } });
-    if (name === 'library') return success([{ id: 'chat', title: 'Fixture', stepCount: 0 }]);
-    if (name === 'conversation') {
+    ] }),
+    refresh() {
+      captures++;
+      return { frame: {
+        ...frame(), blockedReason: 'DEVICE_LOCKED',
+        ...(captures > 1 && { screenState: { power: 'asleep', lock: 'swipe' } }),
+      } };
+    },
+    action(...args) {
+      assert.equal(args[0], 'phone');
+      assert.deepEqual(args[1], { action: 'ensureDeviceReady' });
+      assert.ok(args.slice(2).every(arg => arg === undefined));
+      return { result: { action: 'ensureDeviceReady', status: 'succeeded' }, frame: frame() };
+    },
+    library: () => [{ id: 'chat', title: 'Fixture', stepCount: 0 }],
+    conversation(...args) {
       const turn = args[2] ? 1 : 2;
-      return success({
+      return {
         id: 'chat', revision: '1', nextCursor: turn === 2 ? 'older' : undefined, turns: [
           { turn, runId: 'chat-' + turn, user: 'Read screen', assistant: 'Paused', status: 'needs_review', replyRequested: false },
         ],
-      });
-    }
-    if (name === 'scripts') return success([]);
-    if (name === 'runDetails')
-      return success({ events: [{ name: 'Verify ' + args[1], status: 'observed' }] });
-    return { ok: false, error: 'UNEXPECTED_SMOKE_REQUEST' };
+      };
+    },
+    scripts(...args) {
+      assert.deepEqual(args, [false, true]);
+      const skill = { source: 'skill', id: 'connect.wifi', title: 'Network settings' };
+      return [
+        { source: 'user', id: 'saved', title: 'Open chat', stepCount: 1, platforms: ['harmony'] },
+        { ...skill, version: 1, platforms: ['ios'] }, { ...skill, version: 2, platforms: ['harmony'] },
+        { ...skill, id: 'omu.open-settings', version: 1, title: 'Open Settings', platforms: ['harmony'] },
+        { ...skill, id: 'omu.bluetooth', version: 1, title: 'Check Bluetooth page and return to Settings', platforms: ['harmony'] },
+      ];
+    },
+    start(...args) {
+      assert.deepEqual(args, ['phone', 'script', {
+        skillId: 'connect.wifi', skillVersion: 2, title: 'Network settings',
+      }]);
+      return 'started';
+    },
+    runDetails: (_id, run) => ({ events: [{ name: 'Verify ' + run, status: 'observed' }] }),
+  };
+  const workbench = Object.fromEntries(Object.entries(replies).map(([name, respond]) => [name, (...args) => {
+    calls.push(name);
+    return respond(...args);
+  }]));
+  const window = createWorkbenchWindow({
+    workbench,
+    configureHost: () => ({ android: true, harmony: true, androidSetup: { supported: true } }),
+    updateMenu() {},
+    errorCode(error) { errors.push(error); return 'UNEXPECTED_SMOKE_REQUEST'; },
   });
-  await window.loadFile(join(desktop, 'index.html'));
-  const evaluate = code => window.webContents.executeJavaScript(code);
+  window.webContents.setBackgroundThrottling(false);
+  await window.loadFile(entry);
+  const evaluate = code => window.webContents.executeJavaScript(
+    `(() => { const $ = id => document.getElementById(id); ${code} })()`,
+  );
   const check = async code => {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
-      if (await evaluate(code)) return;
+      if (errors.length) throw errors[0];
+      if (await evaluate(`return (${code});`)) return;
       await sleep(50);
     }
     throw Error('Workbench renderer failed check ' + code + ' IPC calls ' + JSON.stringify(calls));
@@ -65,16 +99,35 @@ async function smoke() {
   await check(`
       typeof window.omu?.devices === 'function' &&
       typeof window.require === 'undefined' &&
-      typeof t === 'function' &&
-      document.getElementById('scan-status').textContent === t('noDevices') &&
+      typeof window.changeLanguage === 'undefined' &&
+      document.getElementById('scan-status').textContent.includes('No devices found') &&
+      getComputedStyle(document.querySelector('.shell')).display === 'grid' &&
       !document.getElementById('scan').disabled
   `);
   assert.deepEqual(calls, ['config', 'devices']);
   await check("$('service-warning').textContent.includes('different build')");
-  await evaluate("$('scan').click()");
+  const connection = (serviceWarning, reconnected = false) => window.webContents.send('omu:event', {
+    type: 'connection', reconnected,
+    config: { mode: 'local', language: 'en', local: true, connectionStatus: 'online', serviceWarning },
+  });
+  connection('SERVICE_UPGRADE_PENDING');
+  await check("$('service-warning').textContent.includes('reconnect automatically')");
+  assert.equal(scans, 1);
+  connection(undefined, true);
+  await check("!$('service-warning').textContent");
   await check("$('manual-hint').textContent.includes('DEVICE_LOCKED') && $('back').disabled && !$('refresh').disabled");
+  await check("$('prepare-device').hidden");
+  await check("!$('scan').disabled");
+  await evaluate("$('scan').click()");
+  await check("!$('scan').disabled");
+  assert.equal(scans, 3);
   await evaluate("$('refresh').click()");
-  await check("!$('back').disabled");
+  await check("!$('prepare-device').hidden && !$('prepare-device').disabled && $('swipe-mode').disabled && $('back').disabled");
+  await check("$('devices').textContent.includes('Swipe to unlock')");
+  assert.ok(!calls.includes('action'));
+  await evaluate("$('prepare-device').click()");
+  await check("!$('back').disabled && $('prepare-device').hidden && $('notice').textContent.includes('phone is ready')");
+  assert.equal(calls.filter(name => name === 'action').length, 1);
   await evaluate("$('chats').value = 'chat'; $('chats').dispatchEvent(new Event('change'))");
   await check("!$('older-turns').hidden && !!$('transcript').querySelector('[data-status=needs_review]')");
   assert.ok(!calls.includes('runDetails'));
@@ -85,6 +138,31 @@ async function smoke() {
   await evaluate("$('script-mode').click(); $('journal-toggle').click()");
   await check("$('events').textContent.includes('Verify script')");
   assert.equal(calls.filter(name => name === 'runDetails').length, 2);
+  await check(`
+    $('script-list').children.length === 5 &&
+    $('script-list').querySelectorAll('[data-skill-id] button').length === 4 &&
+    $('script-list').querySelector('[data-skill-version="1"] .run-script').disabled &&
+    !$('script-list').querySelector('[data-skill-version="2"] .run-script').disabled &&
+    $('script-list').querySelectorAll('[data-id="saved"] button').length === 2
+  `);
+  await evaluate("$('model-settings').click()");
+  await check("$('dialog').open && !$('model-content').hidden && $('platforms').children.length === 2");
+  await evaluate("$('display-language').value = 'zh-CN'; $('display-language').dispatchEvent(new Event('change'))");
+  await check(`
+    $('dialog-title').textContent === '工作台设置' &&
+    $('script-list').querySelector('[data-skill-id="omu.open-settings"] h3').textContent === '打开设置' &&
+    $('script-list').querySelector('[data-skill-id="omu.bluetooth"] h3').textContent === '查看蓝牙页面并返回设置'
+  `);
+  await evaluate("$('display-language').value = 'en'; $('display-language').dispatchEvent(new Event('change'))");
+  await check("document.documentElement.lang === 'en' && !$('display-language').disabled");
+  await evaluate("$('dialog').querySelector('.dialog-close').click()");
+  await check("!$('dialog').open");
+  await evaluate("$('script-search').value = 'CONNECT.wifi v2'; $('script-search').dispatchEvent(new Event('input'))");
+  await check("$('script-list').children.length === 1 && $('script-list').textContent.includes('connect.wifi v2')");
+  await evaluate("$('script-list').querySelector('.run-script').click()");
+  await check("!$('script-list').querySelector('.run-script').disabled");
+  assert.equal(calls.filter(name => name === 'start').length, 1);
+  assert.deepEqual(errors, []);
   assert.equal(window.isVisible(), false);
 }
 

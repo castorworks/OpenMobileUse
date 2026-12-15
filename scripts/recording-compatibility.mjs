@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { platforms, record, replay, replayLegacy } from '../test-support/portable-recording.mjs';
+import { platforms, record, replay, replayLegacy } from '../test/helpers/portable-recording.mjs';
 
 const [mode, directory, sourceHost] = process.argv.slice(2);
 if (mode === 'record') {

@@ -1,0 +1,308 @@
+import { conversationLanguage, conversationText } from '../../ai/conversation/i18n.js';
+import { runConversation } from '../../ai/conversation/conversation.js';
+import { chatClient } from '../../ai/models/chat.js';
+import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
+import { executeRound, type compileScript, type Progress } from '../../automation/runner.js';
+import { compileStep } from '../../automation/scripts/compiler.js';
+import { maxScriptSteps } from '../../automation/scripts/document.js';
+import { object } from '../../shared/validation.js';
+import type { parseTask } from '../../automation/tasks/task.js';
+import { executeStep } from '../../execution/executor.js';
+import { reason } from '../../execution/observation.js';
+import {
+  guardObservation, matchingControls, resolveControl, screenAvailable, uniqueSelector, type View,
+} from '../../execution/step-model.js';
+import {
+  commentCloseState, commentCloseTarget, CommentCloseUnverified, type CommentCloseProof, type CommentVideo,
+} from '../../features/video/comment-panel.js';
+import { deviceSkills } from '../../skills/registry.js';
+import type { ArtifactStore } from '../../storage/artifact-store.js';
+import type { RunResult as Result } from '../../storage/run-store.js';
+import type { ServiceDevice } from '../devices/drivers.js';
+import type { RunCaptures } from './capture.js';
+import { json, type LiveRun, type ModelProfile, type RunResources, type ServicePrincipal } from './contracts.js';
+import { failed, type RunResults } from './results.js';
+import { requireProfile } from './submission.js';
+
+function roundReport(value: Awaited<ReturnType<typeof executeRound>>) {
+  const { status } = value;
+  return {
+    status,
+    steps: 'steps' in value ? value.steps : undefined,
+    failedStep: 'failedStep' in value ? value.failedStep : undefined,
+    reason: 'reason' in value ? value.reason : undefined,
+    evidence: 'evidence' in value ? value.evidence : undefined,
+  };
+}
+
+// Execute only on an already claimed session. Keep the live guard in all
+// model, preview and repeat paths, including reads after a device action.
+export class RunExecution {
+  constructor(
+    private readonly profiles: readonly ModelProfile[],
+    private readonly resources: RunResources,
+    private readonly captures: RunCaptures,
+    private readonly artifacts: ArtifactStore,
+    private readonly results: RunResults,
+  ) {}
+
+  async execute(
+    run: LiveRun, check: () => void,
+    script?: Awaited<ReturnType<typeof compileScript>>, task?: Awaited<ReturnType<typeof parseTask>>,
+  ): Promise<Result> {
+    const { row, request, job, platform, signal } = run;
+    let { device } = run;
+    if (request.kind === 'capture') return this.captures.capture(run);
+    const prepareOnly = request.kind === 'step' && object(request.input.step) &&
+      request.input.step.action === 'ensureDeviceReady';
+    // Only explicit preparation and new tasks may change screen state. A
+    // gesture tied to an observation must never be redirected after unlocking.
+    if (prepareOnly || (request.kind !== 'step' && device.screen)) {
+      try {
+        await deviceSkills(device).ensureDeviceReady(signal);
+        check();
+      } catch (error) {
+        const code = reason(error);
+        if (signal.aborted || !['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
+          throw error;
+        const frame = request.preview && (prepareOnly || request.kind === 'chat')
+          ? await this.captures.frameResult(run) : {};
+        const language = conversationLanguage([{ user: String(request.input.message ?? '') }]);
+        return { status: 'needs_review', reason: code, result: prepareOnly
+          ? { kind: 'step', action: 'ensureDeviceReady', ...frame }
+          : request.kind === 'chat'
+            ? { kind: 'chat', conversationId: job.conversation!.id, turn: job.conversation!.turn,
+                answer: conversationText(language, code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'blockedScreen' : 'locked'),
+                replyRequested: true, modelCalls: 0, confirmedStepCount: 0, ...frame }
+            : { kind: request.kind, rounds: [] } };
+      }
+      if (prepareOnly) return {
+        status: 'succeeded', result: { kind: 'step', action: 'ensureDeviceReady',
+          ...(request.preview ? await this.captures.frameResult(run) : {}) },
+      };
+    }
+    if (request.kind === 'step') return this.step(run);
+
+    const progress: Progress = ({ name, status, phase }) => {
+      this.results.event(row.id, 'run.progress', { name, status, phase });
+    };
+    let lastFrame = 0;
+    const preview = request.preview ? async (captured?: Buffer) => {
+      if (signal.aborted) return;
+      if (Date.now() - lastFrame < 500) return captured;
+      lastFrame = Date.now();
+      try {
+        check();
+        const image = captured ?? await device.screenshot();
+        await this.artifacts.save(row.id, 'screenshot', 'image/png', image);
+        return image;
+      } catch (error) {
+        progress({ kind: 'evidence', name: 'preview', status: reason(error) });
+      }
+    } : undefined;
+    const input = request.input;
+    const profile = job.modelProfile ? requireProfile(this.profiles, job.modelProfile) : undefined;
+    // Give large prompts more time for prefill while keeping the normal timeout for short requests.
+    const requestTimeoutMs = profile?.config.contextTokens
+      ? (bytes: number) => Math.max(15_000, Math.ceil(bytes / 20)) : 15_000;
+    const model = profile && chatClient(request.kind === 'chat'
+      ? { ...profile.config, requestTimeoutMs, maxRetries: 5 } : profile.config,
+      fetch, undefined, signal, request.kind === 'chat');
+    let lastView: View | undefined;
+    const decide: typeof model = model && ((...args) => {
+      lastView = undefined;
+      check();
+      return model(...args);
+    });
+    if (decide) decide.contextBytes = model?.contextBytes;
+    if (request.kind === 'chat') {
+      const conversation = job.conversation!;
+      const dialogue = conversation.dialogue ?? this.resources.conversationDialogue?.(
+        json<ServicePrincipal>(row.principal), conversation.id, conversation.turn, decide?.contextBytes,
+      ) ?? [];
+      let confirmed = 0;
+      const capture = input.record !== false;
+      let lastViewAt = 0;
+      const watched = preview ? {
+        screen: device.screen,
+        dismissKeyboard: device.dismissKeyboard && ((signal?: AbortSignal) => {
+          lastView = undefined;
+          return device.dismissKeyboard!(signal);
+        }),
+        isLocked: device.isLocked?.bind(device),
+        listApps: device.listApps?.bind(device),
+        snapshot: async () => {
+          lastView = undefined;
+          lastView = await device.snapshot();
+          lastViewAt = performance.now();
+          return lastView;
+        },
+        screenshot: device.screenshot.bind(device), foregroundApp: device.foregroundApp.bind(device),
+        perform: (...args: Parameters<ServiceDevice['perform']>) => { lastView = undefined; return device.perform(...args); },
+        launch: (...args: Parameters<ServiceDevice['launch']>) => { lastView = undefined; return device.launch(...args); },
+        back: () => { lastView = undefined; return device.back(); },
+        goHome: device.goHome && ((signal?: AbortSignal) => { lastView = undefined; return device.goHome!(signal); }),
+      } : device;
+      const chat = await runConversation(
+        watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: String(input.message) }],
+        decide!, signal,
+        async (step) => {
+          if (!capture) return;
+          this.results.confirm(row, job, step);
+          confirmed++;
+        },
+        (name, status) => progress({ kind: 'action', name, status }),
+        () => !capture || confirmed < (conversation.remainingSteps ?? maxScriptSteps),
+        (message) => this.results.event(row.id, 'run.progress', { name: 'activity', message }),
+        input.useImages === true,
+        preview,
+      );
+      // Only reuse an immediately preceding read as the pre-screenshot sample.
+      // captureView still takes a new PNG and validates it against a second read.
+      const initialView = (chat.status === 'succeeded' || chat.status === 'needs_review') &&
+        performance.now() - lastViewAt < 500 ? lastView : undefined;
+      if (initialView && !signal.aborted) check();
+      return {
+        status: chat.status === 'succeeded' ? 'succeeded' : chat.status === 'needs_review' ? 'needs_review' : 'failed',
+        reason: chat.reason,
+        result: {
+          kind: 'chat', conversationId: conversation.id, turn: conversation.turn,
+          answer: chat.answer, replyRequested: chat.replyRequested,
+          modelCalls: chat.modelCalls, confirmedStepCount: confirmed,
+          ...(preview && !signal.aborted ? await this.captures.frameResult(run, initialView) : {}),
+        },
+      };
+    }
+
+    const rounds: ReturnType<typeof roundReport>[] = [];
+    const repeat = Number(input.repeat ?? 1);
+    if (preview) {
+      // Each recorded native operation shares the active session and device lock with the run.
+      const watch = <A extends unknown[], R>(operation: (...args: A) => Promise<R>) => async (...args: A) => {
+        const result = await operation(...args);
+        await preview();
+        return result;
+      };
+      device = {
+        screen: device.screen,
+        dismissKeyboard: device.dismissKeyboard && watch(device.dismissKeyboard.bind(device)),
+        listApps: device.listApps?.bind(device),
+        isLocked: device.isLocked?.bind(device),
+        snapshot: device.snapshot.bind(device), screenshot: device.screenshot.bind(device),
+        foregroundApp: device.foregroundApp.bind(device), observe: device.observe.bind(device),
+        close: device.close.bind(device), launch: watch(device.launch.bind(device)),
+        perform: watch(device.perform.bind(device)), back: watch(device.back.bind(device)),
+        goHome: device.goHome && watch(device.goHome.bind(device)),
+        move: watch(device.move.bind(device)),
+      };
+    }
+    for (let index = 0; index < repeat; index++) {
+      check();
+      const result = roundReport(await executeRound(
+        device, platform + ':' + row.deviceId, { script, task, decide, vision: input.useImages === true }, signal, progress,
+      ));
+      this.results.roundSteps(row.id, result.steps);
+      rounds.push(result);
+      if (result.status !== 'succeeded')
+        return { status: result.status === 'needs_review' ? 'needs_review' : 'failed',
+          reason: result.reason, result: { kind: request.kind, rounds } };
+    }
+    return { status: 'succeeded', result: { kind: request.kind, rounds } };
+  }
+
+  private async step(run: LiveRun): Promise<Result> {
+    const { row, request, job, platform, device, signal } = run;
+    const input = request.input;
+    const { step } = await compileStep(input.step, platform);
+    const identity = platform + ':' + row.deviceId;
+    const raw = input.step as Record<string, unknown> & { action: string };
+    let guard: ((view: View) => void) | undefined;
+    if (typeof input.observationId === 'string') {
+      const id = input.observationId;
+      const gesture = step.kind === 'tap' || step.kind === 'swipe';
+      const observed = this.captures.requireForStep(id, row.deviceId, gesture);
+      const reference = json<View & { commentOrigin?: CommentVideo; blockedReason?: string }>(observed.view);
+      if (platform === 'android' && !device.commentOrigin) device.commentOrigin = reference.commentOrigin;
+      const validate = guardObservation(identity, reference, step, screenAvailable);
+      const closeAt = (view: View) => step.kind === 'tap' && commentCloseTarget(view, step,
+        'selector' in step ? matchingControls(view, step.selector)[0] : undefined);
+      const expectedClose = platform === 'android' && closeAt(reference);
+      guard = (view) => {
+        this.captures.requireForStep(id, row.deviceId, gesture);
+        // A sleeping phone can expose exactly the same app tree after wake.
+        // A read-only frame can never become permission for a later gesture.
+        if (reference.blockedReason) throw Error('STALE_OBSERVATION');
+        if (gesture) validate(json<View>(observed.before));
+        validate(view);
+        if (expectedClose && !closeAt(view)) throw Error('STALE_OBSERVATION');
+      };
+    }
+    let recorded: RecordedStep | undefined;
+    const capture = (view: View) => {
+      screenAvailable(view);
+      guard?.(view);
+      if (!job.conversation || step.kind === 'waitFor') return;
+      const node = 'selector' in step && step.selector ? resolveControl(view, step.selector, step.kind === 'input') : undefined;
+      const selector = node && raw.id === undefined && raw.label === undefined ? uniqueSelector(view, node) : undefined;
+      if (node && raw.id === undefined && raw.label === undefined && !selector) throw Error('RECORDING_TARGET_UNAVAILABLE');
+      recorded = recordStep(view, { ...raw, ...selector }, node);
+    };
+    const started = performance.now();
+    let frame: { frame?: Record<string, unknown>; captureError?: string } | undefined;
+    try {
+      let proof: CommentCloseProof | undefined;
+      const result = await executeStep(device, identity, step, capture, signal,
+        step.kind === 'tap' ? { commentClosed: value => { proof = value; } } : screenAvailable);
+      if (job.conversation && step.kind === 'waitFor') {
+        const view = await device.snapshot();
+        screenAvailable(view);
+        const hits = matchingControls(view, step.selector);
+        if (hits.length !== (step.state === 'visible' ? 1 : 0)) throw Error('STALE_OBSERVATION');
+        recorded = recordStep(view, raw, hits[0]);
+      }
+      if (request.preview && proof) {
+        const verified = proof;
+        let displayed: View | undefined;
+        frame = await this.captures.frameResult(run, verified.view, view => { displayed = view; });
+        if (displayed) {
+          const state = commentCloseState(displayed, verified.view, verified.close, verified.original);
+          if (state !== 'closed') throw new CommentCloseUnverified(state === 'open', displayed);
+        }
+      }
+      if (recorded) this.results.confirm(row, job, recorded);
+      this.results.event(row.id, 'step.result', {
+        index: 1, action: result.action, status: 'succeeded',
+        durationMs: Math.round(performance.now() - started),
+      });
+      return {
+        status: 'succeeded',
+        result: {
+          kind: 'step', action: result.action, observationId: input.observationId,
+          foregroundApp: 'foregroundApp' in result ? result.foregroundApp : undefined,
+          foregroundVerified: 'foregroundVerified' in result ? result.foregroundVerified : undefined,
+          inputVerified: 'inputVerified' in result ? result.inputVerified : undefined,
+          ...('commentPanelClosed' in result && result.commentPanelClosed
+            ? { commentPanelClosed: true, tapPoint: result.tapPoint } : {}),
+          ...(frame ?? (request.preview ? await this.captures.frameResult(run) : {})),
+          conversationId: job.conversation?.id, turn: job.conversation?.turn,
+        },
+      };
+    } catch (error) {
+      const final = failed(signal, reason(error));
+      if (!signal.aborted && (error instanceof CommentCloseUnverified ||
+          (step.kind === 'tap' && reason(error) === 'STALE_OBSERVATION'))) {
+        if (reason(error) === 'STALE_OBSERVATION' && typeof input.observationId === 'string')
+          this.captures.invalidate(input.observationId, row.deviceId);
+        final.status = error instanceof CommentCloseUnverified ? 'needs_review' : 'cancelled';
+        final.result = { kind: 'step', action: step.kind, observationId: input.observationId,
+          ...(frame ?? (request.preview ? await this.captures.frameResult(run,
+            error instanceof CommentCloseUnverified ? error.view : undefined) : {})) };
+      }
+      this.results.event(row.id, 'step.result', {
+        index: 1, action: step.kind, status: final.status, error: final.reason,
+        durationMs: Math.round(performance.now() - started),
+      });
+      return final;
+    }
+  }
+}

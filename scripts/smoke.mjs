@@ -3,12 +3,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
-import { recognizePortableText } from '../dist/screen-text.js';
 
-const root = fileURLToPath(new URL('../', import.meta.url));
+const project = fileURLToPath(new URL('../', import.meta.url));
+const root = process.argv[2] ? resolve(process.argv[2]) : project;
+const { recognizePortableText } = await import(pathToFileURL(join(root, 'dist', 'perception', 'ocr', 'text.js')));
 const options = { windowsHide: true, timeout: 30_000, encoding: 'utf8' };
 const cli = (...args) => execFileSync(process.execPath, [join(root, 'dist', 'cli.js'), ...args], options);
 assert.match(cli('--lang', 'zh-CN', '--help'), /环境变量/);
@@ -35,9 +36,9 @@ const temporaryProfile = await mkdtemp(join(tmpdir(), 'omu-workbench-smoke-'));
 try {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  execFileSync(electron, ['--user-data-dir=' + temporaryProfile, join(root, 'scripts', 'electron-smoke.cjs')],
+  execFileSync(electron, ['--user-data-dir=' + temporaryProfile, join(project, 'scripts', 'electron-smoke.cjs'), join(root, 'desktop')],
     { ...options, env, stdio: 'inherit' });
-  console.log('Hidden Electron renderer and preload OK');
+  console.log('Hidden Electron window, IPC, preload and renderer OK');
 } finally {
   await rm(temporaryProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 });
 }

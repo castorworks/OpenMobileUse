@@ -30,6 +30,11 @@ jobs:
       - run: npm --prefix desktop ci
       - run: npm test
       - run: npm run smoke
+      - name: Verify the packaged macOS runtime
+        if: runner.os == 'macOS'
+        run: |
+          node desktop/build/package-mac.mjs
+          node scripts/smoke.mjs "desktop/dist/Open Mobile Use.app/Contents/Resources/app"
       - run: node scripts/recording-compatibility.mjs record portable-recordings
       - uses: actions/upload-artifact@v4
         with:

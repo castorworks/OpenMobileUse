@@ -1,0 +1,63 @@
+import { t } from '../i18n/index.mjs';
+import { renderButtons } from '../components/buttons.mjs';
+
+export function bindComposer(ui, { history, busy, showModel }) {
+  const { $, api, state } = ui;
+  const { loadOlderTurns, refreshLibrary, drawChat } = history;
+
+  $('older-turns').onclick = () => loadOlderTurns();
+  $('chats').onchange = () => {
+    const s = state();
+    s.draft = '';
+    s.lastChatRun = null;
+    s.recordManual = false;
+    refreshLibrary(ui.selected, $('chats').value);
+  };
+  $('new-chat').onclick = () => {
+    const s = state();
+    s.libraryVersion++;
+    s.chat = null;
+    s.lastChatRun = null;
+    s.draft = '';
+    s.recordManual = false;
+    drawChat();
+    renderButtons(ui);
+    $('prompt').focus();
+  };
+  $('manual-record').onchange = () => {
+    state().recordManual = $('manual-record').checked;
+  };
+  $('prompt').oninput = () => {
+    state().draft = $('prompt').value;
+    renderButtons(ui);
+  };
+  $('prompt').onkeydown = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    if (!$('start').disabled && !$('start').hidden) {
+      e.preventDefault();
+      $('start').click();
+    }
+  };
+
+  $('start').onclick = async () => {
+    const id = ui.selected;
+    if (!id || !state().draft.trim()) return;
+    if (ui.model?.needsKey) {
+      showModel();
+      return;
+    }
+    await busy(id, async (s) => {
+      const submitted = s.draft;
+      await api.start(id, 'chat', { message: submitted.trim(), chatId: s.chat?.id, revision: s.chat?.revision });
+      if (s.draft === submitted) s.draft = '';
+    });
+  };
+
+  function composer() {
+    if (ui.workspaceMode === 'chat') drawChat();
+    $('model-line').textContent = ui.model?.model || t('defaultModel');
+    $('model-line').title = ui.model?.endpoint || '';
+  }
+
+  return composer;
+}

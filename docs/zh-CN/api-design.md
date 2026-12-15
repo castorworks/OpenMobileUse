@@ -20,22 +20,24 @@ flowchart LR
 
 | 边界 | 职责 |
 | --- | --- |
-| `src/http.ts`、`src/api-contract.ts` | 监听、鉴权、请求校验、状态码、响应、SSE、OpenAPI。通过服务层发起设备运行。 |
-| `src/run-service.ts`、`src/run-scheduler.ts`、`src/device-registry.ts` | 受理运行，按物理设备串行调度，校验连接身份并响应取消。 |
-| `src/run-store.ts`、`src/api-data.ts`、`src/artifact-store.ts` | 在 SQLite 中保存运行、事件、对话和脚本，管理文件发布、过期与清理。 |
-| `src/action-executor.ts`、`src/step-model.ts` | 对话、手动操作和脚本共用写入前检查、控件定位和动作执行。 |
-| `src/conversation.ts`、`src/goal-verifier.ts` | 组织画面读取、上下文裁剪、模型决策和结果核对。请求启动的目标应用需要出现在前台才能确认成功。 |
-| `src/service-drivers.ts` | 在服务进程下管理设备适配器、Appium 生命周期和会话端口。 |
+| `src/api/server.ts`、`src/api/routes/`、`src/api/contract.ts` | 监听、鉴权、请求校验、状态码、响应、SSE、OpenAPI。通过服务层发起设备运行。 |
+| `src/service/runs/service.ts`、`src/service/scheduler/scheduler.ts`、`src/service/devices/registry.ts` | 受理运行，按物理设备串行调度，校验连接身份并响应取消。 |
+| `src/storage/run-store.ts`、`src/storage/api-data.ts`、`src/storage/artifact-store.ts` | 在 SQLite 中保存运行、事件、对话和脚本，管理文件发布、过期与清理。 |
+| `src/execution/executor.ts`、`src/execution/step-model.ts` | 对话、手动操作和脚本共用写入前检查、控件定位和动作执行。 |
+| `src/skills/` | 将设备技能绑定到驱动会话，判断屏幕状态。 |
+| `src/automation/workflows/` | 解析指定版本的业务技能，在入队前展开工作流。 |
+| `src/ai/conversation/conversation.ts`、`src/ai/conversation/goal-verifier.ts` | 组织画面读取、上下文裁剪、模型决策和结果核对。请求启动的目标应用需要出现在前台才能确认成功。 |
+| `src/service/devices/drivers.ts` | 在服务进程下管理设备适配器、Appium 生命周期和会话端口。 |
 | 现有核心 | 复用 `compileCommandStep`、`compileScript`、`executeRound`、`runConversation`、`captureView` 和诊断探针。保持与 HTTP、Electron 和存储无关。 |
 | Desktop 与 CLI | Desktop 保留 IPC 作为界面与主进程之间的桥，主进程调用 HTTP。CLI 的设备命令也调用 HTTP。`omu serve` 从 CLI 进入守护进程入口。 |
 
-每台接手机的宿主运行一个服务实例。启动时持有宿主级锁，设备操作都经过同一调度器。沿用本机设备锁作为底层保护。现有 `doctor` 内部也会获取设备锁，提取可在既有会话中执行的诊断探针，防止同一次运行重复加锁。诊断可对已登记但离线的设备运行，探针执行完即返回结果，由 `controllable` 表达设备是否可用。 [设备锁](../../src/session.ts) · [现有诊断](../../src/doctor.ts) · [现有工作台会话](../../desktop/workbench.mjs)
+每台接手机的宿主运行一个服务实例。启动时持有宿主级锁，设备操作都经过同一调度器。沿用本机设备锁作为底层保护。现有 `doctor` 内部也会获取设备锁，提取可在既有会话中执行的诊断探针，防止同一次运行重复加锁。诊断可对已登记但离线的设备运行，探针执行完即返回结果，由 `controllable` 表达设备是否可用。 [设备锁](../../src/devices/session.ts) · [现有诊断](../../src/devices/doctor.ts) · [现有工作台会话](../../desktop/main/workbench/workbench.mjs)
 
 ## 设备与驱动
 
 - 服务为每个物理设备分配持久 `deviceId`。驱动标识和 USB、网络等连接信息存在设备注册表内。只有经过驱动或管理员确认的身份才合并。无法确认两条通路是否属于同一设备时，登记一条可操作的通路，其他通路显示冲突。设备标识随连接通路切换保持稳定。
 - Windows 支持 Android 和鸿蒙。macOS 支持 Android、鸿蒙和满足 Xcode、WDA 签名要求的 iPhone。服务按平台独立检查依赖。一个平台的工具缺失只影响该平台，状态由设备和能力接口返回。SDK、Java、HDC、Xcode 和签名路径由宿主服务账户配置。 [设备接入](setup.md)
-- Appium 由服务监督。默认托管模式使用服务分配的本机端口，只回收由服务启动的进程。外置模式连接管理员配置的本机 Appium，服务管理自己创建的会话。鸿蒙直接用 HDC。为活跃 Appium 会话预留 Android `systemPort`、iOS `wdaLocalPort` 和实际使用的其他转发端口，无冲突资源后才启动。故障或取消后确认关闭再释放资源。 [服务驱动管理](../../src/service-drivers.ts) · [驱动会话](../../src/webdriver.ts)
+- Appium 由服务监督。默认托管模式使用服务分配的本机端口，只回收由服务启动的进程。外置模式连接管理员配置的本机 Appium，服务管理自己创建的会话。鸿蒙直接用 HDC。为活跃 Appium 会话预留 Android `systemPort`、iOS `wdaLocalPort` 和实际使用的其他转发端口，无冲突资源后才启动。故障或取消后确认关闭再释放资源。 [服务驱动管理](../../src/service/devices/drivers.ts) · [驱动会话](../../src/devices/appium/webdriver.ts)
 - 同一物理设备任意时刻只有一个运行可以打开操作会话。不同设备在各自驱动资源可用时并行。运行期间产生的实时预览从该运行发布，客户端无需另开一个会话采集画面。
 
 ## HTTP 契约
@@ -57,6 +59,7 @@ flowchart LR
 | `POST /api/runs/{runId}/cancel` | 停止后续操作。正在取消时返回 `202`，已进入终态时返回 `200` 和当前运行。 |
 | `GET /api/runs/{runId}/events` | 使用 `Accept: text/event-stream` 订阅事件，或读取分页 JSON 事件。 |
 | `GET /api/runs/{runId}/artifacts/{artifactId}` | 下载该运行的 PNG、录制 JSON 或其他登记产物。 |
+| `GET /api/skills` | 列出[业务技能](skills.md)的版本和支持平台。列出或运行技能均需 `scripts:read`。 |
 | `GET`、`POST /api/scripts` | 列出脚本，或保存脚本 JSON、已有运行录制或对话录制的独立副本。 |
 | `GET`、`PATCH`、`DELETE /api/scripts/{scriptId}` | 读取、编辑、归档、恢复或删除用户脚本。内置脚本只读。 |
 | `GET /api/scripts/{scriptId}/content` | 下载可直接交给 CLI、Desktop 或 API 的脚本 JSON。 |
@@ -79,13 +82,13 @@ flowchart LR
 | `capture` | `includeLayout?` | `observedAt`、前台应用、截图和控件坐标系各自的尺寸、方向、控件、稳定性、可操作时的 `observationId`、PNG 产物。原始布局需要诊断权限。 |
 | `diagnose` | 空对象 | 工具链、`probes`、`controllable` 和待确认动作摘要。 |
 | `step` | `step`、`observationId?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可将已确认的操作加入指定对话的录制。 |
-| `script` | `script` 或 `scriptId` 二选一。引用脚本时可用 `scriptETag` 指定读取到的内容。可传 `repeat`。 | 每轮结果、原脚本步骤索引、`failedStep` 和原因。 |
+| `script` | 从 `script`、`scriptId`、`skillId` 加 `skillVersion` 中选择一种。引用脚本时可用 `scriptETag` 指定内容。可传 `repeat`。 | 每轮结果、展开后的脚本步骤索引、`failedStep` 和原因。 |
 | `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。 |
 | `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
 
-截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用操作，直到取得允许操作的新画面。服务会在写入前独立检查锁屏和受保护界面。
+截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用常规操作，直到取得允许操作的新画面。可根据 `screenState` 和 `availableSkills` 判断是否提供准备设备的入口。提交 `kind: "step"`，`input` 只传 `{"step":{"action":"ensureDeviceReady"}}`。服务会在派发前重新核对当前状态。准备完成后重新采集画面。
 
-坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。独立核对接口、返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/inspect.ts) · [现有动作校验](../../src/action-executor.ts)
+坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。独立核对接口、返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
 
 带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `needs_review`，旧预览的点击在派发前取消并返回新画面。
 
@@ -132,7 +135,7 @@ stateDiagram-v2
 2. **调度。** 同设备的队列按受理顺序出队。`reject` 使用同一事务检查并预留即时运行名额，避免并发受理绕过 `DEVICE_BUSY`。后台出队时检查期限、权限、设备连接及可用驱动端口。排队超时以 `failed` 和 `QUEUE_TIMEOUT` 结束。跨进程锁覆盖会话创建、实际调度及关闭。运行结果未知的设备先允许采集和诊断，暂停后续写操作。
 3. **取消。** 排队中的运行可直接取消。已开始的运行改为 `cancelling`，通过 `AbortSignal` 停止后续调度。运行期限耗尽同样停止调度，以 `failed` 和 `RUN_TIMEOUT` 结算。设备动作可能已经发出，须等回执和清理。回执仍无法确认时，以 `failed` 和 `ACTION_OUTCOME_UNKNOWN` 结算，保留待核对标记。客户端断开 HTTP 或 SSE 连接时，已受理运行继续执行。设备资源释放后才提交终态。
 4. **恢复。** 重启可继续派发未被领取、仍在有效期内的排队运行。已领取的运行以 `failed` 和 `RUN_INTERRUPTED` 结算。发现待确认动作时使用 `ACTION_OUTCOME_UNKNOWN` 并保留记录。运行中的脚本、聊天和单步动作均从不自动续跑。确认接口要求核对同一设备的新观测，将处理人和结果写入审计。需要操作时由调用方发起新的运行。
-5. **关闭。** 服务先停止受理，协作取消已开始运行，等待设备会话关闭后回收自管 Appium 和转发。超出关闭期限的会话标记为待恢复。重启先清理服务能够确认拥有的遗留会话，再允许设备进入可运行状态。 [现有动作流水](../../src/session.ts)
+5. **关闭。** 服务先停止受理，协作取消已开始运行，等待设备会话关闭后回收自管 Appium 和转发。超出关闭期限的会话标记为待恢复。重启先清理服务能够确认拥有的遗留会话，再允许设备进入可运行状态。 [现有动作流水](../../src/devices/session.ts)
 
 ### 事件和实时画面
 
@@ -155,14 +158,14 @@ Desktop 切换接入时将本地脚本通过现有 JSON 格式导入服务。原
 | 已确认动作和产物 | 记录回调提交成功后再继续下一个动作。录制只包含已确认且已写入的步骤。写入失败以 `RECORDING_WRITE_FAILED` 报告，保留已经确认的可用产物。二进制文件先写临时文件并原子发布，再提交其产物记录。重启后清理没有产物记录的临时和孤立文件。 |
 | 凭据 | 按主体管理可撤销的 API 令牌，服务端保存令牌摘要。模型凭据单独交由宿主的凭据存储或进程环境加载。 |
 
-录制下载原样返回脚本 JSON。整段对话录制按提交顺序合并已确认的步骤并固定导出截止点。运行 ID、时间、是否部分完成和文件类型放在产物元数据中。没有确认步骤的运行无需生成空脚本。用户脚本和对话保留至删除。默认运行与其幂等记录保留 30 天，事件 7 天，截图 24 小时，坐标观测 ID 60 秒。通过 `OMU_API_LIMITS` JSON 中的 `runRetentionMs`、`eventRetentionMs`、`screenshotRetentionMs` 和 `observationTtlMs` 调整。受理的队列项和未核对的回执问题保留到处理完成。已过期产物返回 `410 ARTIFACT_EXPIRED`。 [录制生成](../../src/recording.ts) · [脚本校验](../../src/script.ts)
+录制下载原样返回脚本 JSON。整段对话录制按提交顺序合并已确认的步骤并固定导出截止点。运行 ID、时间、是否部分完成和文件类型放在产物元数据中。没有确认步骤的运行无需生成空脚本。用户脚本和对话保留至删除。默认运行与其幂等记录保留 30 天，事件 7 天，截图 24 小时，坐标观测 ID 60 秒。通过 `OMU_API_LIMITS` JSON 中的 `runRetentionMs`、`eventRetentionMs`、`screenshotRetentionMs` 和 `observationTtlMs` 调整。受理的队列项和未核对的回执问题保留到处理完成。已过期产物返回 `410 ARTIFACT_EXPIRED`。 [录制生成](../../src/automation/recording/recording.ts) · [脚本校验](../../src/automation/scripts/compiler.ts)
 
 ## 访问权限与部署
 
 - 手动启动的服务默认监听 `127.0.0.1:18765`。工作台自动启动时使用可用的本机端口。本机 HTTP 服务在状态目录发布连接信息，工作台和 CLI 用 `/healthz` 的进程标识核实实例。连接信息仅包含地址和进程标识。
 - 本机和远程请求使用同一套 Bearer 鉴权。宿主管理员通过 `omu auth token create` 和 `omu auth token revoke` 管理本地令牌，分配设备范围及读取设备、提交和取消运行、管理脚本与对话、读取产物、诊断等权限。同一主体下的多个令牌遵循各自权限。工作台自动为本机模式签发令牌，并通过系统凭据存储保存。令牌撤销后拒绝后续请求，排队运行重新校验权限，已开始的运行在下一次动作前请求取消。
 - 对其他机器开放时由显式启用的 HTTPS 入口提供服务。Appium、HDC 及设备桥接留在宿主内部。浏览器跨域访问按配置允许具体来源。令牌只放在请求头，截图、录制和对话响应使用 `Cache-Control: no-store`。资源访问同时检查设备范围和资源归属，越权请求不返回资源元数据。
-- 模型配置在服务端声明。请求通过 `modelProfile` 选择获准配置，`useImages` 默认关闭，并受宿主策略约束。原始截图、输入、对话及布局属于受权限保护的内容，日志只记录请求 ID、主体、操作、结果、错误码和耗时。运行请求以 ID 或脚本正文引用数据，设备桥接子进程的环境只传递工具链配置。 [现有模型配置](../../src/chat.ts)
+- 模型配置在服务端声明。请求通过 `modelProfile` 选择获准配置，`useImages` 默认关闭，并受宿主策略约束。原始截图、输入、对话及布局属于受权限保护的内容，日志只记录请求 ID、主体、操作、结果、错误码和耗时。运行请求以 ID 或脚本正文引用数据，设备桥接子进程的环境只传递工具链配置。 [现有模型配置](../../src/ai/models/chat.ts)
 - `omu serve` 可以由工作台启动并独立于工作台继续运行，也可以前台运行或交给系统管理。macOS 使用有设备与签名权限的登录用户 LaunchAgent。Windows 使用有相应工具链权限的用户后台任务。需要在无人登录时启动的部署应使用专用服务账户，并在该账户下验证设备授权和签名。SDK 安装确认、驱动签名和设备授权在宿主完成。
 - 独立分发包含 Node 服务、离线 OCR 资源，以及托管模式所需的 Appium 和移动驱动运行依赖。服务按配置探测外置 Appium，诊断分别报告本地组件和运行中的驱动版本。 [当前构建与依赖](../../package.json)
 

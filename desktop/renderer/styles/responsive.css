@@ -1,0 +1,43 @@
+@media (max-width: 1100px) {
+  .rail {
+    padding-inline: 10px;
+  }
+  .workspace {
+    padding-inline: var(--space-4);
+  }
+  .phone-panel {
+    padding-inline: 10px;
+  }
+  .script-row {
+    gap: 6px;
+    padding: 10px;
+  }
+  .script-glyph {
+    width: 30px;
+    height: 32px;
+  }
+}
+@media (max-height: 740px) {
+  .rail,
+  .workspace,
+  .phone-panel {
+    padding-top: var(--space-4);
+  }
+  .workspace,
+  #chat-panel,
+  #script-panel,
+  .phone-panel {
+    gap: var(--space-2);
+  }
+  .brand {
+    margin-bottom: var(--space-5);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button {
+    transition: none;
+  }
+  .turn-activity::before {
+    animation: none;
+  }
+}
