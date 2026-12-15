@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
-import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createServer as httpsServer } from 'node:https';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { bundledSkills } from '../paths.js';
 import { apiDocument, header, matchOperation, operationBody, operationIds, operationParameters } from './contract.js';
 import { ApiData, ApiError, hasPermission, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
-import { localConnectionFile, localInstanceHeader } from '../service/local-connection.js';
+import { localConnectionFile, localInstanceHeader, publishLocalConnection } from '../service/local-connection.js';
 import { RunService, type RunServiceOptions } from '../service/runs/service.js';
 import { SkillCatalog } from '../automation/workflows/catalog.js';
 import { authorizeRun } from './access.js';
@@ -28,18 +28,6 @@ const statusTitles: Record<number, string> = {
   428: 'Precondition required', 429: 'Limit exceeded', 500: 'Internal error', 503: 'Service unavailable',
 };
 const localAddress = (host: string) => ['127.0.0.1', '::1', 'localhost'].includes(host);
-
-async function publishConnection(directory: string, url: string, instanceId: string) {
-  const file = join(directory, localConnectionFile);
-  const temporary = file + '.' + instanceId + '.tmp';
-  try {
-    await writeFile(temporary, JSON.stringify({ url, instanceId }) + '\n',
-      { flag: 'wx', mode: 0o600, flush: true });
-    await rename(temporary, file);
-  } finally {
-    await rm(temporary, { force: true }).catch(() => {});
-  }
-}
 
 async function clearConnection(directory: string, instanceId: string) {
   const file = join(directory, localConnectionFile);
@@ -283,7 +271,7 @@ export async function createApiServer(options: ApiServerOptions) {
     if (options.announceLocalConnection && !options.tls && bound && typeof bound !== 'string' &&
         (bound.address === '127.0.0.1' || bound.address === '::1')) {
       announcedUrl = 'http://' + (bound.address === '::1' ? '[::1]' : bound.address) + ':' + bound.port;
-      await publishConnection(options.directory, announcedUrl, instanceId);
+      await publishLocalConnection(options.directory, announcedUrl, instanceId);
     }
   } catch (error) {
     if (server.listening) {

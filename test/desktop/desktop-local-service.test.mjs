@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import { ensureLocalService } from '../../desktop/main/service/local-service.mjs';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
+import { publishLocalConnection } from '../../dist/service/local-connection.js';
 import { serviceVersion, serviceVersionWarning } from '../../dist/service/version.js';
 
 const instanceId = '2cc20d06-e86d-48d2-ae17-6b38ed87ab76';
@@ -21,11 +22,7 @@ async function state(t) {
   return directory;
 }
 
-async function publish(directory, url = current, id = instanceId) {
-  const staging = join(directory, '.connection.tmp');
-  await writeFile(staging, JSON.stringify({ url, instanceId: id }), { mode: 0o600 });
-  await rename(staging, join(directory, 'connection.json'));
-}
+const publish = (directory, url = current, id = instanceId) => publishLocalConnection(directory, url, id);
 
 test('a cached local token is reused with a verified instance on a new port', async (t) => {
   const stateDir = await state(t);
