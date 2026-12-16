@@ -37,12 +37,14 @@ async function announced(log, url, signal) {
 
 // Keep a handle to the verified process across the caller's SQLite idle check.
 // A closed pipe, timeout or failure to verify any attribute leaves it alone.
-const inspectWindows = `
+const inspectWindows = String.raw`
 $ErrorActionPreference = 'Stop'
-$filter = "LocalAddress='127.0.0.1' AND LocalPort=$env:OMU_PORT AND State=2"
-$listeners = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter $filter)
-if ($listeners.Count -ne 1) { exit 1 }
-$target = [Diagnostics.Process]::GetProcessById($listeners[0].OwningProcess)
+$netstat = Join-Path $env:SystemRoot 'System32/netstat.exe'
+# Match the numeric addresses of a loopback listener without relying on the localized state column.
+$listener = '^\s*TCP\s+127\.0\.0\.1:{0}\s+0\.0\.0\.0:0\s+\S+\s+([1-9]\d*)\s*$' -f $env:OMU_PORT
+$pids = @(& $netstat -ano -p tcp | ForEach-Object { if ($_ -match $listener) { $Matches[1] } })
+if ($LASTEXITCODE -ne 0 -or $pids.Count -ne 1) { exit 1 }
+$target = [Diagnostics.Process]::GetProcessById([int]$pids[0])
 $null = $target.Handle
 $proc = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$($target.Id)"
 if ($proc.ExecutablePath -ine $env:OMU_EXE -or $proc.CommandLine -cne $env:OMU_COMMAND) { exit 1 }
@@ -71,8 +73,9 @@ async function windowsDaemon(port, argv, log, signal) {
   const helper = spawn(join(shell, 'powershell.exe'), ['-NoProfile', '-NonInteractive', '-Command', inspectWindows], {
     // A cold CIM query can take longer on a busy Windows host.
     windowsHide: true, timeout: 30_000, signal, stdio: ['pipe', 'pipe', 'ignore'],
+    // Windows PowerShell uses PATHEXT to recognize netstat as executable.
     env: {
-      SystemRoot: system, PSModulePath: join(shell, 'Modules'),
+      SystemRoot: system, PSModulePath: join(shell, 'Modules'), PATHEXT: '.EXE',
       OMU_EXE: argv[0], OMU_COMMAND: command, OMU_LOG: log, OMU_PORT: port,
     },
   });
