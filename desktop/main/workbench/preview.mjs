@@ -1,4 +1,4 @@
-import { isScreenContainer, screenAvailable } from '../../../dist/execution/step-model.js';
+import { anonymousInput, isScreenContainer, screenAvailable } from '../../../dist/execution/step-model.js';
 import { errorCode, runPath } from './requests.mjs';
 
 export function blockedReason(metadata) {
@@ -34,6 +34,7 @@ export function formatFrame(image, artifact, metadata, capabilities) {
     image,
     controls: (metadata?.controls || []).filter((control) => !control.secret && !isScreenContainer(geometry, control)).map((control) => ({
       ...control, id: control.id || '',
+      ...(anonymousInput(metadata, control) && { focusOnly: true }),
     })),
     controlsChangedDuringCapture: metadata?.stable === false,
     observationId: metadata?.stable ? metadata.observationId : undefined,

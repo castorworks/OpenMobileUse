@@ -71,6 +71,7 @@ export const uiMessages = {
   swipe: ["Swipe", "滑动"],
   screenControls: ["Screen controls", "屏幕控件"],
   selectControl: ["Choose a control or select a point", "选择控件或在画面上定位"],
+  focusedInput: ["Focused text field", "当前聚焦的输入框"],
   tapSelection: ["Tap selection", "点击选区"],
   back: ["Back", "返回"],
   textLabel: ["Text to enter", "要输入的文字"],

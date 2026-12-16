@@ -24,6 +24,7 @@ export function recordStep(view: View, command: RecordingAction, node?: Control)
   if (observed) item.reading = observed;
   if (
     command.action === 'swipe' ||
+    ((command.action === 'input' || command.action === 'check') && node?.editable && !command.id && !command.label) ||
     (command.action === 'tap' && 'x' in command) ||
     (command.action === 'back' && !node)
   ) {

@@ -13,6 +13,7 @@ import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
 import { bindManualControls } from '../../desktop/renderer/devices/manual.mjs';
 import { ApiError } from '../../dist/api/client.js';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
+import { formatFrame } from '../../desktop/main/workbench/preview.mjs';
 
 const record = { id: 'run', mode: 'script', started: '2026-01-01', status: 'running', lastEventId: 2 };
 
@@ -51,6 +52,35 @@ function desktop(history, runDetails, action, api = {}) {
     load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
   };
 }
+
+test('a focused unnamed editor can be selected for manual input without authorizing a role-only tap', async () => {
+  const actions = [];
+  const ui = desktop(undefined, undefined, async (...args) => {
+    actions.push(args);
+    return { result: { status: 'succeeded', action: 'input' } };
+  });
+  const field = {
+    role: 'TextInput', id: '', labels: [], editable: true, focused: true, enabled: true, value: '',
+    bounds: { x: 10, y: 10, width: 100, height: 30 },
+  };
+  const frame = controls => formatFrame('image', {}, {
+    controls, actionWidth: 360, actionHeight: 640, stable: true, observationId: 'current',
+  });
+  assert.ok(!frame([field, { ...field, focused: false }]).controls.some(c => c.focusOnly));
+  const page = frame([field]);
+  assert.equal(page.controls[0].focusOnly, true);
+  ui.show(page);
+  ui.button('control').value = '0';
+  ui.button('control').onchange();
+  assert.equal(ui.button('tap').disabled, true);
+  ui.button('tap').onclick();
+  ui.button('text').value = '羊肉粉';
+  ui.button('text').oninput();
+  assert.equal(ui.button('input').disabled, false);
+  await ui.button('input').onclick();
+  assert.equal(actions.length, 1);
+  assert.deepEqual(actions[0].slice(0, 3), ['phone', { action: 'input', role: 'TextInput', text: '羊肉粉' }, 'current']);
+});
 
 test('The composer forwards exact workflow requests without a model and still requires the service token', async t => {
   const submitted = [];

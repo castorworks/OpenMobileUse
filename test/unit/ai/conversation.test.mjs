@@ -831,6 +831,26 @@ function typeQuery(control) {
   return ['input_text', { target: control.ref, text: query }];
 }
 
+test('a focused field survives both the native control cap and prompt trimming', async () => {
+  const device = phone([
+    ...Array.from({ length: 1010 }, (_, i) => ({ ...control('item' + i, 'Button'), labels: ['羊肉粉'] })),
+    field('editor', '', ['附近美食']),
+  ]);
+  let observed;
+  const { result } = await run(device, (obs, _tools, messages, offered) => {
+    observed = { obs, messages, offered };
+    return ['ask_user', { message: '请确认。' }];
+  }, false, { user: '输入羊肉粉', contextBytes: 4096 });
+  assert.equal(result.replyRequested, true);
+  const { obs, messages, offered } = observed;
+  const editor = obs.controls.find(c => c.id === 'editor');
+  assert.ok(obs.contextTrimmed && editor?.focused);
+  assert.equal(editor.value, '');
+  assert.match(messages[0].content, /input_text.*占位/);
+  const input = offered.find(t => t.function.name === 'input_text');
+  assert.deepEqual(input.function.parameters.properties.target.enum, [editor.ref]);
+});
+
 for (const confirmed of [true, false]) {
   test(
     confirmed
@@ -1007,7 +1027,7 @@ test('a search must still match at finish, and neither typing nor suggestions co
 });
 
 test('ordinary search checks the query at dispatch and cannot submit a different or repeated query', async () => {
-  for (const changed of [true, false]) {
+  for (const changed of ['wrong', 'unreadable', 'unchanged']) {
     const device = searchPhone();
     device.perform = async step => {
       device.actions.push(step.kind);
@@ -1015,11 +1035,12 @@ test('ordinary search checks the query at dispatch and cannot submit a different
       if (step.kind === 'input') throw Error('INPUT_NOT_VERIFIED');
     };
     const { result, records } = await run(device, obs => {
-      if (changed && device.actions.length) device.view = searchPage('另一个词', false);
+      if (device.actions.length && changed === 'wrong') device.view = searchPage('另一个词', false);
+      if (device.actions.length && changed === 'unreadable') device.view.controls[0].value = undefined;
       return ordinarySearch(obs);
     }, false, searchOptions);
     assert.equal(result.status, 'needs_review');
-    assert.deepEqual(device.actions, changed ? ['input'] : ['input', 'tap']);
+    assert.deepEqual(device.actions, changed === 'unchanged' ? ['input', 'tap'] : ['input']);
     assert.deepEqual(records, []);
   }
 });

@@ -60,6 +60,29 @@ export function focusedHarmonyWindow(root: HarmonyNode) {
   findWin(root);
   return windows.length === 1 ? windows[0] : undefined;
 }
+
+function harmonySecret(a: HarmonyNode['attributes']) {
+  return a.password === 'true' || /password/i.test(a.type) ||
+    /^(password|newpassword|numberpassword)$/i.test(a.inputType || '');
+}
+
+// ArkUI can put a visible TextInput inside a zero-sized Stack and
+// BuilderProxyNode. These wrappers have no pixels of their own, but do
+// not clip their children. Never expose a hidden node as a control.
+function harmonyChildren(parent: HarmonyNode, host: string, throughProxy = false): HarmonyNode[] {
+  return (parent.children ?? []).flatMap(child => {
+    const a = child.attributes;
+    if (!throughProxy && a.visible !== 'false') return [child];
+    if (a.bundleName || (host && a.hostWindowId && a.hostWindowId !== host) ||
+        (a.opacity && Number(a.opacity) <= 0)) return [];
+    if (a.visible === 'true') return [child];
+    if (a.visible !== 'false' || (a.type !== 'Stack' && a.type !== 'BuilderProxyNode') ||
+        a.clip !== 'false' || a.enabled === 'false' || harmonySecret(a)) return [];
+    const box = bounds(a.bounds);
+    return box?.width === 0 && box.height === 0 ? harmonyChildren(child, host, true) : [];
+  });
+}
+
 export function harmonyView(root: HarmonyNode, rotation: number): View {
   const screen = bounds(root.attributes.bounds);
   if (!screen || screen.x !== 0 || screen.y !== 0 || screen.width <= 0 || screen.height <= 0)
@@ -67,20 +90,18 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
   const { width, height } = screen;
   const win = focusedHarmonyWindow(root);
   if (!win) throw new Error('FOREGROUND_WINDOW_AMBIGUOUS');
+  const { hostWindowId, abilityName, pagePath } = win.attributes;
   const controls: Control[] = [];
   function collect(n: HarmonyNode, searchFocused = false) {
     const a = n.attributes,
       b = bounds(a.bounds);
     if (a.visible === 'false') return;
+    const secret = harmonySecret(a);
     if (onScreen(b, width, height) && a.type) {
-      const editable = ['TextInput', 'TextArea', 'SearchField', 'RichEditor'].includes(a.type);
-      const secret =
-        a.password === 'true' ||
-        a.type.toLowerCase().includes('password') ||
-        /^(password|newpassword|numberpassword)$/i.test(a.inputType || '');
+      const editable = !secret && ['TextInput', 'TextArea', 'SearchField', 'RichEditor'].includes(a.type);
       controls.push({
         id: a.id || '',
-        labels: labels(a.text, a.description, a.hint),
+        labels: secret ? [] : labels(a.text, a.description, a.hint),
         role: a.type,
         bounds: b,
         enabled: a.enabled !== 'false',
@@ -89,15 +110,15 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
         editable,
         secret,
         checked: a.checkable === 'true' || a.type === 'Toggle' ? a.checked === 'true' : undefined,
-        value: editable && !secret ? a.text : undefined,
+        value: editable ? a.text : undefined,
       });
     }
-    n.children?.forEach((c) =>
+    if (secret) return;
+    harmonyChildren(n, hostWindowId).forEach((c) =>
       collect(c, searchFocused || (a.type === 'Search' && a.focused === 'true')),
     );
   }
   collect(win);
-  const { hostWindowId, abilityName, pagePath } = win.attributes;
   const owner = [hostWindowId, abilityName, pagePath];
   return {
     app: win.attributes.bundleName,
@@ -118,6 +139,45 @@ export function parseXmlLayout(source: string) {
     throw Error('LAYOUT_UNAVAILABLE');
   }
 }
+
+// Android InputType packs the class and variation into the low 12 bits.
+// Never expose a password as an editor, even when the app omits password=true.
+const androidPasswordTypes = [0x81, 0x91, 0xe1, 0x12]; // Text, visible, web and numeric password.
+function xmlSecret(el: XmlElement) {
+  if (el.getAttribute('password') === 'true' || el.getAttribute('type') === 'XCUIElementTypeSecureTextField')
+    return true;
+  return androidPasswordTypes.includes(Number(el.getAttribute('input-type')) & 0xfff);
+}
+
+function androidEditable(el: XmlElement, role: string) {
+  const explicit = el.getAttribute('editable');
+  if (!role || explicit === 'false' || el.getAttribute('text-entry-key') === 'true') return false;
+  if (role === 'android.widget.EditText' || explicit === 'true') return true;
+  const actions = el.getAttribute('actions');
+  if (actions) return actions.split(',').some(action => action.trim() === 'ACTION_SET_TEXT');
+  // Older UiAutomator2 sources can omit actions. Require both a real input
+  // class (text, number, phone, date/time) and native focus support.
+  const type = Number(el.getAttribute('input-type'));
+  if (!Number.isSafeInteger(type) || type <= 0) return false;
+  const kind = type & 0xf;
+  return kind >= 1 && kind <= 4 &&
+    (el.getAttribute('focused') === 'true' || el.getAttribute('focusable') === 'true');
+}
+
+// Recheck the same evidence when Appium locates the live node. A same-class
+// view at the same coordinates can replace the editor after the XML snapshot.
+// XPath 1.0 number() yields NaN on a missing or malformed input-type. Negate
+// equality tests so that native editors without this optional field still work.
+const androidPasswordXPath = androidPasswordTypes
+  .map(type => `(number(@input-type) mod 4096 + 4096) mod 4096 = ${type}`).join(' or ');
+const customEditorXPath = [
+  "@editable='true'",
+  "contains(concat(',', translate(normalize-space(@actions), ' ', ''), ','), ',ACTION_SET_TEXT,')",
+  "(not(string(@actions)) and (@focused='true' or @focusable='true') and number(@input-type) > 0 " +
+    "and floor(number(@input-type)) = number(@input-type) and number(@input-type) mod 16 >= 1 " +
+    "and number(@input-type) mod 16 <= 4)",
+].join(' or ');
+
 // A hierarchy is needed to distinguish an ordered list of cards from loose
 // screen labels. Keep platform attribute names and visibility rules here.
 export type LayoutNode = {
@@ -138,16 +198,16 @@ export function layoutTree(view: View): LayoutNode | undefined {
       text: text.trim(), description, children };
   }
 
-  function harmony(entry: HarmonyNode): LayoutNode[] {
+  function harmony(entry: HarmonyNode, host: string): LayoutNode[] {
     const a = entry.attributes;
-    if (a.visible === 'false' || (a.bundleName && a.bundleName !== view.app) || a.password === 'true') return [];
+    if (a.visible === 'false' || (a.bundleName && a.bundleName !== view.app) || harmonySecret(a)) return [];
     return [node(a.id || '', a.type || '', bounds(a.bounds), a.text || '', a.description || '',
-      entry.children?.flatMap(harmony) ?? [])];
+      harmonyChildren(entry, host).flatMap(child => harmony(child, host)))];
   }
 
   function xml(el: XmlElement): LayoutNode[] {
     const a = (key: string) => el.getAttribute(key) || '';
-    if (a('displayed') === 'false' || a('visible') === 'false' || a('password') === 'true' ||
+    if (a('displayed') === 'false' || a('visible') === 'false' || xmlSecret(el) ||
         (el.hasAttribute('package') && a('package') !== view.app)) return [];
     const box = el.hasAttribute('bounds') ? bounds(a('bounds')) :
       { x: Number(a('x')), y: Number(a('y')), width: Number(a('width')), height: Number(a('height')) };
@@ -158,7 +218,7 @@ export function layoutTree(view: View): LayoutNode | undefined {
 
   if (isHarmonyLayout(view.layout)) {
     const window = focusedHarmonyWindow(view.layout);
-    if (window) return harmony(window)[0];
+    if (window) return harmony(window, window.attributes.hostWindowId)[0];
   } else if (typeof view.layout === 'string' && view.layout.trim()) {
     const root = parseXmlLayout(view.layout).documentElement;
     if (root) return xml(root)[0];
@@ -175,7 +235,11 @@ export function xmlControls(
   const doc = parseXmlLayout(source);
   const result: Control[] = [];
   const androidNodes = new Map<XmlElement, Control>();
+  const secureNodes = new Set<XmlElement>();
   for (const n of Array.from(doc.getElementsByTagName('*'))) {
+    // An accessibility implementation may expose the value as a child label.
+    const secret = xmlSecret(n) || (!!n.parentElement && secureNodes.has(n.parentElement));
+    if (secret) secureNodes.add(n);
     const a = (k: string) => n.getAttribute(k) ?? '';
     const ios = platform === 'ios';
     if (ios ? a('visible') !== 'true' : a('package') !== app || a('displayed') === 'false') continue;
@@ -183,13 +247,10 @@ export function xmlControls(
       ? { x: Number(a('x')), y: Number(a('y')), width: Number(a('width')), height: Number(a('height')) }
       : bounds(a('bounds'));
     if (!onScreen(b, width, height)) continue;
-    const role = a(ios ? 'type' : 'class'),
-      secret = a('password') === 'true' || role === 'XCUIElementTypeSecureTextField';
-    const editable = ios
-      ? ['XCUIElementTypeTextField', 'XCUIElementTypeTextView', 'XCUIElementTypeSearchField'].includes(
-          role,
-        )
-      : role === 'android.widget.EditText' || a('editable') === 'true';
+    const role = a(ios ? 'type' : 'class');
+    const editable = !secret && (ios
+      ? ['XCUIElementTypeTextField', 'XCUIElementTypeTextView', 'XCUIElementTypeSearchField'].includes(role)
+      : androidEditable(n, role));
     const value = ios ? a('value') : a('text');
     let navigation = false;
     if (ios && role === 'XCUIElementTypeButton') {
@@ -213,8 +274,10 @@ export function xmlControls(
         : a('checkable') === 'true'
           ? a('checked') === 'true'
           : undefined,
-      id: a(ios ? 'name' : 'resource-id'),
-      labels: ios ? labels(a('label')) : labels(a('text'), a('content-desc'), a('hint')),
+      id: secret && ios ? '' : a(ios ? 'name' : 'resource-id'),
+      labels: secret ? [] : ios
+        ? labels(a('label'), editable ? a('placeholderValue') : '')
+        : labels(a('text'), a('content-desc'), a('hint')),
       role,
       bounds: b,
       enabled: a('enabled') !== 'false',
@@ -223,7 +286,7 @@ export function xmlControls(
       editable,
       secret,
       value:
-        editable && !secret
+        editable
           ? (ios && value === a('placeholderValue')) || (!ios && a('showing-hint') === 'true')
             ? ''
             : value
@@ -362,9 +425,22 @@ export function nodeXPath(platform: 'android' | 'ios', app: string, n: Control, 
     : { package: app, class: n.role };
   if (!ios && exactBounds) attrs.bounds = `[${b.x},${b.y}][${b.x + b.width},${b.y + b.height}]`;
   if (n.id) attrs[ios ? 'name' : 'resource-id'] = n.id;
-  if (ios && n.labels[0]) attrs.label = n.labels[0];
+  if (ios && !n.editable && n.labels[0]) attrs.label = n.labels[0];
   const conditions = Object.entries(attrs).map(([k, v]) => '@' + k + '=' + xpathLiteral(v));
-  if (!ios && !exactBounds) conditions.push("not(@displayed='false')", "not(@enabled='false')");
+  if (ios && n.editable)
+    conditions.push("not(ancestor-or-self::*[@type='XCUIElementTypeSecureTextField' or @password='true'])");
+  if (ios && n.editable && n.labels[0]) {
+    // WDA can expose only a placeholder, with neither a name nor a label.
+    const literal = xpathLiteral(label || n.labels[0]);
+    conditions.push(`(@label=${literal} or @placeholderValue=${literal})`);
+  }
+  if (n.editable || (!ios && !exactBounds)) conditions.push("not(@enabled='false')");
+  if (!ios && (n.editable || !exactBounds)) conditions.push("not(@displayed='false')");
+  if (!ios && n.editable) {
+    conditions.push(`not(ancestor-or-self::*[@password='true' or ${androidPasswordXPath}])`,
+      "not(@editable='false')", "not(@text-entry-key='true')");
+    if (n.role !== 'android.widget.EditText') conditions.push(`(${customEditorXPath})`);
+  }
   if (!ios && label) {
     const literal = xpathLiteral(label);
     conditions.push(`(@text=${literal} or @content-desc=${literal} or @hint=${literal})`);

@@ -380,6 +380,11 @@ export class Harmony implements Device {
       );
       if (hits.length !== 1 || !hits[0].enabled || !hits[0].focused) return 'INPUT_FOCUS_UNCONFIRMED';
       const label = step.selector.label;
+      if (!field.id && !label) {
+        const a = field.bounds, b = hits[0].bounds;
+        if (hits[0].id || a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height)
+          return 'INPUT_TARGET_CHANGED';
+      }
       if (!field.id && label && label !== field.value && !hits[0].labels.includes(label))
         return 'INPUT_TARGET_CHANGED';
       if (hits[0].value !== expected) return 'INPUT_TARGET_CHANGED';

@@ -164,6 +164,41 @@ test('a simple search takes the local verified path only on an unambiguous form'
   }
 });
 
+test('an anonymous editor needs unique native focus, a readable value and an unchanged screen', async () => {
+  const field = { ...button('', ''), labels: [], role: 'android.widget.EditText', editable: true, focused: true, value: '' };
+  const submit = button('submit', '搜索', 100);
+  for (const [user, controls] of [
+    ['输入羊肉粉', [{ ...field, focused: false }]],
+    ['输入羊肉粉', [{ ...field, enabled: false }]],
+    ['输入羊肉粉', [{ ...field, value: undefined }]],
+    ['输入羊肉粉', [{ ...field, editable: false }]],
+    ['输入羊肉粉', [field, { ...field, focused: false }]],
+    ['只读，不要输入', [field]],
+  ]) {
+    const run = await exercise(user, [...controls, submit], []);
+    assert.ok(!run.calls[0].tools.some(t => t.function.name === 'input_text'));
+    assert.deepEqual(run.writes, []);
+  }
+  const moved = await exercise('输入羊肉粉', [field, submit], (obs, count, view) => {
+    if (count !== 1) return;
+    view.controls[0] = { ...field, bounds: { ...field.bounds, y: 120 } };
+    return ['input_text', { target: obs.controls.find(c => c.editable).ref, text: '羊肉粉' }];
+  });
+  assert.deepEqual(moved.writes, []);
+  assert.ok(moved.events.some(e => e.status === 'STALE_OBSERVATION'));
+  const search = await exercise('搜索羊肉粉', [{ ...field }, submit], [], {
+    onTap(view, _node, step) {
+      if (step.kind === 'input') view.controls[0].value = step.text;
+      if (step.kind === 'tap') view.controls.push({
+        ...button('empty', '暂无搜索结果'), role: 'Text', bounds: { x: 40, y: 100, width: 120, height: 30 },
+      });
+    },
+  });
+  assert.equal(search.result.status, 'succeeded', search.result.reason);
+  assert.deepEqual(search.writes, ['input', 'tap']);
+  assert.deepEqual(search.recorded.map(s => s.action), ['verifiedSearch']);
+});
+
 test('a continuation cannot reissue an external action or rerun a previously attempted skill', async () => {
   let previous;
   const save = state => { previous = state; };

@@ -6,23 +6,34 @@ import { compileScript, executeRound } from '../../dist/automation/runner.js';
 export const platforms = ['android', 'ios', 'harmony'];
 
 // Both hosts see the same normalized phone. No service, driver or model is contacted.
-function phone() {
-  const taps = [];
+function phone(platform, legacy = false) {
+  const role = { android: 'android.view.View', ios: 'XCUIElementTypeTextField', harmony: 'TextInput' }[platform];
+  const taps = [], writes = [];
   return {
-    taps,
+    taps, writes,
     async snapshot() {
       const control = taps.length
-        ? { id: 'shelf', labels: ['My books'], role: 'Text' }
+        ? { id: 'shelf', labels: ['My books'], role: platform === 'android' && !legacy ? role : 'Text' }
         : { id: 'open', labels: ['打开书架'], role: 'Button' };
       return {
         app: 'example.reader', window: 'main', width: 400, height: 800, rotation: 0,
         controls: [{
           ...control, enabled: true, editable: false, focused: false, secret: false,
           bounds: { x: 40, y: 40, width: 250, height: 50 },
-        }],
+        }, ...(taps.length && !legacy ? [{
+          id: '', role, labels: [], value: writes.at(-1) ?? '',
+          enabled: true, focused: true, editable: true, secret: false,
+          bounds: { x: 40, y: 110, width: 250, height: 50 },
+        }] : [])],
       };
     },
     async perform(step, _view, node) {
+      if (step.kind === 'input') {
+        assert.equal(step.selector.role, role);
+        assert.equal(node.focused, true);
+        writes.push(step.text);
+        return;
+      }
       assert.equal(step.kind, 'tap');
       taps.push(node.id);
     },
@@ -30,40 +41,53 @@ function phone() {
 }
 
 export async function record(platform) {
-  const device = phone();
+  const device = phone(platform);
   const steps = [];
-  const decide = async (messages, _tools, _deadline, count) => {
+  const decide = async (messages, tools, _deadline, count) => {
     count();
-    const { controls: [control], observationId } = JSON.parse(messages.at(-1).content);
-    const tap = control.id === 'open';
-    const args = tap ? { target: control.ref } : { evidence: control.ref, message: control.label };
+    const { controls, observationId } = JSON.parse(messages.at(-1).content);
+    const field = controls.find(c => c.editable);
+    const name = !device.taps.length ? 'tap' : !device.writes.length ? 'input_text' : 'finish';
+    if (name !== 'tap') {
+      assert.ok(field?.focused);
+      const targets = action => tools.find(t => t.function.name === action)?.function.parameters.properties.target.enum;
+      assert.deepEqual(targets('input_text'), [field.ref]);
+      assert.ok(!targets('tap')?.includes(field.ref));
+    }
+    const args = name === 'tap' ? { target: controls[0].ref } : name === 'input_text'
+      ? { target: field.ref, text: '羊肉粉' } : { evidence: field.ref, message: field.value };
     return {
       role: 'assistant', content: null,
       tool_calls: [{
         id: observationId, type: 'function', function: {
-          name: tap ? 'tap' : 'finish', arguments: JSON.stringify({ observationId, ...args }),
+          name, arguments: JSON.stringify({ observationId, ...args }),
         },
       }],
     };
   };
   const result = await runConversation(
-    device, platform + ':record', platform, [{ user: '打开书架' }], decide,
+    device, platform + ':record', platform, [{ user: '打开书架，输入「羊肉粉」' }], decide,
     AbortSignal.timeout(5000), async step => steps.push(step), () => {}, () => true,
   );
   assert.equal(result.status, 'succeeded', result.reason);
   assert.deepEqual(device.taps, ['open']);
-  assert.deepEqual(steps.map(step => step.action), ['tap', 'check']);
+  assert.deepEqual(device.writes, ['羊肉粉']);
+  assert.deepEqual(steps.map(step => step.action), ['tap', 'input', 'check']);
+  assert.deepEqual(steps.slice(1).map(s => s.reading.value), ['', '羊肉粉']);
+  assert.ok(steps.slice(1).every(s => s.screen.anchors.some(a => a.id === 'shelf')));
   return { platform, steps };
 }
 
 export async function replay(recording, platform) {
   assert.equal(recording.platform, platform);
-  const device = phone();
+  const legacy = recording.schemaVersion === 2;
+  const device = phone(platform, legacy);
   const script = await compileScript(recording, platform);
   const result = await executeRound(device, platform + ':replay', { script }, AbortSignal.timeout(5000));
   assert.equal(result.status, 'succeeded', result.reason);
   assert.deepEqual(device.taps, ['open']);
-  assert.deepEqual(result.steps.map(step => step.action), ['tap', 'check']);
+  assert.deepEqual(device.writes, legacy ? [] : ['羊肉粉']);
+  assert.deepEqual(result.steps.map(step => step.action), legacy ? ['tap', 'check'] : ['tap', 'input', 'check']);
 }
 
 export async function replayLegacy() {

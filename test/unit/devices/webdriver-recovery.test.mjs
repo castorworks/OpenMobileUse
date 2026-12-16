@@ -159,6 +159,18 @@ test('Android rechecks autofill after the confirmed focus tap', async (t) => {
   assert.deepEqual(d.dispatches, ['tap']);
 });
 
+test('Android does not write to an empty editor replaced during the focus tap', async t => {
+  let tapped = false;
+  const d = await device(t, 'android', command => {
+    if (command.endsWith('/attribute/text')) return '';
+    if (command.endsWith('/click')) { tapped = true; return null; }
+    if (tapped && command === '/elements') return [{ [elementKey]: 'replacement' }];
+  });
+  d.control.focused = false;
+  await assert.rejects(d.input(), /STALE_OBSERVATION/);
+  assert.deepEqual(d.dispatches, ['tap']);
+});
+
 test('Android stops before editing if the device locks after a focus tap', async t => {
   const d = await device(t, 'android', command => {
     if (command.endsWith('/attribute/text')) return '';

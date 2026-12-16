@@ -4,9 +4,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { screenControls } from '../../../dist/ai/conversation/perception.js';
+import { conversationTools } from '../../../dist/ai/conversation/tools.js';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
-import { harmonyView } from '../../../dist/perception/layout/native.js';
 import { pending, withDevice } from '../../../dist/devices/session.js';
+import { resolveControl, screenAvailable } from '../../../dist/execution/step-model.js';
+import { searchForm } from '../../../dist/features/search/verified-search.js';
+import { harmonyView, layoutTree } from '../../../dist/perception/layout/native.js';
 
 const previousDir = process.env.OMU_STATE_DIR;
 let stateDir;
@@ -58,7 +62,7 @@ function input(
     await phone.perform(
       { kind: 'input', selector, text, replace },
       initial,
-      initial.controls[0],
+      resolveControl(initial, selector, true),
     );
   });
   return { result, commands, unconfirmed: () => pending(target).map((r) => r.kind) };
@@ -112,6 +116,18 @@ test('an id-less field keeps its selected label when focus moves', async () => {
   const attempt = input(original, [other], { selector: { label: 'From' } });
   await assert.rejects(attempt.result, { message: 'INPUT_TARGET_CHANGED' });
   assert.deepEqual(attempt.commands, []);
+});
+
+test('an anonymous field that moves or gains an ID during preflight cannot receive the write', async () => {
+  for (const change of [{ id: 'other' }, { bounds: { x: 0, y: 30, width: 20, height: 20 } }]) {
+    const original = view('');
+    original.controls[0].id = '';
+    const next = structuredClone(original);
+    Object.assign(next.controls[0], change);
+    const attempt = input(original, [next], { selector: { role: 'TextInput' } });
+    await assert.rejects(attempt.result, { message: 'INPUT_TARGET_CHANGED' });
+    assert.deepEqual(attempt.commands, []);
+  }
 });
 
 test('a missing focus tap acknowledgement remains pending', async () => {
@@ -173,6 +189,85 @@ test('a permanent foreground change after replacing ends verification without re
   });
   await assert.rejects(attempt.result, { message: 'INPUT_NOT_VERIFIED' });
   assert.deepEqual(attempt.commands, [selectAll, deleteSelection, typeX]);
+});
+
+// Reduced from a Harmony search page. The text displayed in the empty field
+// is a changing hint, and only the two intermediate wrappers are invisible.
+function wrappedSearch({ stack, proxy, field } = {}) {
+  const node = (attributes, ...children) => ({
+    attributes: { hostWindowId: '124', enabled: 'true', visible: 'true', ...attributes }, children,
+  });
+  const wrapper = {
+    visible: 'false', focused: 'true', bounds: '[0,0][0,0]', clip: 'false', opacity: '1.000000',
+  };
+  const editor = node({
+    type: 'TextInput', id: 'viewid-151', bounds: '[195,146][858,224]', focused: 'true',
+    text: '', hint: '附近美食', ...field,
+  });
+  const inner = node({ ...wrapper, type: 'BuilderProxyNode', ...proxy }, editor);
+  const outer = node({ ...wrapper, type: 'Stack', ...stack }, inner);
+  const row = node({
+    type: 'Stack', id: 'viewid-139', bounds: '[195,107][858,263]', focused: 'true', clickable: 'false',
+  }, outer);
+  const submit = node({ type: 'Text', text: '搜索', bounds: '[1020,161][1108,212]' });
+  const window = node({
+    bundleName: 'example.reviews', focused: 'true', bounds: '[0,107][1216,1667]',
+  }, row, submit);
+  return harmonyView({ attributes: { bounds: '[0,0][1216,2688]' }, children: [window] }, 0);
+}
+
+test('a visible search field inside zero-sized ArkUI wrappers accepts one verified Chinese input', async () => {
+  const original = wrappedSearch();
+  const form = searchForm(original);
+  assert.deepEqual(form?.input, { id: 'viewid-151', role: 'TextInput' });
+  assert.deepEqual(form.submit, { label: '搜索', role: 'Text' });
+  assert.equal(form.field.value, '');
+  assert.equal(form.field.focused, true);
+  const native = screenControls(original, undefined, undefined, '搜索羊肉粉');
+  const tools = conversationTools('t1', 'harmony', native, { screenText: new Map() }, { capabilities: {} });
+  const edit = tools.find(t => t.function.name === 'input_text');
+  assert.ok(edit);
+  const refs = edit.function.parameters.properties.target.enum;
+  assert.deepEqual(refs.map(ref => native.targets.get(ref).node), [form.field]);
+
+  const before = wrappedSearch({ field: { hint: '附近小吃' } });
+  const after = wrappedSearch({ field: { text: '羊肉粉', hint: '' } });
+  const row = layoutTree(after).children[0];
+  assert.deepEqual(row.children.map(c => [c.id, c.text]), [['viewid-151', '羊肉粉']]);
+  const attempt = input(original, [before, after], { selector: form.input, text: '羊肉粉', replace: true });
+  await attempt.result;
+  assert.deepEqual(attempt.commands, [["uitest uiInput text '羊肉粉'"]]);
+});
+
+for (const [description, overrides] of [
+  ['nonempty hidden container', { stack: { bounds: '[195,107][858,263]' } }],
+  ['clipping wrapper', { proxy: { clip: 'true' } }],
+  ['transparent wrapper', { stack: { opacity: '0.000000' } }],
+  ['disabled wrapper', { proxy: { enabled: 'false' } }],
+  ['password wrapper', { proxy: { password: 'true' } }],
+  ['wrapper in another window', { stack: { hostWindowId: '125' } }],
+  ['field in another window', { field: { hostWindowId: '125' } }],
+  ['transparent field', { field: { opacity: '0' } }],
+  ['field without explicit visibility', { field: { visible: undefined } }],
+  ['hidden field', { field: { visible: 'false' } }],
+]) {
+  test('ArkUI search excludes a ' + description + ' from controls and the layout tree', () => {
+    const page = wrappedSearch(overrides);
+    assert.deepEqual(page.controls.map(c => c.role), ['Stack', 'Text']);
+    assert.equal(searchForm(page), undefined);
+    assert.deepEqual(layoutTree(page).children[0].children, []);
+  });
+}
+
+test('a visible password field behind ArkUI wrappers still blocks the screen', () => {
+  const page = wrappedSearch({ field: { inputType: 'NewPassword', text: 'masked' } });
+  assert.throws(() => screenAvailable(page), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  const secret = page.controls.find(c => c.secret);
+  assert.deepEqual(secret.labels, []);
+  assert.equal(secret.value, undefined);
+  assert.equal(secret.editable, false);
+  assert.equal(searchForm(page), undefined);
+  assert.deepEqual(layoutTree(page).children[0].children, []);
 });
 
 // The label of this id-less field changes from the placeholder to the query, and the

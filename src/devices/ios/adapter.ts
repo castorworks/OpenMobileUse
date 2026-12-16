@@ -66,7 +66,7 @@ export class IOSAdapter {
   }
 
   async resolveFocus(controls: Control[]) {
-    if (!controls.some(n => n.editable) || controls.some(n => n.editable && n.focused)) return;
+    if (!controls.some(n => n.editable && n.enabled) || controls.some(n => n.secret || (n.editable && n.focused))) return;
     // WDA omits keyboard focus from iOS XML. Resolve its active element against the same tree.
     let active: Record<string, string> | null = null;
     try {
@@ -81,10 +81,14 @@ export class IOSAdapter {
     }
     if (active?.[elementKey]) {
       const base = this.session.url + '/element/' + encodeURIComponent(active[elementKey]);
+      // A wrapper, a secure field and its replacement can occupy the same
+      // rectangle. Geometry alone cannot identify the keyboard owner.
+      const role = await request<string>(base + '/attribute/type', 'GET');
+      if (role === 'XCUIElementTypeSecureTextField') throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
       const rect = await request<Control['bounds']>(base + '/rect', 'GET');
       const hits = controls.filter(
         (n) =>
-          n.editable &&
+          n.editable && n.enabled && n.role === role &&
           n.bounds.x === rect.x &&
           n.bounds.y === rect.y &&
           n.bounds.width === rect.width &&

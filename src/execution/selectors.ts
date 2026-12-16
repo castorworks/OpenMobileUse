@@ -56,6 +56,17 @@ export function uniqueSelector(view: View, node: Control, allowCard = true) {
   if (matchingControls(view, relative).length === 1) return relative;
 }
 
+// Only a native editor can own keyboard input. A role without an id or
+// label is an input-only selector and must never authorize an ordinary tap.
+export function anonymousInput(view: View, node: Control): Selector | undefined {
+  if (!node.editable || node.id || node.labels.length || !node.role || !node.enabled ||
+      !node.focused || node.secret || node.value === undefined) return;
+  // Android can report an entire tree as android.view.View. Passive peers
+  // with the same class cannot receive keyboard input.
+  if (view.controls.some(c => c !== node && (c.editable || c.secret))) return;
+  return { role: node.role };
+}
+
 export function resolveControl(view: View, selector: Selector, input: boolean) {
   const focusedOnly = input && !selector.id && !selector.label;
   const hits = matchingControls(view, selector).filter(

@@ -43,10 +43,10 @@ export function createFrameView(ui) {
       else $('shot').removeAttribute('src');
       const list = [new Option('', '')];
       for (const [i, c] of (f?.controls || []).entries()) {
-        if (c.enabled && !c.secret && (c.id || c.labels.length)) {
+        if (c.enabled && !c.secret && (c.id || c.labels.length || c.focusOnly)) {
           const card = c.cardSelector;
           const position = card?.cardX === undefined ? '' : `(${Math.round(card.cardX * 100)}%, ${Math.round(card.cardY * 100)}%)`;
-          const title = [c.labels[0] || c.id, card?.within, position, c.role.split('.').pop()];
+          const title = [c.focusOnly ? t('focusedInput') : c.labels[0] || c.id, card?.within, position, c.role.split('.').pop()];
           list.push(new Option(title.filter(Boolean).join(' · '), String(i)));
         }
       }

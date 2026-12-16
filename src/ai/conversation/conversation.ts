@@ -91,7 +91,7 @@ export async function runConversation(
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(conversationTimeLimitMs)]);
   const loop = new AgentTurn(decide, deadline, () => bounded.throwIfAborted());
   const context = dialogue.slice();
-  const previous = continuing(context.at(-1)?.user ?? '') ? continuation?.previous : undefined;
+  const previous = continuing(context.at(-1)?.user ?? '', context.at(-2)?.reason) ? continuation?.previous : undefined;
   if (previous) context[context.length - 1] = { user: previous.request };
   const language = conversationLanguage(context);
   const localizedText = (key: ConversationTextKey, values?: Record<string, string>) => conversationText(language, key, values);
@@ -398,7 +398,8 @@ export async function runConversation(
       const capabilities = deviceCapabilities(device, view);
       if (form && searchRequest?.firstResult && !capabilities.structuredResults)
         return partial('SEARCH_LAYOUT_UNAVAILABLE', localizedText('searchLayoutUnavailable'));
-      const inspectScreen = capabilities.screenshot && (!tappable.length || inspectTextInApp === view.app);
+      const inspectScreen = capabilities.screenshot &&
+        ((!tappable.length && !nativeControls.fields.length) || inspectTextInApp === view.app);
       const sendImage = useImages && imageIssue === undefined;
       const useNativeView = captureIssue !== undefined;
       const refreshingCapture = refreshAfterStaleCapture;
@@ -655,8 +656,7 @@ export async function runConversation(
               queryView = fresh.app === pending.app ? fresh : undefined;
               const input = queryView && searchField(queryView);
               const buttons = input && submitButtons(fresh, input);
-              if (!input || buttons?.length !== 1 ||
-                  (input.value !== pending.query && (pendingSearchSubmit || input.value !== undefined)))
+              if (!input || buttons?.length !== 1 || input.value !== pending.query)
                 throw Error('SEARCH_NOT_SUBMITTED');
               queryButton = buttons[0];
             };

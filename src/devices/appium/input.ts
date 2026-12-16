@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isTransientObservation, reason } from '../../execution/observation.js';
-import { inputValue, type Control, type Step, type View } from '../../execution/step-model.js';
+import { hasWrittenValue, inputValue, type Control, type Step, type View } from '../../execution/step-model.js';
 import { nodeXPath } from '../../perception/layout/native.js';
 import type { AndroidAdapter } from '../android/adapter.js';
 import type { IOSAdapter } from '../ios/adapter.js';
@@ -68,6 +68,12 @@ export async function writeInput(
   if (session.platform === 'android' && !field.focused) {
     await session.dispatch('tap', () => session.click(url));
     await device.checkLock();
+    // Focusing may rebuild the editor. Revalidate its native write evidence
+    // before using the old handle, even when both old and new fields are empty.
+    const live = await session.elementURL({
+      using: 'xpath', value: nodeXPath('android', view.app, field, step.selector.label, !field.id),
+    });
+    if (live !== url) throw Error('STALE_OBSERVATION');
     await checkField();
   }
   const sameId = (n: Control) => n.id === field.id && n.role === field.role;
@@ -84,9 +90,12 @@ export async function writeInput(
     }
     // A refreshed accessibility tree may assign a new element handle. Reconcile from
     // the tree only when the original field can still be identified unambiguously.
-    if (!field.id || view.controls.filter(sameId).length !== 1) return false;
+    if (field.id && view.controls.filter(sameId).length !== 1) return false;
     const fresh = await device.snapshot();
     if (fresh.app !== view.app || fresh.window !== view.window) return false;
+    // With no stable ID, require the original bounds as well as the role and
+    // value. A moved placeholder or a suggestion echoing the query is not proof.
+    if (!field.id) return hasWrittenValue(view, fresh, field, undefined, expected);
     const hits = fresh.controls.filter(sameId);
     if (hits.length !== 1) return false;
     const current = hits[0];

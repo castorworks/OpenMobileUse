@@ -195,6 +195,7 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
     profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
     resources: {
       beginConversation: () => ({ id: randomUUID(), turn: 2 }),
+      conversationDialogue: () => [{ user: message, reason: 'DEVICE_LOCKED' }],
       previousCheckpoint: () => ({ request: message }),
     },
   });
@@ -204,7 +205,7 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
     async wakeScreen() { writes.push('wake'); throw Error('unexpected wake'); },
     async dismissLockScreen() { writes.push('swipe'); throw Error('unexpected swipe'); },
   };
-  for (const instruction of [message, '继续']) {
+  for (const instruction of [message, '继续', '手机已经解锁了。', 'Unlocked!']) {
     const run = await waitForRun(service, (await accept(service, id, 'chat', { message: instruction })).id);
     assert.equal(run.reason, 'DEVICE_LOCKED');
     assert.equal(run.result.modelCalls, 0);

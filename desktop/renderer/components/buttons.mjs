@@ -38,7 +38,7 @@ export function renderButtons(ui) {
   $('prepare-device').disabled = !prepare || !canStart;
   if (prepare) $('prepare-device').textContent = t(prepare);
   $('gesture-modes').hidden = !!prepare;
-  $('tap').disabled = !enabled || (!s.point && s.hit === null);
+  $('tap').disabled = !enabled || (!s.point && (s.hit === null || !!s.frame.controls?.[s.hit]?.focusOnly));
   $('back').disabled = !enabled || !s.frame.observationId;
   $('input').disabled = !enabled || !s.frame.observationId || !$('text').value;
   $('text').disabled = !enabled || !s.frame.observationId;

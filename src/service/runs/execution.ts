@@ -12,7 +12,7 @@ import { executeStep } from '../../execution/executor.js';
 import { ActionIntent } from '../../execution/intent.js';
 import { reason } from '../../execution/observation.js';
 import {
-  guardObservation, matchingControls, resolveControl, screenAvailable, uniqueSelector, type View,
+  anonymousInput, guardObservation, matchingControls, resolveControl, screenAvailable, uniqueSelector, type View,
 } from '../../execution/step-model.js';
 import {
   commentCloseState, commentCloseTarget, CommentCloseUnverified, type CommentCloseProof, type CommentVideo,
@@ -56,8 +56,20 @@ export class RunExecution {
     const { row, request, job, platform, signal } = run;
     let { device } = run;
     if (request.kind === 'capture') return this.captures.capture(run);
-    const previous = request.kind === 'chat' && continuing(String(request.input.message))
-      ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), job.conversation!.id, job.conversation!.turn)
+    const profile = job.modelProfile ? requireProfile(this.profiles, job.modelProfile) : undefined;
+    // Give large prompts more time for prefill while keeping the normal timeout for short requests.
+    const requestTimeoutMs = profile?.config.contextTokens
+      ? (bytes: number) => Math.max(15_000, Math.ceil(bytes / 20)) : 15_000;
+    const model = profile && chatClient(request.kind === 'chat'
+      ? { ...profile.config, requestTimeoutMs, maxRetries: 5 } : profile.config,
+      fetch, undefined, signal, request.kind === 'chat');
+    // Resolve a lock reply before preparation so a resumed passive task cannot wake the device.
+    const chatLink = request.kind === 'chat' ? job.conversation : undefined;
+    const dialogue = chatLink?.dialogue ?? (chatLink && this.resources.conversationDialogue?.(
+      json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn, model?.contextBytes,
+    )) ?? [];
+    const previous = chatLink && continuing(String(request.input.message), dialogue.at(-1)?.reason)
+      ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn)
       : undefined;
     // A locked screen can interrupt a continuation before the first observation.
     // Keep the original request and its authorization across that pause too.
@@ -114,13 +126,6 @@ export class RunExecution {
       }
     } : undefined;
     const input = request.input;
-    const profile = job.modelProfile ? requireProfile(this.profiles, job.modelProfile) : undefined;
-    // Give large prompts more time for prefill while keeping the normal timeout for short requests.
-    const requestTimeoutMs = profile?.config.contextTokens
-      ? (bytes: number) => Math.max(15_000, Math.ceil(bytes / 20)) : 15_000;
-    const model = profile && chatClient(request.kind === 'chat'
-      ? { ...profile.config, requestTimeoutMs, maxRetries: 5 } : profile.config,
-      fetch, undefined, signal, request.kind === 'chat');
     let lastView: View | undefined;
     const decide: typeof model = model && ((...args) => {
       lastView = undefined;
@@ -130,9 +135,6 @@ export class RunExecution {
     if (decide) decide.contextBytes = model?.contextBytes;
     if (request.kind === 'chat') {
       const conversation = job.conversation!;
-      const dialogue = conversation.dialogue ?? this.resources.conversationDialogue?.(
-        json<ServicePrincipal>(row.principal), conversation.id, conversation.turn, decide?.contextBytes,
-      ) ?? [];
       let confirmed = 0;
       const capture = input.record !== false;
       const remaining = () => (conversation.remainingSteps ?? maxScriptSteps) - confirmed;
@@ -252,7 +254,8 @@ export class RunExecution {
       guard?.(view);
       if (!job.conversation || step.kind === 'waitFor') return;
       const node = 'selector' in step && step.selector ? resolveControl(view, step.selector, step.kind === 'input') : undefined;
-      const selector = node && raw.id === undefined && raw.label === undefined ? uniqueSelector(view, node) : undefined;
+      const selector = node && raw.id === undefined && raw.label === undefined
+        ? uniqueSelector(view, node) ?? (step.kind === 'input' ? anonymousInput(view, node) : undefined) : undefined;
       if (node && raw.id === undefined && raw.label === undefined && !selector) throw Error('RECORDING_TARGET_UNAVAILABLE');
       recorded = recordStep(view, { ...raw, ...selector }, node);
     };

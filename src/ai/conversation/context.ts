@@ -41,7 +41,7 @@ function priorities(screen: Evidence, context: Context) {
   return [
     ...screen.controls.map((c, i) => ({
       key: c.ref,
-      rank: c.atVisualTarget || matches(c.label) || matches(c.id) ? -3 :
+      rank: c.editable && c.focused ? -4 : c.atVisualTarget || matches(c.label) || matches(c.id) ? -3 :
         c.editable || fresh.has(c.ref) ? -1 : i,
     })),
     ...screen.screenText.map((line, i) => ({ key: line.ref, rank: matches(line.text) ? -3 : i })),

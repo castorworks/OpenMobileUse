@@ -1,7 +1,7 @@
 import { imageFrame, modelImage } from '../../perception/image/matching.js';
 import { readScreenText, type ScreenTextRecognizer } from '../../perception/ocr/text.js';
 import {
-  isIconControl, isScreenContainer, pointInView, uniqueSelector, visibleCenter,
+  anonymousInput, isIconControl, isScreenContainer, pointInView, uniqueSelector, visibleCenter,
   type Control, type Point, type Selector, type StepDevice, type View,
 } from '../../execution/step-model.js';
 import { reason } from '../../execution/observation.js';
@@ -53,7 +53,8 @@ function rankedControls(view: View, visualPoint: Point | undefined, request: str
       const interactive =
         node.editable || node.navigation || /Button|Image|Icon|Switch|CheckBox/i.test(node.role);
       const relevant = node.labels.some(label => label.length > 1 && request.includes(label));
-      const priority = relevant ? -1 : interactive && node.enabled ? 0 : node.labels.length ? 1 : 2;
+      const priority = view.controls.length > observationItemLimit && node.editable && node.enabled && node.focused ? -2 :
+        relevant ? -1 : interactive && node.enabled ? 0 : node.labels.length ? 1 : 2;
       return { node, atVisualTarget, priority };
     })
     .sort((a, b) => Number(b.atVisualTarget) - Number(a.atVisualTarget) || a.priority - b.priority);
@@ -63,7 +64,8 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
   const targets = new Map<string, { node: Control; selector: Selector }>();
   const controls = [];
   for (const { node, atVisualTarget } of rankedControls(view, visualPoint, request)) {
-    const selector = uniqueSelector(view, node);
+    if (node.secret) continue;
+    const selector = uniqueSelector(view, node) ?? anonymousInput(view, node);
     if (!selector) continue;
     const ref = 'n' + (targets.size + 1);
     const summary = {
@@ -77,6 +79,7 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
       enabled: node.enabled,
       atVisualTarget: atVisualTarget || undefined,
       editable: node.editable || undefined,
+      focused: (node.editable && node.focused) || undefined,
       checked: node.checked,
       value: node.value?.slice(0, 160),
     };
@@ -92,7 +95,7 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
         n.labels.some((label) => /\p{L}/u.test(label) && !previousLabels.has(label)),
       )
     : [];
-  const tappable = refs((n) => n.enabled);
+  const tappable = refs(n => n.enabled && !!(n.id || n.labels.length));
   const fields = refs(n => n.enabled && n.editable);
   const navigation = refs(n => n.enabled && !!n.navigation);
   return { targets, controls, newLabelRefs, tappable, fields, navigation };

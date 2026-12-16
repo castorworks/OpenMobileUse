@@ -52,6 +52,9 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
   if (state.unverifiedInput)
     add('输入已发出，勿重输。核对字段值，或选择匹配建议后引用新的原生结果。无法核实就请用户查看。',
       'Text sent. Do not retype. Verify the field or select a matching suggestion and cite a new native result. Ask for a manual check if unresolved.');
+  else if (names.has('input_text'))
+    add('需要输入时对目标字段用 input_text。label 可能是占位提示，提交前核对 value 与原文一致。',
+      'Use input_text for requested edits. The label may be a placeholder. Check the exact value before submitting.');
   if (names.has('run_skill'))
     add('仅当工作流的全部效果符合本次意图时优先 run_skill。取同一项的 id 作 skillId、数字 version 作 skillVersion，核验后再继续。',
       'Prefer run_skill only when all effects are requested. From one entry copy id to skillId and numeric version to skillVersion. Verify before continuing.');

@@ -53,7 +53,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
         return (
           c.enabled &&
           !c.secret &&
-          (c.id || c.labels.length) &&
+          (c.id || c.labels.length || c.focusOnly) &&
           x >= b.x &&
           x < b.x + b.width &&
           y >= b.y &&
@@ -82,6 +82,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
 
   function selector(c) {
     if (!c) return {};
+    if (c.focusOnly) return { role: c.role };
     if (c.cardSelector?.within) return c.cardSelector;
     const peers = state().frame.controls.filter((node) => node.role === c.role);
     if (c.id && peers.filter((node) => node.id === c.id).length === 1) return { id: c.id, role: c.role };
@@ -110,7 +111,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
       try {
         // Prefer a stable control selector for recorded manual taps.
         const chatId = !preparing && s.recordManual && ui.workspaceMode === 'chat' && s.chat?.id;
-        if (raw.action === 'tap' && chatId && s.hit !== null) {
+        if (raw.action === 'tap' && chatId && s.hit !== null && !s.frame.controls[s.hit].focusOnly) {
           const loc = selector(s.frame.controls[s.hit]);
           const hits = s.frame.controls.filter(
             (n) => n.role === loc.role && (loc.id ? n.id === loc.id : n.labels.includes(loc.label)),
@@ -188,6 +189,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
   $('prepare-device').onclick = () => action({ action: 'ensureDeviceReady' });
   $('tap').onclick = () => {
     const s = state();
+    if (!s.point && s.frame.controls[s.hit]?.focusOnly) return;
     action({ action: 'tap', ...(s.point ? s.point : selector(s.frame.controls[s.hit])) });
   };
   $('back').onclick = () => {
@@ -210,7 +212,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
   $('input').onclick = () => {
     const s = state(),
       c = s.frame.controls[s.hit];
-    action({ action: 'input', ...selector(c), text: $('text').value });
+    return action({ action: 'input', ...selector(c), text: $('text').value });
   };
   $('text').oninput = () => renderButtons(ui);
 }

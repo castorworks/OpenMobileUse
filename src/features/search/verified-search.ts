@@ -3,7 +3,7 @@ import { executeStep } from '../../execution/executor.js';
 import { deviceCapabilities, layoutTree, type LayoutNode } from '../../perception/layout/native.js';
 import { isTransientObservation, reason } from '../../execution/observation.js';
 import {
-  guardObservation, screenAvailable, uniqueSelector,
+  anonymousInput, guardObservation, screenAvailable, uniqueSelector,
   type Bounds, type Control, type StepDevice, type View,
 } from '../../execution/step-model.js';
 
@@ -76,7 +76,8 @@ export function searchForm(view: View) {
   if (!field) return;
   const buttons = submitButtons(view, field);
   if (buttons.length !== 1) return;
-  const input = uniqueSelector(view, field), submit = uniqueSelector(view, buttons[0]);
+  const input = uniqueSelector(view, field) ?? anonymousInput(view, field);
+  const submit = uniqueSelector(view, buttons[0]);
   if (input && submit) return { field, input, submit };
 }
 

@@ -14,6 +14,11 @@ export type Continuation = {
   previous?: Checkpoint;
   save(state: Checkpoint): void;
 };
-export function continuing(message: string) {
-  return /^(?:继续(?:执行)?|continue|resume)[。！!.]?$/i.test(message.trim());
+export function continuing(message: string, previousReason?: string) {
+  const reply = message.trim();
+  if (/^(?:继续(?:执行)?|continue|resume)[。！!.]?$/i.test(reply)) return true;
+  // An unlock acknowledgement only answers a lock reported by the host.
+  // Never infer permission to resume from a previous assistant message.
+  return (previousReason === 'DEVICE_LOCKED' || previousReason === 'DEVICE_AUTH_REQUIRED') &&
+    /^(?:(?:手机)?(?:已(?:经)?解锁了?|解锁了)|(?:phone )?unlocked)[。！!.]?$/i.test(reply);
 }

@@ -13,6 +13,8 @@ export function androidCapabilities(options: WebDriverOptions, legacyIdleTimeout
     'appium:automationName': 'UiAutomator2',
     // UiAutomator2 otherwise attempts to unlock the phone during session setup.
     'appium:skipUnlock': true,
+    // Custom editors may expose ACTION_SET_TEXT without the EditText class.
+    'appium:settings[includeA11yActionsInPageSource]': true,
   };
   const idleTimeout = options.waitForIdleTimeoutMs ?? legacyIdleTimeoutMs;
   if (idleTimeout !== undefined) caps['appium:settings[waitForIdleTimeout]'] = idleTimeout;

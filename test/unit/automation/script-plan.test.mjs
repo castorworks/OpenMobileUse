@@ -55,6 +55,41 @@ test('the shared compiler rejects invalid envelopes and nested commands outside 
   }
 });
 
+test('replay waits for the original anonymous editor, page anchors, focus and value', async () => {
+  const app = 'example.search', role = 'android.view.View';
+  const screen = { width: 320, height: 640, rotation: 0 };
+  const input = {
+    action: 'input', role, inApp: app, reading: { value: '' }, text: '羊肉粉',
+    screen: { ...screen, anchors: [{ id: 'heading' }] },
+  };
+  const script = await compileScript({ steps: [input] }, 'android');
+  const field = {
+    id: '', role, labels: [], enabled: true, editable: true, focused: true, secret: false, value: '',
+    bounds: { x: 10, y: 50, width: 250, height: 30 },
+  };
+  const heading = { ...field, id: 'heading', editable: false, focused: false, labels: ['附近'] };
+  const ready = { ...screen, app, window: 'main', controls: [heading, field] };
+  const waiting = [
+    [field],
+    [heading, { ...field, focused: false }],
+    [heading, { ...field, value: '别的内容' }],
+    [heading, field, { ...field, role: 'android.widget.EditText', focused: false }],
+    [heading, { ...field, id: 'replacement' }],
+  ].map(controls => ({ ...ready, controls }));
+  const writes = [];
+  const device = {
+    snapshot: async () => waiting.shift() ?? ready,
+    async perform(step, view, node) {
+      assert.equal(view, ready);
+      assert.equal(node, field);
+      writes.push(step.text);
+    },
+  };
+  const result = await executeRound(device, 'android:phone', { script }, AbortSignal.timeout(5000));
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.deepEqual(writes, ['羊肉粉']);
+});
+
 test('one script mixes hand-written actions with recorded foreground, state and screen guards', async () => {
   const app = 'com.example';
   const raw = {

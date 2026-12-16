@@ -12,6 +12,7 @@ import sharp from 'sharp';
 import { apiDocument, matchOperation } from '../../dist/api/contract.js';
 import { ApiData } from '../../dist/storage/api-data.js';
 import { createApiServer } from '../../dist/api/server.js';
+import { platforms, record } from '../helpers/portable-recording.mjs';
 
 const app = 'example.settings';
 const target = { id: 'test-bridge', platform: 'android', model: 'Mock phone', connection: 'usb', state: 'device', available: true };
@@ -25,6 +26,14 @@ const ajv = new Ajv({ strict: false });
 require('ajv-formats').default(ajv);
 const schemaId = 'urn:open-mobile-use:test-contract';
 ajv.addSchema({ $id: schemaId, components: apiDocument.components });
+
+test('recordings with anonymous input and readback satisfy the public script contract', async () => {
+  const validate = ajv.compile({ $ref: schemaId + '#/components/schemas/Script' });
+  for (const platform of platforms) {
+    const script = JSON.parse(JSON.stringify(await record(platform)));
+    assert.ok(validate(script), JSON.stringify({ platform, errors: validate.errors }));
+  }
+});
 
 function checkJsonResponse(response, method, body) {
   const { operation } = matchOperation(new URL(response.url).pathname, method);
@@ -52,6 +61,7 @@ function mockDevices(image) {
     toolchain: async () => ({ driver: 'mock' }),
     async open(_target, dispatch) {
       const device = {
+        screen: drivers.screen,
         snapshot: async () => ({
           app, window: activated ? 'settings' : 'current', width: 100, height: 150, rotation: 0,
           controls: activated ? [control, { ...control, id: 'done', labels: ['Done'] }] : [control],
@@ -163,8 +173,43 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
       await sleep(20, undefined, { signal });
     }
   };
-  return { directory, get, request, device, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
+  return { directory, get, request, device, drivers, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
 }
+
+test('an unlock reply resumes only the last host-reported lock, including before the first checkpoint', async t => {
+  const { accepted, wait, request, drivers, actions, model } = await setup(t);
+  let lock = 'authentication';
+  drivers.screen = { getLockState: async () => ({ power: 'awake', lock }) };
+  const message = '打开大众点评，搜索羊肉粉';
+  const paused = await wait((await accepted('chat', { message })).id);
+  assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
+  assert.equal(paused.result.modelCalls, 0);
+  const { conversationId } = paused;
+  async function reply(message) {
+    const conversationETag = (await request('/api/conversations/' + conversationId)).headers.get('etag');
+    return wait((await accepted('chat', { message, conversationId, conversationETag })).id);
+  }
+  // A stale acknowledgement cannot override a fresh lock check or replace the original goal.
+  lock = 'swipe';
+  const locked = await reply('已解锁');
+  assert.equal(locked.reason, 'DEVICE_LOCKED');
+  assert.equal(locked.result.modelCalls, 0);
+  lock = 'unlocked';
+  const seen = [];
+  model.choose = obs => {
+    seen.push(obs);
+    return ['ask_user', { message: '请解锁手机。' }];
+  };
+  await reply('已解锁');
+  assert.equal(model.dialogue.at(-1).user, message);
+  assert.ok(seen[0].resumed);
+  assert.deepEqual(seen[0].taskProgress.remaining, ['搜索「羊肉粉」']);
+  // Model-authored text alone is not a trusted lock signal.
+  await reply('已解锁');
+  assert.equal(model.dialogue.at(-1).user, '已解锁');
+  assert.equal(seen[1].resumed, undefined);
+  assert.deepEqual(actions, []);
+});
 
 test('continue after manual navigation restores verified goals and reads the new phone state', async t => {
   const { accepted, wait, request, actions, model, afterTap, get } = await setup(t);

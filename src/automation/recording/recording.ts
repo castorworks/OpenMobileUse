@@ -9,6 +9,7 @@ import { pauseVideoCenter } from '../../features/video/player.js';
 import { executeVerifiedSearch, type SearchRequest } from '../../features/search/verified-search.js';
 import { isTargetUnavailable, isTransientObservation, reason } from '../../execution/observation.js';
 import {
+  anonymousInput,
   guardObservation,
   isAppIdentifier,
   matchingControls,
@@ -93,6 +94,10 @@ export async function compileGuardedStep(
   if (typeof action !== 'string') throw Error('INVALID_STEP');
   const source = { action, ...compileGuards(guards) };
   const only = (...keys: string[]) => Object.keys(fields).every((key) => keys.includes(key));
+  // A recorded anonymous field carries the app, screen landmarks, native
+  // role and previous value. Recheck the unique keyboard owner on replay.
+  const focusedRole = source.inApp && source.screen && source.reading?.value !== undefined &&
+    typeof fields.role === 'string' && !('id' in fields || 'label' in fields) ? fields.role : undefined;
   if (action === 'verifiedSearch') {
     if (!only('query', 'firstResult') || typeof fields.query !== 'string' || !fields.query.trim() ||
       fields.query.length > 200 || typeof fields.firstResult !== 'boolean' || source.reading || source.screen)
@@ -136,6 +141,7 @@ export async function compileGuardedStep(
   if (action === 'check') {
     if (!only('id', 'label', 'role', 'within', 'cardX', 'cardY')) throw Error('INVALID_STEP');
     if (!Object.keys(fields).length && !source.reading) return source;
+    if (focusedRole && only('role')) return { ...source, selector: { role: focusedRole } };
     const { step } = await compileStep({ ...fields, action: 'waitFor' }, platform);
     if (step.kind !== 'waitFor') throw Error('INVALID_STEP');
     return { ...source, selector: step.selector };
@@ -143,7 +149,7 @@ export async function compileGuardedStep(
 
   const { step, observation } = await compileStep(command, platform);
   const target = 'selector' in step ? step.selector : undefined;
-  const selector = target?.id || target?.label ? target : undefined;
+  const selector = target?.id || target?.label || (step.kind === 'input' && focusedRole) ? target : undefined;
   if (source.reading && (!selector || (step.kind === 'waitFor' && step.state === 'hidden')))
     throw Error('INVALID_STEP_GUARD');
   return { ...source, step, selector, observation };
@@ -170,7 +176,8 @@ export async function executeGuardedStep(
     )
       return false;
     if (!selector) return true;
-    const hits = matchingControls(view, selector);
+    const hits = matchingControls(view, selector).filter(node =>
+      selector.id || selector.label || anonymousInput(view, node));
     if (step?.kind === 'waitFor' && step.state === 'hidden') return hits.length === 0;
     if (hits.length !== 1) return false;
     const [node] = hits;
