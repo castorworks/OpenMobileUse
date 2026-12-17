@@ -98,6 +98,11 @@ function targetInfo(target: Control | string) {
     identified: !!(node?.editable || node?.navigation || labels.some(Boolean) || idKind) };
 }
 
+export function isWriteTarget(node: Control) {
+  const { write, effects } = targetInfo(node);
+  return write || effects.size > 0;
+}
+
 export class ActionIntent {
   readonly readOnly: boolean;
   readonly observeOnly: boolean;
@@ -105,8 +110,24 @@ export class ActionIntent {
   readonly requested: readonly Impact[];
   readonly forbidInput: boolean;
   private sent?: Impact;
+  private readonly searchQuery?: string;
 
-  constructor(request: string) {
+  // Questions about names can still authorize a search. Never turn a
+  // prohibition or an explicit side effect into a search-only instruction.
+  static allowsSearchPlan(request: string) {
+    const text = instruction(request);
+    const intent = new ActionIntent(request);
+    return !intent.forbidInput && !intent.requested.length && !negative.test(text) && !draft.test(text);
+  }
+
+  constructor(request: string | { searchQuery: string }) {
+    if (typeof request !== 'string') {
+      this.searchQuery = request.searchQuery;
+      this.observeOnly = this.forbidInput = this.hasForbiddenWrites = false;
+      this.readOnly = true;
+      this.requested = [];
+      return;
+    }
     const text = instruction(request);
     this.observeOnly = observeOnly.test(text);
     this.readOnly = this.observeOnly || readOnly.test(text);
@@ -132,7 +153,9 @@ export class ActionIntent {
   // benign model label must not hide a different action at the contact point.
   assertAction(step: CommandStep, view: View, node?: Control, label?: string, verifiedText?: string): Impact | undefined {
     if (step.kind === 'waitFor') return;
-    if (this.observeOnly || (step.kind === 'input' && this.forbidInput)) throw Error('ACTION_NOT_AUTHORIZED');
+    if (this.observeOnly || (step.kind === 'input' &&
+        (this.forbidInput || (this.searchQuery !== undefined && this.searchQuery !== step.text))))
+      throw Error('ACTION_NOT_AUTHORIZED');
     if (step.kind !== 'tap' && !(step.kind === 'back' && step.selector)) return;
     const selected = node ?? ('selector' in step && step.selector ? resolveControl(view, step.selector, false) : undefined);
     const point = 'point' in step ? pointInView(view, step.point) : visibleCenter(view, selected!.bounds);

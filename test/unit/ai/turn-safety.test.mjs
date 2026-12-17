@@ -138,6 +138,44 @@ test('revisiting the same list and detail with no progress is bounded', async ()
   assert.match(calls[4].obs.nextDecision, /Repeated navigation/);
 });
 
+test('an unconfirmed clear stops ordinary input and both search paths before sending new text', async () => {
+  const field = { ...button('query', '搜索框'), role: 'TextInput', editable: true, value: 'old-private' };
+  const submit = button('submit', '搜索', 100);
+  for (const [user, choices, message] of [
+    ['输入「new-private」', [['input_text', { target: 'n1', text: 'new-private' }]], /清空旧内容.*原输入框.*未发送新文字.*手机上核对/],
+    ['Enter "new-private" and search', [['verified_search', { next: 'report' }]], /clear the old text.*original field.*did not send the new text.*on your phone/],
+    ['搜索「new-private」', [], /未发送新文字/],
+  ]) {
+    let checkpoint;
+    const run = await exercise(user, [field, submit], choices, {
+      resume: { save: state => { checkpoint = state; } },
+      onTap() { throw Error('ACTION_OUTCOME_UNKNOWN: FIELD_NOT_CLEARED', { cause: Error('FIELD_NOT_CLEARED') }); },
+    });
+    assert.equal(run.result.status, 'failed');
+    assert.equal(run.result.reason, 'ACTION_OUTCOME_UNKNOWN');
+    assert.match(run.result.answer, message);
+    assert.doesNotMatch(run.result.answer, /private|FIELD_NOT_CLEARED/);
+    assert.equal(checkpoint.review, true);
+    assert.equal(run.calls.length, choices.length);
+    assert.deepEqual(run.writes, ['input']);
+    assert.deepEqual(run.recorded, []);
+  }
+});
+
+test('only the exact driver cause can establish that the new text was not sent', async () => {
+  const field = { ...button('query', '搜索框'), role: 'TextInput', editable: true, value: 'old' };
+  for (const cause of [undefined, Error('TEXT_DRIVER_ERROR'), Error('FIELD_NOT_CLEARED: other'), { message: 'FIELD_NOT_CLEARED' }]) {
+    const run = await exercise('输入「new」', [field], [['input_text', { target: 'n1', text: 'new' }]], {
+      onTap() { throw Error('ACTION_OUTCOME_UNKNOWN: FIELD_NOT_CLEARED', { cause }); },
+    });
+    assert.equal(run.result.status, 'failed');
+    assert.equal(run.result.reason, 'ACTION_OUTCOME_UNKNOWN');
+    assert.equal(run.result.answer, undefined);
+    assert.deepEqual(run.writes, ['input']);
+    assert.deepEqual(run.recorded, []);
+  }
+});
+
 test('a simple search takes the local verified path only on an unambiguous form', async () => {
   const field = { ...button('query', '搜索框'), role: 'EditText', editable: true, value: '' };
   const submit = button('submit', '搜索', 100);

@@ -1758,11 +1758,23 @@ components:
         skillId: [skillVersion]
         skillVersion: [skillId]
         skillArgs: [skillId, skillVersion]
+    CollectedItem:
+      type: object
+      required: [title, details, reviews]
+      properties:
+        title: {type: string}
+        details: {type: array, items: {type: string}}
+        reviews: {type: array, items: {type: string}}
+      additionalProperties: false
     ChatInput:
       type: object
       required: [message]
       properties:
-        message: {type: string, minLength: 1, maxLength: 2000}
+        message:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: Describe the task in natural language. For ranked title searches, the model extracts a read-only plan and the service verifies results on the device.
         conversationId: {type: string, format: uuid}
         conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
         modelProfile: {type: string, minLength: 1}
@@ -2060,6 +2072,11 @@ components:
         rotation: {type: number}
         observationId: {type: string, minLength: 1, maxLength: 200}
         gestureObservationId: {type: string, minLength: 1, maxLength: 200}
+        backObservationId:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: May be submitted as observationId only for system Back without a selector on HarmonyOS or Android.
         controls:
           type: array
           items: {$ref: '#/components/schemas/Control'}
@@ -2140,6 +2157,14 @@ components:
           replyRequested: {type: boolean}
           modelCalls: {type: integer, minimum: 0}
           confirmedStepCount: {type: integer, minimum: 0}
+          items:
+            type: array
+            description: Verified items in collection order, present when a ranked collection is complete.
+            items: {$ref: '#/components/schemas/CollectedItem'}
+          partialItems:
+            type: array
+            description: Verified contiguous prefix from an incomplete ranked collection. May be empty. Check the run status and reason before resuming.
+            items: {$ref: '#/components/schemas/CollectedItem'}
         additionalProperties: false
       - type: object
         required: [kind, rounds]

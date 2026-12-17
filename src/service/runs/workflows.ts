@@ -1,6 +1,7 @@
 import type { ConversationSkills } from '../../ai/conversation/skills.js';
 import { executeRound, prepareScript, type PortableStep, type Progress } from '../../automation/runner.js';
 import { reason } from '../../execution/observation.js';
+import { activeTaskDevice } from '../../skills/readiness.js';
 import { completeBluetoothTrip } from '../../features/bluetooth/navigation.js';
 import type { ServiceDevice } from '../devices/drivers.js';
 import { json, type LiveRun, type RunResources, type ServicePrincipal } from './contracts.js';
@@ -76,7 +77,7 @@ export function conversationSkills(options: WorkflowOptions): ConversationSkills
         authorized();
         await verify();
         authorized();
-        const watched = workflowDevice(device, authorized, preview);
+        const watched = activeTaskDevice(workflowDevice(device, authorized, preview), platform, signal);
         const result = await executeRound(
           protect ? protect(watched) : watched, platform + ':' + row.deviceId, { script }, signal, progress,
         );

@@ -1,10 +1,14 @@
-import type { Control, Platform, Selector, View } from '../../devices/types.js';
+import type { Control, Platform, Selector, StepDevice, View } from '../../devices/types.js';
 import { uniqueSelector } from '../../execution/step-model.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
 import { requestedSearch, type SearchRequest } from '../../features/search/verified-search.js';
 import { appNameMatches } from '../../skills/application.js';
 import { FindingList, type FindingResult, type SavedFindings } from './findings.js';
 import { conversationLanguage } from './i18n.js';
+import { ItemCollection, type CollectedItem, type SavedItems } from './item-collection.js';
+import { CollectionApp } from './collection-app.js';
+import { conflictingQuery } from './collection-session.js';
+import type { RankedSearch } from './item-request.js';
 
 // All proofs are supplied by the host after a successful readback, never by
 // parsing model prose. App names are bound to an actual launch by the caller.
@@ -19,9 +23,14 @@ type Checkpoint =
   | { kind: 'switch'; name: string; expected?: boolean }
   | { kind: 'search'; name: string; app?: string }
   | { kind: 'settings' | 'home' | 'app' | 'findings'; name: string };
-type Progress = { completed: string[]; remaining: string[]; count?: FindingList['count'] };
-export type GoalSnapshot = Progress & { readings: (boolean | null)[]; findings?: SavedFindings };
-type Verification = { reason?: string; answer?: string; checks: { selector: Selector; node: Control }[] };
+type Progress = {
+  completed: string[]; remaining: string[];
+  count?: FindingList['count']; collection?: ItemCollection['progress'];
+};
+export type GoalSnapshot = Progress & {
+  readings: (boolean | null)[]; findings?: SavedFindings | SavedItems; collectionApp?: GoalProof['launch'];
+};
+type Verification = { reason?: string; answer?: string; items?: CollectedItem[]; checks: { selector: Selector; node: Control }[] };
 
 const key = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
 const unquote = (text: string) => text.trim().replace(
@@ -36,8 +45,8 @@ function clauses(request: string) {
   const separator = new RegExp([
     /「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|(?<!\w)'[^']*'/,
     /[，。；;！？!?\n]|,(?!\d{3}\b)|\.(?=\s|$)/,
-    /然后|接着|随后|(?:之后|并且?|再)(?=\s*(?:打开|关闭|开启|启用|禁用|搜索|返回|回到|查看|读取|读出|看看|告诉|点击|点开|浏览|总结|显示|找|收集|整理|列出))/,
-    /\s+(?:and\s+then|then|and(?=\s+(?:turn|switch|enable|disable|return|go|open|launch|read|check|search|tell|tap|summarize|show|find|list|collect)\b))\s+/,
+    /然后|接着|随后|(?:之后|并且?|再)(?=\s*(?:打开|关闭|开启|启用|禁用|搜索|返回|回到|查看|读取|读出|看看|告诉|点击|点开|浏览|总结|显示|找|收集|整理|列出|提取|摘录|采集|记录|汇总|把|将))/,
+    /\s+(?:and\s+then|then|and(?=\s+(?:turn|switch|enable|disable|return|go|open|launch|read|check|search|tell|tap|summarize|show|find|list|collect|extract|record)\b))\s+/,
   ].map(pattern => pattern.source).join('|'), 'giu');
   for (const match of request.matchAll(separator)) {
     if (/^[「“『"']/u.test(match[0])) continue;
@@ -114,24 +123,51 @@ function navigation(part: string): Checkpoint | undefined {
     return { kind: 'app', name: unquote(name.replace(/(?:应用| app)$/i, '')) };
 }
 
-function plan(request: string, zh: boolean) {
+function collectionSource(location: string | undefined, previous: string | undefined) {
+  const target = location ?? /^(?:打开|启动|(?:open|launch)\s+)(.+)$/i.exec(previous ?? '')?.[1];
+  if (!target) return;
+  const name = unquote(target.trim().replace(/^(?:the\s+|手机)/i, '')
+    .replace(/(?:应用| app|(?<=\p{Script=Han})app)$/iu, '')).trim();
+  if (!name || name.length > 100 || /^(?:搜索(?:框|栏|页|页面|按钮)?|键盘|(?:search(?: bar| box| page)?|keyboard))$/i.test(name)) return;
+  return name;
+}
+
+function plan(request: string | RankedSearch, zh: boolean) {
   const goals: Checkpoint[] = [];
+  if (typeof request !== 'string') {
+    const { app, query, limit } = request;
+    goals.push({ kind: 'search', name: query, app }, {
+      kind: 'findings', name: zh ? '前 ' + limit + ' 个结果的名称' : 'First ' + limit + ' result titles',
+    });
+    return { goals, collection: ItemCollection.rankedTitles(limit, zh, request.format !== 'text'), collectionAppName: app };
+  }
   const search = conversationSearch(request);
-  let collection: FindingList | undefined;
-  for (const part of clauses(request)) {
+  let collection: FindingList | ItemCollection | undefined;
+  let source: string | undefined;
+  const parts = clauses(request);
+  for (const [index, part] of parts.entries()) {
     if (search && (directSearch(part) === search.query || (/输入|替换|改成|换成|\b(?:enter|type|replace)\b/i.test(part) &&
       part.includes(search.query))) && !goals.some(g => g.kind === 'search')) {
       const location = /^在(.{1,30}?)(?:上|里|中)?\s*搜/u.exec(part)?.[1];
       const origin = location ? navigation('打开' + location) : goals.at(-1);
+      source = collectionSource(location, parts[index - 1]) ?? (origin?.kind === 'app' ? origin.name : undefined);
       goals.push({ kind: 'search', name: search.query, app: origin?.kind === 'app' ? origin.name : undefined });
     } else {
       const goal = navigation(part) ?? switchGoal(part);
       if (goal) goals.push(goal);
       else if (!collection) {
-        collection = FindingList.from(part, request, zh);
+        collection = FindingList.from(part, request, zh) ?? ItemCollection.from(parts.slice(index), zh, request);
         if (collection) goals.push({ kind: 'findings', name: part });
       }
     }
+  }
+  // An unrecognized "open X" remains ambiguous on its own. A search
+  // immediately followed by a ranked collection must preserve its source.
+  const searchIndex = goals.findIndex(goal => goal.kind === 'search');
+  const goal = goals[searchIndex];
+  if (collection instanceof ItemCollection && goal?.kind === 'search' && goals[searchIndex + 1]?.kind === 'findings') {
+    goal.app = source;
+    return { goals, collection, collectionAppName: source };
   }
   return { goals, collection };
 }
@@ -153,17 +189,20 @@ function read(view: View, name: string) {
 // retained across navigation, but a contradictory new reading supersedes them.
 export class ConversationGoals {
   private readonly goals: Checkpoint[];
-  private readonly collection?: FindingList;
+  private readonly collection?: FindingList | ItemCollection;
+  private readonly collectionApp?: CollectionApp;
   private readonly labels: string[];
   private readonly zh: boolean;
   private readonly readings: (boolean | null)[];
   private completed = 0;
 
-  constructor(request: string, private readonly platform: Platform, previous?: unknown) {
-    this.zh = conversationLanguage([{ user: request }]) === 'zh-CN';
+  constructor(request: string | RankedSearch, private readonly platform: Platform, previous?: unknown) {
+    this.zh = typeof request === 'string' ? conversationLanguage([{ user: request }]) === 'zh-CN'
+      : /\p{Script=Han}/u.test(request.app + request.query);
     const parsed = plan(request, this.zh);
     this.goals = parsed.goals;
     this.collection = parsed.collection;
+    if (parsed.collectionAppName) this.collectionApp = new CollectionApp(parsed.collectionAppName, platform);
     this.labels = this.goals.map(g => {
       if (g.kind === 'search') return this.zh ? '搜索「' + g.name + '」' : 'Search for “' + g.name + '”';
       if (g.kind === 'app') return (this.zh ? '打开' : 'Open ') + g.name;
@@ -177,7 +216,14 @@ export class ConversationGoals {
     const prior = previous as Partial<GoalSnapshot> | undefined;
     if (Array.isArray(prior?.completed) && Array.isArray(prior.remaining) && Array.isArray(prior.readings) &&
       JSON.stringify([...prior.completed, ...prior.remaining]) === JSON.stringify(this.labels)) {
-      this.collection?.restore(prior.findings);
+      const saved = prior.findings;
+      if (this.collection instanceof ItemCollection) {
+        // A prior search proof and its app binding must resume together.
+        // Never keep the proof while accepting new items from any app.
+        if (!saved || typeof saved !== 'object' || !('kind' in saved) ||
+            saved.kind !== 'items' || (this.collectionApp && !this.collectionApp.restore(prior.collectionApp, saved.app)) ||
+            (!this.collectionApp && prior.collectionApp) || !this.collection.restore(saved)) return;
+      } else if (saved && typeof saved === 'object' && !('kind' in saved)) this.collection?.restore(saved);
       for (let i = 0; i < Math.min(prior.completed.length, this.goals.length - 1); i++) {
         const g = this.goals[i], value = prior.readings[i];
         if (g.kind === 'findings' && !this.collection?.done) break;
@@ -194,15 +240,49 @@ export class ConversationGoals {
     if (this.labels.length) return {
       completed: this.labels.slice(0, this.completed), remaining: this.labels.slice(this.completed),
       ...(this.collection && { count: this.collection.count }),
+      ...(this.collection instanceof ItemCollection && { collection: this.collection.progress }),
     };
   }
 
   snapshot(): GoalSnapshot | undefined {
     const progress = this.progress;
-    if (progress) return { ...progress, readings: this.readings.slice(), findings: this.collection?.snapshot() };
+    const app = this.collectionApp?.snapshot();
+    if (progress) return { ...progress, readings: this.readings.slice(), findings: this.collection?.snapshot(),
+      ...(app && { collectionApp: app }) };
+  }
+
+  get collectionAppName() {
+    if (this.collectionApp) return this.collectionApp.name;
+    if (this.collection instanceof ItemCollection) return this.collection.sourceApp || undefined;
+  }
+
+  async checkCollectionApp(view: View, device: StepDevice, signal: AbortSignal, proof: GoalProof = {}) {
+    if (this.collection instanceof ItemCollection && this.collection.sourceApp && !this.collection.done &&
+        this.collection.sourceApp !== view.app) return false;
+    if (!this.collectionApp || this.collection?.done) return true;
+    return this.collectionApp.check(view, device, signal, proof.launch);
+  }
+
+  collectionMoved(view: View, action: string, target?: Control, home?: string) {
+    this.collectionApp?.moved(view, action, target, home);
   }
 
   get findings(): string[] { return this.collection?.lines ?? []; }
+
+  get verifiedPrefix() {
+    return this.collection instanceof ItemCollection ? this.collection.verifiedPrefix : [];
+  }
+
+  get allowAutomaticRows() {
+    return this.collection instanceof ItemCollection && this.collection.allowAutomaticRows &&
+      this.goals.every(g => g.kind === 'search' || g.kind === 'findings' ||
+        (g.kind === 'app' && g.name === this.collectionApp?.name));
+  }
+
+  get collectionProgress() {
+    if (this.goals[this.completed]?.kind === 'findings' && this.collection instanceof ItemCollection)
+      return this.collection.progress;
+  }
 
   switchChecks(view: View) {
     const checks: Verification['checks'] = [];
@@ -220,14 +300,33 @@ export class ConversationGoals {
   }
 
   findingTargets(view: View, targets: ReadonlyMap<string, { node: Control }>): string[] {
-    if (this.goals[this.completed]?.kind !== 'findings') return [];
-    return this.collection!.targets(view, targets);
+    if (this.goals[this.completed]?.kind !== 'findings' || !(this.collection instanceof FindingList)) return [];
+    return this.collection.targets(view, targets);
   }
 
   saveFinding(view: View, node: Control, fresh: View): FindingResult {
-    if (!this.collection || this.goals[this.completed]?.kind !== 'findings')
+    if (!(this.collection instanceof FindingList) || this.goals[this.completed]?.kind !== 'findings')
       return { outcome: 'FINDING_UNVERIFIED', checks: [] };
     const result = this.collection.save(view, node, fresh);
+    if (this.collection.done) this.completed++;
+    return result;
+  }
+
+  saveItem(view: View, title: Control | string, details: Control[], reviews: Control[], fresh: View): FindingResult {
+    if (!(this.collection instanceof ItemCollection) || this.goals[this.completed]?.kind !== 'findings')
+      return { outcome: 'FINDING_UNVERIFIED', checks: [] };
+    const query = this.completedSearch;
+    if (query && typeof title !== 'string' && (conflictingQuery(view, query) || conflictingQuery(fresh, query)))
+      return { outcome: 'FINDING_UNVERIFIED', issue: 'item_source', checks: [] };
+    const result = this.collection.save(view, title, details, reviews, fresh);
+    if (this.collection.done) this.completed++;
+    return result;
+  }
+
+  completeItemTitle(view: View, listed: string, node: Control, fresh: View): FindingResult {
+    if (!(this.collection instanceof ItemCollection) || this.goals[this.completed]?.kind !== 'findings')
+      return { outcome: 'FINDING_UNVERIFIED', checks: [] };
+    const result = this.collection.completeTitle(view, listed, node, fresh);
     if (this.collection.done) this.completed++;
     return result;
   }
@@ -245,12 +344,16 @@ export class ConversationGoals {
   }
 
   observe(view: View, proof: GoalProof = {}) {
+    const inCollectionApp = this.collectionApp?.observe(view, proof.launch) ?? true;
     const inSettings = view.app === bluetoothDefinition.apps[this.platform] ||
       (proof.launch?.app === view.app && /^(?:settings|设置|系统设置)$/i.test(proof.launch.name));
-    const matchesApp = (name: string, app = view.app) => app === name || appNameMatches(this.platform, app, name) ||
-      (proof.launch?.app === app && key(proof.launch.name) === key(name)) ||
-      (app === view.app && view.controls.some(c => c.role === 'XCUIElementTypeApplication' &&
-        c.labels.some(l => key(l) === key(name))));
+    const matchesApp = (name: string, app = view.app) => {
+      if (this.collectionApp?.name === name) return inCollectionApp && app === view.app;
+      return app === name || appNameMatches(this.platform, app, name) ||
+        (proof.launch?.app === app && key(proof.launch.name) === key(name)) ||
+        (app === view.app && view.controls.some(c => c.role === 'XCUIElementTypeApplication' &&
+          c.labels.some(l => key(l) === key(name))));
+    };
     for (let i = 0; i < this.goals.length; i++) {
       const goal = this.goals[i];
       const historical = i < this.completed && i < this.goals.length - 1;
@@ -286,6 +389,12 @@ export class ConversationGoals {
     this.observe(view, proof);
     const pending = this.goals[this.completed];
     if (pending) {
+      if ((pending.kind === 'search' || pending.kind === 'findings') &&
+          this.collectionApp && !this.collectionApp.observe(view, proof?.launch)) {
+        const name = this.collectionApp.name;
+        const answer = this.zh ? '尚未确认前台应用是“' + name + '”。' : 'I could not confirm “' + name + '” is in the foreground.';
+        return { reason: 'APP_NOT_FOREGROUND', answer, checks: [] };
+      }
       if (pending.kind === 'findings' && this.collection) {
         const { collected, required } = this.collection.count;
         const answer = this.zh ? '已核实 ' + collected + '/' + required + ' 条符合条件的内容。'
@@ -311,7 +420,10 @@ export class ConversationGoals {
       const on = this.readings[index];
       facts.push(goal.name + (this.zh ? (on ? '处于开启状态。' : '处于关闭状态。') : (on ? ' is on.' : ' is off.')));
     });
+    const items = this.collection instanceof ItemCollection ? this.collection.resultItems : undefined;
+    if (items && !facts.length && this.collection instanceof ItemCollection && this.collection.jsonNames)
+      return { checks, items, answer: JSON.stringify(items.map(item => item.title)) };
     if (this.collection) facts.push(this.findings.join('\n'));
-    return { checks, answer: facts.length ? facts.join(this.zh ? '' : ' ') : undefined };
+    return { checks, items, answer: facts.length ? facts.join(this.zh ? '' : ' ') : undefined };
   }
 }

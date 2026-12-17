@@ -1,12 +1,14 @@
 import { t, displayLanguage, localized, issueMessages, describe, nice, clock } from '../i18n/index.mjs';
 import { element } from '../components/dom.mjs';
 import { blockedScreens } from '../devices/access.mjs';
+import { createServiceEditor } from './service.mjs';
 
 export function createSettings(ui, { status, busy, deviceList, library, render, composer, changeLanguage }) {
   const { $, api, states } = ui;
   const { feedback, setStatus } = status;
   const { prepareAndroid, rescanAndroid, rescan } = deviceList;
   const { resetScripts, refreshScripts } = library;
+  const service = createServiceEditor(ui);
 
   function dialog(title, settings = false) {
     $('dialog-title').textContent = title;
@@ -83,7 +85,8 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
     if (ui.model.local) showPlatformTools();
     $('key').value = '';
     showConnectionFields();
-    setStatus('settings-status', () => describe(ui.model.storageWarning || ui.model.connectionError || ui.model.serviceWarning));
+    feedback('settings-status', () => describe(ui.model.storageWarning || ui.model.connectionError || ui.model.serviceWarning), 'info');
+    $('settings-fields').scrollTop = 0;
     $('display-language').focus();
   }
 
@@ -101,10 +104,12 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
     $('model-id').value = profile;
     $('use-images').checked = useImages;
     refreshSettingsText();
+    return service.load();
   }
   function refreshSettingsText() {
     $('dialog-title').textContent = t('settings');
-    $('local-service-detail').textContent = t('localServiceHint');
+    $('local-service-detail').textContent = ui.model.mode === 'local' && ui.model.connectionStatus === 'online' && ui.model.endpoint
+      ? t('localServiceAddress', { url: ui.model.endpoint }) : t('localServiceHint');
     $('key').placeholder = (ui.model.customHasKey ?? ui.model.hasKey) ? t('keepToken') : t('enterToken');
     if ($('model-id').options[0]) $('model-id').options[0].textContent = t('defaultModel');
   }
@@ -149,18 +154,24 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
     $('emulator').hidden = !ui.model.local || !ui.model.macHost;
   }
 
-  $('save-key').onclick = async () => {
+  $('save-key').onclick = () => save(false);
+  $('save-restart').onclick = () => save(true);
+  async function save(restart) {
+    if (restart && (!$('service-endpoint').reportValidity() || !$('service-context').reportValidity())) return;
     try {
-      $('save-key').disabled = true;
+      service.setSaving(true);
+      if (restart) feedback('settings-status', () => t('restartingService'), 'info');
       const nextMode = $('connection-mode').value;
       const changed = nextMode !== (ui.model.mode || 'custom') ||
         (nextMode === 'custom' && (ui.model.endpoint !== $('endpoint').value.trim().replace(/\/$/, '') || !!$('key').value.trim()));
+      const useImages = $('use-images').checked;
       ui.model = await api.saveSettings({
         mode: nextMode,
         endpoint: $('endpoint').value,
         model: $('model-id').value,
-        useImages: $('use-images').checked,
+        useImages,
         key: $('key').value,
+        ...(restart && { service: service.values() }),
       });
       if (changed) {
         states.clear();
@@ -171,20 +182,33 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
         render();
       }
       $('key').value = '';
-      $('dialog').close();
       showConnection();
       composer();
-      await rescan();
-      if (ui.model.storageWarning) setStatus('scan-status', () => describe(ui.model.storageWarning));
-      if (ui.workspaceMode === 'script') await refreshScripts();
+      if (restart) {
+        // The reconnected event already refreshes devices and scripts.
+        await showConnectionFields();
+        const warning = ui.model.storageWarning;
+        const missingImages = useImages && !ui.model.useImages;
+        feedback('settings-status', () => [
+          t('serviceRestarted'), describe(warning), missingImages && t('imagesUnavailable'),
+        ].filter(Boolean).join(' '), warning || missingImages ? 'error' : 'success');
+        return;
+      }
     } catch (e) {
+      if (e.message === 'SERVICE_SETTINGS_SAVED_BUSY') await service.load();
       feedback('settings-status', () => describe(e.message), 'error');
+      return;
     } finally {
-      $('save-key').disabled = false;
+      service.setSaving(false);
     }
-  };
+    $('dialog').close();
+    await rescan();
+    if (ui.model.storageWarning) setStatus('scan-status', () => describe(ui.model.storageWarning));
+    if (ui.workspaceMode === 'script') await refreshScripts();
+  }
   $('dialog').onclose = () => {
     $('key').value = '';
+    service.reset();
   };
 
   $('diagnose').onclick = () => {
@@ -216,6 +240,7 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
     if (ui.model) showConnection();
     if (ui.model && $('dialog').open && !$('model-content').hidden) {
       refreshSettingsText();
+      service.update();
       if (ui.model.local && platformEnvironment) renderPlatformTools(platformEnvironment);
     }
   }

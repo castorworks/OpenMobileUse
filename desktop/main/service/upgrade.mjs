@@ -15,6 +15,10 @@ function newerService(info) {
   return release && release.localeCompare(serviceVersion.version.split('-')[0], 'en', { numeric: true }) > 0;
 }
 
+export function canRestartService(info) {
+  return info?.desktopManaged === true && !newerService(info);
+}
+
 async function stopLegacy({ directory, connection, node, entry, signal, fetch, upgradeTarget }) {
   const { isLegacyBusy, stopLegacyIfIdle } = await import('./legacy-idle.mjs');
   // A cheap read can defer another process inspection. Only the locked check
@@ -47,7 +51,7 @@ async function waitForShutdown({ directory, connection, fetch, signal, timeoutMs
 }
 
 export async function stopForUpgrade(info, options) {
-  const { connection, token, directory, fetch, signal, upgradeTarget } = options;
+  const { connection, directory, upgradeTarget } = options;
   // Only the instance found at startup is eligible, even if a different
   // workbench replaces it on the same port while this one waits.
   if (upgradeTarget && (upgradeTarget.directory !== directory || !sameInstance(upgradeTarget, connection)))
@@ -55,7 +59,13 @@ export async function stopForUpgrade(info, options) {
   if (!serviceVersionWarning(info) || newerService(info)) return 'skipped';
   if (!Object.hasOwn(info, 'desktopManaged')) return stopLegacy(options);
   if (info.desktopManaged !== true) return 'skipped';
+  const outcome = await stopManagedService(options);
+  return outcome === 'unsupported' ? stopLegacy(options) : outcome;
+}
 
+// An explicit settings restart never falls back to legacy process inspection.
+export async function stopManagedService(options) {
+  const { connection, token, directory, fetch, signal } = options;
   if (!sameInstance(await discoverLocalConnection(directory, { fetch, signal }), connection))
     throw Error('LOCAL_SERVICE_INSTANCE_CHANGED');
   let response;
@@ -72,7 +82,7 @@ export async function stopForUpgrade(info, options) {
     return 'busy';
   }
   if (response.status === 409 || response.status >= 500) return 'busy';
-  if (response.status === 404 || response.status === 405) return stopLegacy(options);
+  if (response.status === 404 || response.status === 405) return 'unsupported';
   if (response.status !== 204) return 'skipped';
   await waitForShutdown(options);
   return 'stopped';

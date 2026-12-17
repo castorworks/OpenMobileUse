@@ -49,8 +49,12 @@ export function validateCall(tools: Tool[], name: string, raw: string): string |
   // before invoking a device method, including read-only app discovery.
   for (const [key, value] of Object.entries(args)) {
     const field = schema.properties[key];
-    if (field.type === 'integer') {
-      if (typeof value !== 'number' || !Number.isSafeInteger(value) || !field.enum.includes(value))
+    if (field.type === 'array') {
+      if (!Array.isArray(value) || value.length > field.maxItems || new Set(value).size !== value.length ||
+        value.some(ref => typeof ref !== 'string' || !field.items.enum.includes(ref))) return 'INVALID_ARGUMENTS';
+    } else if (field.type === 'integer') {
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) ||
+          ('enum' in field ? !field.enum.includes(value) : value < field.minimum || value > field.maximum))
         return 'INVALID_ARGUMENTS';
     } else if (field.type === 'number') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value < field.minimum || value > field.maximum)

@@ -20,6 +20,7 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'runDetails',
     'config',
     'setLanguage',
+    'serviceSettings',
     'saveSettings',
     'library',
     'conversation',

@@ -26,7 +26,6 @@ export class AndroidAdapter {
   private readonly adb = adbPath();
   readonly screen: AndroidScreen;
   readonly settings = bluetoothDefinition.apps.android;
-  readonly listOptions = { user: 'current' };
 
   constructor(
     readonly session: AppiumSession,
@@ -45,6 +44,12 @@ export class AndroidAdapter {
 
   shell(args: string[], timeout?: number) {
     return run(this.adb, ['-s', this.session.id, 'shell', ...args], timeout);
+  }
+
+  async currentUser() {
+    // Some Android builds return an empty package list for the 'current' alias.
+    const id = await this.shell(['am', 'get-current-user'], 4000).catch(() => '');
+    return /^\d+$/.test(id) ? id : 'current';
   }
 
   foregroundApp() {
@@ -84,7 +89,7 @@ export class AndroidAdapter {
     const [app, activity] = component.split('/');
     if (!isAppIdentifier(app) || !activity || (settings ? app === 'android' : app !== step.app)) {
       if (!settings) {
-        const packages = await shell('pm', 'list', 'packages', '--user', 'current', step.app);
+        const packages = await shell('pm', 'list', 'packages', '--user', await this.currentUser(), step.app);
         if (!packages.split(/\r?\n/).includes('package:' + step.app))
           throw new Error('APP_NOT_INSTALLED');
       }

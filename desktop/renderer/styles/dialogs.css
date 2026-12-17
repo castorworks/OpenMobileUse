@@ -35,9 +35,6 @@ dialog input:not([type='checkbox']) {
   display: block;
   margin: 5px 0 var(--space-3);
 }
-#display-language {
-  margin: 5px 0 var(--space-3);
-}
 #skill-title,
 #skill-fields label {
   overflow-wrap: anywhere;
@@ -74,9 +71,61 @@ dialog p {
   border-radius: var(--radius-control);
   background: var(--danger-bg);
 }
+#dialog:has(#model-content:not([hidden])) {
+  width: min(600px, 90vw);
+  overflow: hidden;
+}
+#model-content {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(88dvh - 104px);
+}
+#settings-fields {
+  overflow-y: auto;
+  margin: 0 -8px;
+  padding: 4px 8px 0;
+}
+.settings-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  column-gap: var(--space-4);
+}
+#model-content select {
+  margin-top: 5px;
+}
+#custom-connection, #model-content .checkbox {
+  margin-top: var(--space-3);
+}
+#service-settings {
+  margin: var(--space-3) 0 var(--space-4);
+  padding: var(--space-4);
+  background: var(--surface-panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+#service-settings h3 {
+  font-size: var(--type-body);
+}
+#service-settings .checkbox {
+  margin: 0;
+}
+#clear-key-row {
+  padding-bottom: var(--space-2);
+}
+#service-settings input:disabled:not([type='checkbox']) {
+  color: var(--disabled-text);
+  border-color: var(--line);
+  background: var(--disabled-bg);
+}
+#images-hint[data-tone='warning'], #key-change {
+  color: var(--warning);
+}
+#settings-status[data-tone='success'] {
+  color: var(--success);
+}
 #host-setup {
-  margin: var(--space-4) 0;
-  border-block: 1px solid var(--line);
+  margin-top: var(--space-3);
+  border-top: 1px solid var(--line);
   padding: var(--space-3) 0;
 }
 #host-setup summary {
@@ -89,7 +138,15 @@ dialog p {
   align-items: center;
   justify-content: space-between;
 }
-#save-key {
-  width: 100%;
-  margin-top: var(--space-2);
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
+}
+#diagnose-service {
+  margin-right: auto;
 }

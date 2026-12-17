@@ -1,5 +1,6 @@
 import { conversationLanguage, conversationText } from '../../ai/conversation/i18n.js';
-import { runConversation } from '../../ai/conversation/conversation.js';
+import { conversationTimeLimitMs, runConversation, type ConversationResult } from '../../ai/conversation/conversation.js';
+import { extractChatTask } from '../../ai/conversation/task-plan.js';
 import { continuing } from '../../ai/conversation/continuation.js';
 import { chatClient } from '../../ai/models/chat.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
@@ -18,6 +19,7 @@ import {
   commentCloseState, commentCloseTarget, CommentCloseUnverified, type CommentCloseProof, type CommentVideo,
 } from '../../features/video/comment-panel.js';
 import { deviceSkills } from '../../skills/registry.js';
+import { activeTaskDevice } from '../../skills/readiness.js';
 import type { ArtifactStore } from '../../storage/artifact-store.js';
 import type { RunResult as Result } from '../../storage/run-store.js';
 import type { ServiceDevice } from '../devices/drivers.js';
@@ -68,7 +70,8 @@ export class RunExecution {
     const dialogue = chatLink?.dialogue ?? (chatLink && this.resources.conversationDialogue?.(
       json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn, model?.contextBytes,
     )) ?? [];
-    const previous = chatLink && continuing(String(request.input.message), dialogue.at(-1)?.reason)
+    const message = String(request.input.message ?? '');
+    const previous = chatLink && continuing(message, dialogue.at(-1)?.reason)
       ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn)
       : undefined;
     // A locked screen can interrupt a continuation before the first observation.
@@ -81,7 +84,7 @@ export class RunExecution {
     // Preparation can wake or swipe the phone. A request for observation
     // alone must reach the lock check without these side effects.
     const passive = request.kind === 'chat' && (previous?.review ||
-      new ActionIntent(previous?.request ?? String(request.input.message)).observeOnly);
+      (!previous?.collection && new ActionIntent(previous?.request ?? message).observeOnly));
     if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
       try {
         await deviceSkills(device).ensureDeviceReady(signal);
@@ -92,7 +95,7 @@ export class RunExecution {
           throw error;
         const frame = request.preview && (prepareOnly || request.kind === 'chat')
           ? await this.captures.frameResult(run) : {};
-        const language = conversationLanguage([{ user: String(request.input.message ?? '') }]);
+        const language = conversationLanguage([{ user: previous?.request ?? message }]);
         return { status: 'needs_review', reason: code, result: prepareOnly
           ? { kind: 'step', action: 'ensureDeviceReady', ...frame }
           : request.kind === 'chat'
@@ -170,8 +173,19 @@ export class RunExecution {
         back: () => { lastView = undefined; return device.back(); },
         goHome: device.goHome && ((signal?: AbortSignal) => { lastView = undefined; return device.goHome!(signal); }),
       } : device;
-      const chat = await runConversation(
-        watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: String(input.message) }],
+      const activity = (message: string) => this.results.event(row.id, 'run.progress', { name: 'activity', message });
+      const language = conversationLanguage([{ user: previous?.request ?? message }]);
+      const deadline = Math.min(Date.now() + conversationTimeLimitMs, row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
+      const task = await extractChatTask(message, previous, decide, deadline, check,
+        () => activity(conversationText(language, 'planningTask')));
+      const chat: ConversationResult = task.reason ? {
+        status: task.reason === 'TASK_PLAN_UNVERIFIED' ? 'needs_review' : 'failed',
+        reason: task.reason, modelCalls: 0,
+        ...(task.reason === 'TASK_PLAN_UNVERIFIED' && {
+          answer: conversationText(language, 'invalidTaskPlan'), replyRequested: true,
+        }),
+      } : await runConversation(
+        watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: message, collection: task.collection }],
         decide ?? (async () => { throw Error('MODEL_PROFILE_UNAVAILABLE'); }), signal,
         async (step) => {
           if (!capture) return;
@@ -180,12 +194,13 @@ export class RunExecution {
         },
         (name, status) => progress({ kind: 'action', name, status }),
         () => !capture || remaining() > 0,
-        (message) => this.results.event(row.id, 'run.progress', { name: 'activity', message }),
+        activity,
         input.useImages === true,
         preview,
         undefined,
         skills,
         { previous, save: state => this.resources.checkpoint?.(conversation.id, row.id, state) },
+        deadline,
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
       // captureView still takes a new PNG and validates it against a second read.
@@ -198,8 +213,11 @@ export class RunExecution {
         result: {
           kind: 'chat', conversationId: conversation.id, turn: conversation.turn,
           answer: chat.answer, replyRequested: chat.replyRequested === true,
-          modelCalls: chat.modelCalls, confirmedStepCount: confirmed,
-          ...(preview && !signal.aborted ? await this.captures.frameResult(run, initialView) : {}),
+          modelCalls: task.modelCalls + chat.modelCalls, confirmedStepCount: confirmed,
+          ...(chat.items && { items: chat.items }),
+          ...(chat.partialItems && { partialItems: chat.partialItems }),
+          ...(preview && !signal.aborted && chat.reason !== 'TIME_BUDGET'
+            ? await this.captures.frameResult(run, initialView) : {}),
         },
       };
     }
@@ -207,6 +225,7 @@ export class RunExecution {
     const rounds: ReturnType<typeof roundReport>[] = [];
     const repeat = Number(input.repeat ?? 1);
     if (preview) device = workflowDevice(device, check, preview);
+    device = activeTaskDevice(device, platform, signal);
     for (let index = 0; index < repeat; index++) {
       check();
       const result = roundReport(await executeRound(
@@ -230,8 +249,7 @@ export class RunExecution {
     let guard: ((view: View) => void) | undefined;
     if (typeof input.observationId === 'string') {
       const id = input.observationId;
-      const gesture = step.kind === 'tap' || step.kind === 'swipe';
-      const observed = this.captures.requireForStep(id, row.deviceId, gesture);
+      const observed = this.captures.requireForStep(id, row.deviceId, step);
       const reference = json<View & { commentOrigin?: CommentVideo; blockedReason?: string }>(observed.view);
       if (platform === 'android' && !device.commentOrigin) device.commentOrigin = reference.commentOrigin;
       const validate = guardObservation(identity, reference, step, screenAvailable);
@@ -239,11 +257,12 @@ export class RunExecution {
         'selector' in step ? matchingControls(view, step.selector)[0] : undefined);
       const expectedClose = platform === 'android' && closeAt(reference);
       guard = (view) => {
-        this.captures.requireForStep(id, row.deviceId, gesture);
+        this.captures.requireForStep(id, row.deviceId, step);
         // A sleeping phone can expose exactly the same app tree after wake.
         // A read-only frame can never become permission for a later gesture.
         if (reference.blockedReason) throw Error('STALE_OBSERVATION');
-        if (gesture) validate(json<View>(observed.before));
+        if (step.kind === 'tap' || step.kind === 'swipe' || (step.kind === 'back' && !step.selector))
+          validate(json<View>(observed.before));
         validate(view);
         if (expectedClose && !closeAt(view)) throw Error('STALE_OBSERVATION');
       };

@@ -213,6 +213,49 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
   }
 });
 
+test('a previewed chat can sleep during inference and finish in the same run with only the requested action recorded', async t => {
+  const recording = [], actions = [], checkpoints = [];
+  const { service, id, state } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources: {
+      beginConversation: () => ({ id: randomUUID(), turn: 1 }),
+      recordConversationStep: ({ step }) => recording.push(step.action),
+      checkpoint: (_chat, _run, value) => checkpoints.push(value.review),
+    },
+  });
+  let power = 'awake', lock = 'unlocked';
+  state.screen = {
+    getLockState: async () => ({ power, lock }),
+    wakeScreen: async () => { actions.push('wake'); power = 'awake'; },
+    dismissLockScreen: async () => { actions.push('dismiss'); lock = 'unlocked'; },
+  };
+  state.controls = () => [{
+    id: 'heading', labels: [state.taps ? 'Details' : 'Article'], role: 'Text',
+    bounds: { x: 10, y: 10, width: 60, height: 20 }, enabled: true, editable: false, secret: false,
+  }];
+  state.action = async () => actions.push('tap');
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
+    const first = !calls++;
+    if (first) { power = 'asleep'; lock = 'swipe'; }
+    const args = first ? { target: controls[0].ref } : { evidence: controls[0].ref, message: 'Details' };
+    return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
+      id: observationId, type: 'function', function: {
+        name: first ? 'tap' : 'finish', arguments: JSON.stringify({ observationId, ...args }),
+      },
+    }] } }] });
+  });
+  const run = await waitForRun(service, (await accept(service, id, 'chat',
+    { message: 'Tap Article and check its title' }, randomUUID(), { preview: true })).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.replyRequested, false);
+  assert.equal(run.result.modelCalls, 2);
+  assert.deepEqual(actions, ['wake', 'dismiss', 'tap']);
+  assert.deepEqual(recording, ['tap', 'check']);
+  assert.equal(checkpoints.at(-1), false);
+});
+
 test('a chat reuses only a fresh terminal read and still checks the screen after its final PNG', async (t) => {
   const { service, id, state } = await fixture(t, {
     profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],

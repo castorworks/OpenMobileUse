@@ -24,7 +24,9 @@ export interface Tool {
       properties: Record<
         string,
         | { type: 'string'; enum?: string[]; maxLength?: number; pattern?: string }
+        | { type: 'array'; items: { type: 'string'; enum: string[] }; maxItems: number; uniqueItems: true }
         | { type: 'integer'; enum: number[] }
+        | { type: 'integer'; minimum: number; maximum: number }
         | { type: 'number'; minimum: 0; maximum: 1 }
       >;
       required: string[];

@@ -101,6 +101,25 @@ export function visibleCenter(view: View, b: Bounds): Point {
 export function inputValue(before: string, step: Extract<Step, { kind: 'input' }>) {
   return step.replace ? step.text : before + step.text;
 }
+
+// A generated ID can change within one edit. Only follow the original native
+// editor after an edit, never choose a new target at dispatch by position.
+export function retainedEditor(before: View, after: View, field: Control): Control | undefined {
+  if (!before.focusedEditorIdentity || after.focusedEditorIdentity !== before.focusedEditorIdentity ||
+      before.app !== after.app || !before.windowIdentity || before.windowIdentity !== after.windowIdentity ||
+      before.window !== after.window || before.rotation !== after.rotation ||
+      before.width !== after.width || before.height !== after.height) return;
+  const soleEditor = (view: View) => {
+    const [node, other] = view.controls.filter(c => c.editable || c.secret);
+    if (!other && node?.enabled && node.focused && !node.secret && node.id) return node;
+  };
+  const current = soleEditor(after);
+  if (!current || soleEditor(before) !== field || current.role !== field.role ||
+      after.controls.some(c => c !== current && c.id === field.id)) return;
+  const a = field.bounds, b = current.bounds;
+  if (a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height) return current;
+}
+
 export function hasWrittenValue(
   before: View,
   after: View,
@@ -131,6 +150,7 @@ export function hasWrittenValue(
     matches = (n) => n.labels.includes(selectorLabel);
   if (previous.filter(matches).length !== 1) return false;
   const hits = current.filter(matches);
+  if (!hits.length && field.id) return retainedEditor(before, after, field)?.value === expected;
   if (hits.length !== 1) return false;
   const [target] = hits;
   if (target.secret || target.id !== field.id || target.value !== expected) return false;

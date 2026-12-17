@@ -1,6 +1,9 @@
 import { ApiClient } from '../../../dist/api/client.js';
 import { discoverLocalConnection } from '../../../dist/service/local-connection.js';
 import { serviceVersionWarning } from '../../../dist/service/version.js';
+import { readServiceSettings, saveServiceSettings } from '../service/environment.mjs';
+import { ensureLocalService, restartLocalService } from '../service/local-service.mjs';
+import { canRestartService } from '../service/upgrade.mjs';
 import { androidSetupStatus, androidToolchain } from '../setup/android-sdk.mjs';
 import { nativeText } from '../i18n.mjs';
 import { errorCode, listItems } from './requests.mjs';
@@ -8,6 +11,16 @@ import { errorCode, listItems } from './requests.mjs';
 const recoverableConnectionErrors = new Set([
   'API_UNREACHABLE', 'API_TIMEOUT', 'UNAUTHORIZED', 'API_TOKEN_REQUIRED', 'SERVICE_DRAINING', 'SERVICE_UNAVAILABLE',
 ]);
+
+// Switching between Ollama discovery and an explicit model changes the profile ID.
+function updatedSelection({ model, useImages }, profiles) {
+  if (!Array.isArray(profiles)) throw Error('API_INVALID_RESPONSE');
+  const chosen = profiles.find(item => item.id === model);
+  return {
+    model: chosen?.id ?? '',
+    useImages: useImages && (chosen ?? profiles[0])?.allowsImages === true,
+  };
+}
 
 function createApiClient(config) {
   const { baseURL, stateDirectory } = config;
@@ -39,10 +52,8 @@ export class WorkbenchConnection {
     this.http = options.api;
     this.hasInjectedApi = !!options.api;
     this.makeClient = options.createClient || createApiClient;
-    this.launchLocal = options.ensureLocalService || (async (preferences, settings) => {
-      const { ensureLocalService } = await import('../service/local-service.mjs');
-      return ensureLocalService(preferences, settings);
-    });
+    this.launchLocal = options.ensureLocalService || ensureLocalService;
+    this.restartLocal = options.restartLocalService || restartLocalService;
     this.localOptions = options.localServiceOptions || {};
     this.secure = options.secure || this.preferences.secure;
   }
@@ -97,56 +108,71 @@ export class WorkbenchConnection {
     if (!this.automatic()) return this.context();
     if (this.connecting) return this.connecting;
     if (!force && this.localReady) return this.context();
-    if (!this.connecting) {
-      const signal = this.lifecycle.signal;
-      const reconnected = this.localReady || this.connectionStatus === 'offline';
-      const upgradeTarget = this.pendingUpgrade;
-      // Polling a busy service must not reset previews or trigger a device scan.
-      const polling = this.localReady && !!upgradeTarget;
-      if (!polling) this.connection('connecting');
-      const attempt = (async () => {
-        try {
-          const local = await this.launchLocal(this.preferences, {
-            ...this.localOptions, secure: this.secure, signal,
-            allowUpgrade: !this.localStarted || !!upgradeTarget, upgradeTarget,
-            onRestart: () => {
-              if (signal.aborted) return;
-              this.pendingUpgrade = undefined;
-              this.localStarted = true;
-              this.connection('connecting');
-            },
-          });
-          signal.throwIfAborted();
-          const previous = this.preferences.clientConfig();
-          if (this.localReady && previous.stateDirectory && local.stateDirectory !== previous.stateDirectory)
-            throw Error('LOCAL_SERVICE_STATE_CHANGED');
-          if (polling && local.pendingUpgrade && previous.baseURL === local.baseURL && previous.token === local.token)
-            return this.context();
-          await this.preferences.configureLocal(local, signal);
-          signal.throwIfAborted();
-          if (!this.automatic()) throw Error('CANCELLED');
-          const next = this.preferences.clientConfig();
-          this.pendingUpgrade = local.pendingUpgrade;
-          this.capabilities = local.capabilities ?? null;
-          if (previous.baseURL !== next.baseURL || previous.token !== next.token || upgradeTarget) this.http = undefined;
-          this.localReady = true;
-          this.localStarted = true;
-          this.connection('online', undefined, reconnected);
-          return this.context();
-        } catch (error) {
-          if (!signal.aborted) {
-            this.localReady = false;
-            this.connection('offline', errorCode(error));
-          }
-          throw error;
-        }
-      })();
-      this.connecting = attempt;
-      void attempt.finally(() => {
-        if (this.connecting === attempt) this.connecting = undefined;
-      }).catch(() => {});
+    return this.connectLocal();
+  }
+
+  async connectLocal(restart) {
+    if (this.connecting) throw Error('LOCAL_SERVICE_BUSY');
+    const attempt = this.openLocal(restart);
+    this.connecting = attempt;
+    try {
+      return await attempt;
+    } finally {
+      if (this.connecting === attempt) this.connecting = undefined;
     }
-    return this.connecting;
+  }
+
+  async openLocal(restart) {
+    const signal = this.lifecycle.signal;
+    const reconnected = this.localReady || this.connectionStatus === 'offline';
+    const upgradeTarget = this.pendingUpgrade;
+    const polling = !restart && this.localReady && !!upgradeTarget;
+    // Preserve the preview until the old service has confirmed an idle shutdown.
+    if (!polling && !restart) this.connection('connecting');
+    const options = {
+      ...this.localOptions, secure: this.secure, signal,
+      onRestart: () => {
+        if (signal.aborted) return;
+        this.pendingUpgrade = undefined;
+        this.localStarted = true;
+        this.connection('connecting');
+      },
+    };
+    try {
+      const local = restart
+        ? await this.restartLocal(this.preferences, {
+          ...options, instanceId: this.instanceId, beforeRestart: restart.beforeRestart,
+        })
+        : await this.launchLocal(this.preferences, {
+          ...options, allowUpgrade: !this.localStarted || !!upgradeTarget, upgradeTarget,
+        });
+      signal.throwIfAborted();
+      const previous = this.preferences.clientConfig();
+      if (this.localReady && previous.stateDirectory && local.stateDirectory !== previous.stateDirectory)
+        throw Error('LOCAL_SERVICE_STATE_CHANGED');
+      if (polling && local.pendingUpgrade && previous.baseURL === local.baseURL && previous.token === local.token)
+        return this.context();
+      const selection = restart && updatedSelection(restart, local.capabilities.modelProfiles);
+      await this.preferences.configureLocal(local, signal, selection);
+      signal.throwIfAborted();
+      if (!this.automatic()) throw Error('CANCELLED');
+      const next = this.preferences.clientConfig();
+      this.instanceId = local.instanceId;
+      this.pendingUpgrade = local.pendingUpgrade;
+      this.capabilities = local.capabilities ?? null;
+      if (previous.baseURL !== next.baseURL || previous.token !== next.token || upgradeTarget || restart) this.http = undefined;
+      this.localReady = true;
+      this.localStarted = true;
+      this.connection('online', undefined, reconnected);
+      return this.context();
+    } catch (error) {
+      const code = errorCode(error);
+      if (!signal.aborted && (!restart || this.connectionStatus === 'connecting' || code === 'LOCAL_SERVICE_INSTANCE_CHANGED')) {
+        this.localReady = false;
+        this.connection('offline', code);
+      }
+      throw error;
+    }
   }
 
   async checkLocal() {
@@ -160,7 +186,7 @@ export class WorkbenchConnection {
         await api.json('/readyz', { signal: deadline });
       }
     } catch (error) {
-      if (!signal.aborted && this.localReady && recoverableConnectionErrors.has(errorCode(error)))
+      if (!signal.aborted && this.http === api && this.localReady && recoverableConnectionErrors.has(errorCode(error)))
         await this.ensureConnection(true);
     } finally {
       this.checkingLocal = false;
@@ -186,7 +212,41 @@ export class WorkbenchConnection {
     return (await this.ensureConnection(true)).api;
   }
 
+  async serviceSettings() {
+    if (!this.automatic()) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+    const { signal } = await this.ensureConnection();
+    signal.throwIfAborted();
+    if (!canRestartService(this.capabilities)) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+    return readServiceSettings();
+  }
+
   async saveSettings(options) {
+    if (this.restarting) throw Error('LOCAL_SERVICE_BUSY');
+    if (options.service !== undefined) {
+      if (options.mode !== 'local' || !this.automatic()) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+      const { model, useImages } = this.preferences.validate(options);
+      let saved = false;
+      this.restarting = true;
+      try {
+        const { signal } = await this.ensureConnection();
+        signal.throwIfAborted();
+        if (!this.automatic() || !canRestartService(this.capabilities)) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+        await this.connectLocal({
+          model, useImages,
+          beforeRestart: async () => {
+            signal.throwIfAborted();
+            await saveServiceSettings(this.secure, options.service);
+            saved = true;
+          },
+        });
+        return this.config();
+      } catch (error) {
+        if (saved && errorCode(error) === 'LOCAL_SERVICE_BUSY') throw Error('SERVICE_SETTINGS_SAVED_BUSY');
+        throw error;
+      } finally {
+        this.restarting = false;
+      }
+    }
     const mode = this.preferences.config().mode;
     const previous = this.preferences.clientConfig();
     await this.preferences.save(options);
@@ -200,6 +260,7 @@ export class WorkbenchConnection {
       this.connecting = undefined;
       this.localReady = false;
       this.localStarted = false;
+      this.instanceId = undefined;
       this.pendingUpgrade = undefined;
       this.connection('idle');
     }

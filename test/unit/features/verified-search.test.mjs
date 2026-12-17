@@ -57,6 +57,19 @@ test('a static or editable query and independent new results are visible even wi
   assert.equal(firstSearchResult(result, searchResultHeader(result, baseline, term)), undefined);
 });
 
+test('inline suggestions can follow real results but never serve as search evidence', () => {
+  const before = harmonyFeed({ edit: true, query: '', cards: false });
+  const baseline = searchBaseline(before, searchForm(before).field);
+  for (const [heading, y, edit, expected] of [
+    ['大家都在搜', 1100, false, true], ['大家都在搜', 500, false, false],
+    ['大家都在搜', 1100, true, false], ['搜索历史', 1100, false, false],
+  ]) {
+    const feed = harmonyFeed({ notice: heading, edit });
+    feed.controls.find(c => c.labels[0] === heading).bounds.y = y;
+    assert.equal(confirmedSearchResult(feed, baseline, term), expected);
+  }
+});
+
 test('verifiedSearch replay checks a static query twice without retyping or submitting twice', async () => {
   const script = await compileScript({ platform: 'harmony', steps: [
     { inApp: app, action: 'verifiedSearch', query: term, firstResult: false },

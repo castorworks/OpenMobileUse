@@ -40,6 +40,7 @@ export class Workbench {
   checkLocal() { return this.service.checkLocal(); }
   startConnectionMonitor() { return this.service.startConnectionMonitor(); }
   recoverConnection(api, signal, error) { return this.service.recoverConnection(api, signal, error); }
+  serviceSettings() { return this.service.serviceSettings(); }
   saveSettings(options) { return this.service.saveSettings(options); }
   diagnoseService() { return this.service.diagnoseService(); }
   devices() { return this.service.devices(); }
@@ -188,7 +189,8 @@ export class Workbench {
         return preparing ? { result } : { result, ...await this.refresh(id) };
       const retryPreview = preparing && run.status === 'succeeded' && !blockedReason(frame);
       if (!retryPreview && (captureError || (preparing && !frame))) return { result, captureError };
-      if (frame && !captureError && (!retryPreview || frame.gestureObservationId || (frame.stable && frame.observationId))) {
+      if (frame && !captureError && (!retryPreview || frame.gestureObservationId || frame.backObservationId ||
+          (frame.stable && frame.observationId))) {
         try {
           const screenshot = run.artifacts.findLast(a => a.kind === 'screenshot');
           return { result, frame: await this.frame(api, signal, run, screenshot, frame) };

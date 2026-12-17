@@ -3,6 +3,7 @@ import type { CommandStep, Control, Point, Selector, Step, StepDevice, View } fr
 import type { ScreenState } from '../skills/types.js';
 import { checkScreenState, getLockState } from '../skills/lock.js';
 import { hasSystemDialog } from '../skills/dialog.js';
+import { isWriteTarget } from './intent.js';
 import { containsPoint, matchingControls, pointInView, visibleCenter } from './selectors.js';
 
 // Match the foreground system window as well as its native markers. A clock,
@@ -67,6 +68,61 @@ function controlState({ bounds, card, ...state }: Control) {
   return state;
 }
 
+// A small carousel can rotate its passive caption and recreate its wrappers
+// while the user stays on a detail page. System Back doesn't touch that row.
+// Keep the viewport, child order, geometry and all actual actions in the check.
+function backControls(view: View, capture = false) {
+  let carousel: Control | undefined;
+  const viewport = /^(Swiper|ViewPager2?|Carousel)$/;
+  const anchors = new Set<string>();
+  const slides = new Set<Control>();
+  for (const node of view.controls) {
+    const { bounds: b } = node;
+    const role = controlType(node);
+    const passive = node.enabled && node.clickable === false && !node.editable && !node.secret &&
+      !node.focused && !node.navigation && node.checked === undefined;
+    const caption = /^(Text|TextView|StaticText)$/.test(role) && node.labels.length === 1;
+    const wrapper = /^(Stack|FrameLayout|ViewGroup|Image|ImageView)$/.test(role) && !node.labels.length;
+    if (carousel && passive && (caption || wrapper)) {
+      const r = carousel.bounds;
+      if (b.x >= r.x && b.y >= r.y && b.x + b.width <= r.x + r.width &&
+          b.y + b.height <= r.y + r.height && !isWriteTarget(node)) {
+        slides.add(carousel).add(node);
+        continue;
+      }
+    }
+    carousel = undefined;
+    if (passive && viewport.test(role) && node.id && !isWriteTarget(node) &&
+        b.height <= view.height / 8 && b.width <= view.width * 0.9) {
+      carousel = node;
+    } else if (node.enabled && !node.secret && !node.editable && node.labels[0] && !isPassiveScreenText(view, node))
+      anchors.add(node.labels[0]);
+  }
+  return view.controls.map(node => {
+    const state = controlState(node);
+    // On a sparse screen the rotating text itself may identify the page.
+    if (anchors.size >= 2 && slides.has(node)) {
+      if (viewport.test(controlType(node))) return { ...state, bounds: node.bounds };
+      const id = node.id.replace(/^((?:\[\d+\])?viewid-)\d+$/, '$1');
+      return { ...state, id, labels: [], bounds: node.bounds };
+    }
+    if (capture || !isPassiveScreenText(view, node)) return state;
+    // Keep the total duration and caption, ignoring only elapsed playback time.
+    const [label = '', ...rest] = state.labels;
+    const time = /^(?:\d{1,2}:)?\d{1,2}:[0-5]\d(\s*\/\s*(?:\d{1,2}:)?\d{1,2}:[0-5]\d)?$/.exec(label);
+    return time ? { ...state, labels: [{ duration: time[1] ?? '' }, ...rest] } : state;
+  });
+}
+
+// A moving screenshot may grant system Back only for the carousel exception.
+// Retain all geometry and playback labels, even those ignored by ordinary Back.
+export function sameBackCapture(before: View, after: View) {
+  const key = (view: View) => observationHash('', view, [
+    view.windowIdentity, view.focusedEditorIdentity, backControls(view, true), view.controls.map(n => n.bounds),
+  ]);
+  return key(before) === key(after);
+}
+
 function observedControl(node: Control) {
   if (!node.card) return node;
   const { card, ...control } = node;
@@ -87,16 +143,7 @@ function relevantControls(view: View, scope?: ObservationScope) {
   if (!scope) return view.controls.map(observedControl);
   if (scope.kind === 'launch' || scope.kind === 'switchApp' || scope.kind === 'goHome' || (scope.kind === 'check' && !scope.selector))
     return [];
-  if (scope.kind === 'back' && !scope.selector)
-    return view.controls.map((node) => {
-      const state = controlState(node);
-      if (!isPassiveScreenText(view, node)) return state;
-      // The elapsed time can tick while checking a system Back. Keep the total
-      // duration, captions and other controls as evidence of the current page.
-      const [label = '', ...rest] = state.labels;
-      const time = /^(?:\d{1,2}:)?\d{1,2}:[0-5]\d(\s*\/\s*(?:\d{1,2}:)?\d{1,2}:[0-5]\d)?$/.exec(label);
-      return time ? { ...state, labels: [{ duration: time[1] ?? '' }, ...rest] } : state;
-    });
+  if (scope.kind === 'back' && !scope.selector) return [view.focusedEditorIdentity, backControls(view)];
   if ('selector' in scope && scope.selector && (scope.selector.id || scope.selector.label)) {
     // Resolve the same unique control in the new tree. The driver uses its current bounds.
     const hits = matchingControls(view, scope.selector);
@@ -150,10 +197,16 @@ export function swipeObservation(identity: string, view: View, step?: Extract<St
     edges.push(bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height);
     return from && to ? [state, containsPoint(bounds, from), containsPoint(bounds, to)] : state;
   });
+  // Decimal layout rounding can shift a border on any platform. Endpoint
+  // membership is part of the state above and must still match exactly.
+  const shorter = Math.min(view.width, view.height);
   const tolerance = identity.startsWith('android:')
-    ? Math.max(2, Math.round(Math.min(view.width, view.height) * 0.005))
-    : 0;
-  return { state: observationHash(identity, view, controls), edges, tolerance };
+    ? Math.max(2, Math.round(shorter * 0.005))
+    : Math.max(1, Math.min(3, Math.round(shorter * 0.002)));
+  const state = step
+    ? [controls, view.focusedEditorIdentity, view.controls.filter(n => n.focused).map(controlState)]
+    : controls;
+  return { state: observationHash(identity, view, state), edges, tolerance };
 }
 
 export function sameSwipeObservation(

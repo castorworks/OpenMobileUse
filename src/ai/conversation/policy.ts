@@ -4,7 +4,7 @@ import type { Tool } from '../loop/protocol.js';
 import type { ConversationGoals } from './goals.js';
 import { topControlAt, type screenControls, type inspectFrame } from './perception.js';
 
-const passive = new Set(['finish', 'finish_visual', 'report_partial', 'wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'save_finding']);
+const passive = new Set(['finish', 'finish_visual', 'report_partial', 'wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'save_finding', 'save_item']);
 
 // Filter the options sent to the model, then independently check the actual
 // destination at dispatch. OCR, visual actions and expanded skills all reach
@@ -15,7 +15,7 @@ export class ConversationPolicy {
   private label?: string;
   private text?: string;
 
-  constructor(request: string, private readonly goals: ConversationGoals) {
+  constructor(request: string | { searchQuery: string }, private readonly goals: ConversationGoals) {
     this.intent = new ActionIntent(request);
   }
 

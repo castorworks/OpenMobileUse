@@ -65,6 +65,7 @@ export async function writeInput(
     signal?.throwIfAborted();
   };
   await checkField();
+  if (field.value === '' && expected === '') return;
   if (session.platform === 'android' && !field.focused) {
     await session.dispatch('tap', () => session.click(url));
     await device.checkLock();
@@ -107,7 +108,11 @@ export async function writeInput(
     );
   };
   let confirmed = false;
+  let sent = false;
   const confirmWritten = async () => {
+    // A partial iOS clear must stay pending, even if autofill happens to
+    // populate the expected value before the write was ever sent.
+    if (!sent) return false;
     for (let i = 0; i < 3; i++) {
       signal?.throwIfAborted();
       try {
@@ -123,8 +128,28 @@ export async function writeInput(
     return false;
   };
   await session.dispatch('input', async () => {
+    // The live read already proved an empty editor is ready for typing.
+    // A redundant clear can itself rebuild the field or trigger autofill.
+    if ('clearValue' in adapter && field.value) {
+      sent = !expected;
+      try {
+        await adapter.clearValue(url);
+      } catch {
+        throw Error('TEXT_DRIVER_ERROR');
+      }
+      if (!expected) return;
+      try {
+        signal?.throwIfAborted();
+        await device.checkLock();
+        url = await adapter.clearedEditor(url, view, field, signal);
+        signal?.throwIfAborted();
+      } catch {
+        throw Error(signal?.aborted ? 'TEXT_DRIVER_ERROR' : 'FIELD_NOT_CLEARED');
+      }
+    }
+    sent = true;
     try {
-      await adapter.writeValue(url, expected, !!field.value || step.replace, signal);
+      await adapter.writeValue(url, expected);
     } catch {
       throw new Error('TEXT_DRIVER_ERROR');
     }

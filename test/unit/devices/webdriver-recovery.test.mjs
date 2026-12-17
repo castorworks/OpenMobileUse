@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
+import { AndroidAdapter } from '../../../dist/devices/android/adapter.js';
 
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 const app = 'example.editor';
@@ -116,13 +117,20 @@ test('iOS lists system and user apps, preferring display names over bundle names
 
 test('Android reads the current user package list in current and legacy driver formats', async (t) => {
   let reply = { 'example.app': { packageName: 'example.app', versionCode: 2 }, 'unsafe;id': {} };
+  let reportedUser = '10';
+  t.mock.method(AndroidAdapter.prototype, 'shell', async (args) => {
+    assert.deepEqual(args, ['am', 'get-current-user']);
+    return reportedUser;
+  });
   const d = await device(t, 'android', (command, data) => {
     if (command !== 'mobile: listApps') return;
-    assert.deepEqual(data.args, [{ user: 'current' }]);
+    assert.deepEqual(data.args, [{ user: reportedUser || 'current' }]);
     return reply;
   });
   assert.deepEqual(await d.phone.listApps(), [{ id: 'example.app' }]);
   reply = ['example.app', 'example.app', 'unsafe;id'];
+  assert.deepEqual(await d.phone.listApps(), [{ id: 'example.app' }]);
+  reportedUser = '';
   assert.deepEqual(await d.phone.listApps(), [{ id: 'example.app' }]);
   reply = null;
   await assert.rejects(d.phone.listApps(), /APP_LIST_UNAVAILABLE/);
@@ -186,10 +194,11 @@ test('iOS does not type after a cancellation during field clearing', async t => 
   const controller = new AbortController();
   const writes = [];
   const d = await device(t, 'ios', command => {
-    if (command.endsWith('/attribute/value')) return '';
+    if (command.endsWith('/attribute/value')) return 'old';
     if (command.endsWith('/clear')) controller.abort();
     if (/\/(clear|value)$/.test(command)) { writes.push(command); return null; }
   });
+  d.control.value = 'old';
   await assert.rejects(d.phone.perform({ kind: 'input', selector: { id: 'query' }, text: 'X', replace: true },
     d.view, d.control, controller.signal), /TEXT_DRIVER_ERROR/);
   assert.deepEqual(writes, ['/element/handle/clear']);
@@ -217,7 +226,7 @@ for (const platform of ['android', 'ios']) {
     assert.deepEqual(d.dispatches, ['input']);
     assert.deepEqual(
       writes,
-      platform === 'ios' ? ['/element/handle/clear', '/element/handle/value'] : ['mobile: replaceElementValue'],
+      platform === 'ios' ? ['/element/handle/value'] : ['mobile: replaceElementValue'],
     );
   });
 }
@@ -242,9 +251,10 @@ test('a lost reference after writing cannot verify a matching field in a differe
 
 test('a stale reply to the iOS clear command stays inside the input dispatch', async (t) => {
   const d = await device(t, 'ios', (command) => {
-    if (command.endsWith('/attribute/value')) return '';
+    if (command.endsWith('/attribute/value')) return 'old';
     if (command.endsWith('/clear')) return protocolError('stale element reference');
   });
+  d.control.value = 'old';
   await assert.rejects(d.input(), { message: 'TEXT_DRIVER_ERROR' });
   assert.deepEqual(d.dispatches, ['input']);
 });

@@ -10,7 +10,8 @@ export function createPreview(ui, { renderFrame, render, status }) {
   function markFrame(id, frame) {
     const s = state(id);
     s.frame = frame;
-    if (frame?.blockedReason || frame?.observationId || frame?.gestureObservationId || frame?.screenState?.lock === 'unlocked') {
+    if (frame?.blockedReason || frame?.observationId || frame?.gestureObservationId ||
+        frame?.backObservationId || frame?.screenState?.lock === 'unlocked') {
       s.blockedReason = frame.blockedReason;
       s.diagnostic = { controllable: !s.blockedReason };
     }
@@ -109,8 +110,9 @@ export function createPreview(ui, { renderFrame, render, status }) {
       else if (review === 'manual' && !s.notice && !s.pendingActions.length && !s.blockedReason &&
           (frame?.observationId || frame?.gestureObservationId))
         message(id, () => t('manualReady'), 'info');
-      else if (!s.notice && !s.pendingActions.length && frame.controlsChangedDuringCapture)
-        message(id, () => t(frame.gestureObservationId ? 'captureChangedWithGestures' : 'captureChanged'), 'info');
+      else if (!s.notice && !s.blockedReason && !s.pendingActions.length && frame.controlsChangedDuringCapture)
+        message(id, () => t(frame.gestureObservationId ? 'captureChangedWithGestures' :
+          frame.backObservationId ? 'captureChangedWithBack' : 'captureChanged'), 'info');
     });
   }
 

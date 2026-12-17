@@ -1,21 +1,6 @@
 import { t, nice, clock } from '../i18n/index.mjs';
-import { canAct, canReview, label, preparation } from '../devices/access.mjs';
-
-const cannotResume = new Set([
-  'ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'PENDING_ACTION_REVIEW_REQUIRED',
-  'RESUME_REVIEW_REQUIRED',
-  'ACTION_NOT_AUTHORIZED', 'ACTION_NOT_VERIFIED', 'INPUT_NOT_VERIFIED', 'INPUT_ALREADY_ATTEMPTED',
-  'SWIPE_RESULT_UNCONFIRMED', 'COMMENT_CLOSE_UNCONFIRMED', 'VIDEO_PAUSE_UNCONFIRMED',
-]);
-
-// Reopened conversations use their latest persisted turn. Do not offer an
-// earlier turn while its replacement is still loading or after a failed load.
-export function resumable(s) {
-  const last = s.chat?.turns?.at(-1);
-  return !!(s.chat?.id && s.chat.revision && !s.lastChatRun && !s.active && last &&
-    (['needs_review', 'cancelled'].includes(last.status) || (last.status === 'failed' && last.reason === 'RUN_INTERRUPTED')) &&
-    !cannotResume.has(last.reason));
-}
+import { actionObservation, canAct, canReview, label, preparation } from '../devices/access.mjs';
+import { resumeState } from '../chat/continuation.mjs';
 
 export function renderButtons(ui) {
   const { $, state } = ui;
@@ -39,7 +24,7 @@ export function renderButtons(ui) {
   if (prepare) $('prepare-device').textContent = t(prepare);
   $('gesture-modes').hidden = !!prepare;
   $('tap').disabled = !enabled || (!s.point && (s.hit === null || !!s.frame.controls?.[s.hit]?.focusOnly));
-  $('back').disabled = !enabled || !s.frame.observationId;
+  $('back').disabled = !actionObservation(ui, 'back');
   $('input').disabled = !enabled || !s.frame.observationId || !$('text').value;
   $('text').disabled = !enabled || !s.frame.observationId;
   $('control').disabled = !enabled;
@@ -51,9 +36,10 @@ export function renderButtons(ui) {
   $('chat-takeover').hidden = s.active?.mode !== 'chat';
   $('chat-takeover').disabled = !s.active || stopping;
   $('chat-takeover').textContent = t(s.takeoverRun ? 'takingOver' : 'takeOver');
-  $('resume-task').hidden = !resumable(s);
-  $('chat-resume').disabled = !resumable(s) || s.loadingChat || !enabled;
-  $('resume-hint').textContent = t(enabled || s.busy ? 'resumeHint' : 'resumeRefresh');
+  const resume = resumeState(ui);
+  $('resume-task').hidden = !resume;
+  $('chat-resume').disabled = !resume?.enabled;
+  $('resume-hint').textContent = resume ? t(resume.hint) : '';
   $('chat-stop').hidden = !s.active;
   $('stop').hidden = !s.active || s.active.mode === 'chat';
   $('start').disabled = !canStart || s.loadingChat || !s.draft.trim();

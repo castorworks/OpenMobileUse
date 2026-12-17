@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { translatePage, t, counted, describe } from '../../desktop/renderer/i18n/index.mjs';
-import { turnStatusText } from '../../desktop/renderer/chat/timeline.mjs';
+import { turnAnswer, turnStatusText } from '../../desktop/renderer/chat/timeline.mjs';
+import { awaitingReply } from '../../desktop/renderer/chat/continuation.mjs';
 
 test('The workbench translates its markup, accessible labels and messages when the language changes', async () => {
   const html = await readFile(new URL('../../desktop/index.html', import.meta.url), 'utf8');
@@ -67,5 +68,45 @@ test('Turn labels distinguish an unverified result from a missing action in both
     assert.equal(turnStatusText({ ...review, replyRequested: undefined }), zh ? '待核实' : 'Unconfirmed');
     assert.equal(turnStatusText({ ...review, status: 'unknown' }), zh ? '结果未知' : 'Outcome unknown');
     assert.equal(turnStatusText({ ...review, status: 'succeeded' }), zh ? '已完成' : 'Completed');
+  }
+});
+
+test('collection and budget pauses keep their reason even for older turns marked as questions', () => {
+  for (const language of ['zh-CN', 'en']) {
+    translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
+    for (const [reason, zh, en] of [
+      ['FINDINGS_INCOMPLETE', '采集未完成', 'Collection incomplete'],
+      ['DEVICE_LOCKED', '因锁屏暂停', 'Paused at the lock screen'],
+      ['TIME_BUDGET', '本轮时间已用完', 'Time limit reached'],
+      ['DECISION_BUDGET', '本轮已达决策上限', 'Decision limit reached'],
+      ['MODEL_REPLY_TRUNCATED', '模型回复已截断', 'Model reply truncated'],
+      ['RUN_TIMEOUT', '本轮时间已用完', 'Time limit reached'],
+    ]) {
+      const status = reason === 'RUN_TIMEOUT' ? 'failed' : 'needs_review';
+      for (const replyRequested of [true, false, undefined]) {
+        const turn = { status, reason, replyRequested };
+        assert.equal(awaitingReply(turn), false);
+        assert.equal(turnStatusText(turn), language === 'zh-CN' ? zh : en);
+        assert.equal(turnStatusText(turn, true), turnStatusText(turn));
+      }
+    }
+    for (const reason of ['DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'TASK_INCOMPLETE', undefined]) {
+      const turn = { status: 'needs_review', reason, replyRequested: true };
+      assert.equal(awaitingReply(turn), true);
+      assert.equal(turnStatusText(turn), t('waitingForReply'));
+    }
+  }
+});
+
+test('old stock lock prompts explain conditional preparation without replacing saved findings', () => {
+  for (const language of ['zh-CN', 'en']) {
+    translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
+    const old = language === 'zh-CN' ? '手机已锁屏。请在手机上解锁，然后回复「继续」。'
+      : 'The phone is locked. Please unlock it and reply to continue.';
+    const turn = { assistant: old, status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true };
+    assert.equal(turnAnswer(turn), t('lockPauseHelp'));
+    assert.equal(turnAnswer({ ...turn, reason: 'DEVICE_AUTH_REQUIRED' }), old);
+    const partial = 'Item 1\n' + old;
+    assert.equal(turnAnswer({ ...turn, assistant: partial }), partial);
   }
 });

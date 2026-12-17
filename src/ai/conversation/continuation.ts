@@ -1,9 +1,11 @@
 import type { GoalSnapshot } from './goals.js';
+import type { RankedSearch } from './item-request.js';
 
 // Only the service creates this state. No screenshots, selectors, coordinates,
 // tool arguments, model replies or observation tokens survive a handover.
 export type Checkpoint = {
   request: string;
+  collection?: RankedSearch;
   goals?: GoalSnapshot;
   notes?: string[];
   attempted?: string[];
@@ -14,11 +16,16 @@ export type Continuation = {
   previous?: Checkpoint;
   save(state: Checkpoint): void;
 };
-export function continuing(message: string, previousReason?: string) {
+export function continuationReply(message: string) {
   const reply = message.trim();
-  if (/^(?:继续(?:执行)?|continue|resume)[。！!.]?$/i.test(reply)) return true;
+  if (/^(?:继续(?:执行)?|continue|resume)[。！!.]?$/i.test(reply)) return 'resume';
+  if (/^(?:(?:手机)?(?:已(?:经)?解锁了?|解锁了)|(?:phone )?unlocked)[。！!.]?$/i.test(reply)) return 'unlock';
+}
+
+export function continuing(message: string, previousReason?: string) {
+  const reply = continuationReply(message);
   // An unlock acknowledgement only answers a lock reported by the host.
   // Never infer permission to resume from a previous assistant message.
-  return (previousReason === 'DEVICE_LOCKED' || previousReason === 'DEVICE_AUTH_REQUIRED') &&
-    /^(?:(?:手机)?(?:已(?:经)?解锁了?|解锁了)|(?:phone )?unlocked)[。！!.]?$/i.test(reply);
+  return reply === 'resume' || (reply === 'unlock' &&
+    (previousReason === 'DEVICE_LOCKED' || previousReason === 'DEVICE_AUTH_REQUIRED'));
 }

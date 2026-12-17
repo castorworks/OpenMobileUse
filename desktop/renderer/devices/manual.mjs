@@ -1,7 +1,7 @@
 import { t, nice, describe } from '../i18n/index.mjs';
 import { renderButtons } from '../components/buttons.mjs';
 import { withDetail } from '../components/status.mjs';
-import { canAct, applyBlockedStatus, preparation } from './access.mjs';
+import { actionObservation, canAct, applyBlockedStatus, preparation } from './access.mjs';
 
 export function bindManualControls(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts }) {
   const { $, api, state } = ui;
@@ -102,8 +102,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
     if (preparing) {
       if (!preparation(state()) || $('prepare-device').disabled) return;
     } else {
-      if (!canAct(ui)) return;
-      observation = state().frame.observationId ?? (['tap', 'swipe'].includes(raw.action) && state().frame.gestureObservationId);
+      observation = actionObservation(ui, raw.action);
       if (!observation) return;
     }
     await busy(id, async (s) => {
@@ -131,10 +130,12 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
           else if (!s.notice && !s.pendingActions.length) message(id, () => t('outcomeRefreshed'), 'warning');
           return;
         }
-        if (r.result.status === 'needs_review') {
+        if (r.result.status === 'needs_review' || (preparing && r.result.status !== 'succeeded')) {
           markFrame(id, r.frame || null);
           applyBlockedStatus(s, r.result.reason, r.frame);
-          message(id, () => describe(r.result.reason), 'warning');
+          const reason = r.result.reason;
+          message(id, () => preparing && (!reason || reason === 'DEVICE_LOCKED')
+            ? t('prepareIncomplete') : describe(reason), 'warning');
           return;
         }
         if (r.result.status === 'cancelled' && r.result.reason === 'STALE_OBSERVATION') {
@@ -172,7 +173,8 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
       const { result: { commentPanelClosed }, captureError } = r;
       if (preparing) {
         if (captureError) message(id, () => withDetail(t('refreshFailed'), describe(captureError)), 'warning');
-        else if (!r.frame?.blockedReason && !r.frame?.observationId && !r.frame?.gestureObservationId)
+        else if (s.blockedReason === 'DEVICE_LOCKED') message(id, () => t('prepareIncomplete'), 'warning');
+        else if (!r.frame?.blockedReason && !r.frame?.observationId && !r.frame?.gestureObservationId && !r.frame?.backObservationId)
           message(id, () => t('refreshToControl'), 'warning');
         else if (!s.blockedReason) message(id, () => t('deviceReady'), 'success');
         return;
@@ -188,11 +190,14 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
 
   $('prepare-device').onclick = () => action({ action: 'ensureDeviceReady' });
   $('tap').onclick = () => {
+    if (!actionObservation(ui, 'tap')) return;
     const s = state();
-    if (!s.point && s.frame.controls[s.hit]?.focusOnly) return;
-    action({ action: 'tap', ...(s.point ? s.point : selector(s.frame.controls[s.hit])) });
+    const target = s.frame.controls?.[s.hit];
+    if (!s.point && (!target || target.focusOnly)) return;
+    return action({ action: 'tap', ...(s.point ? s.point : selector(target)) });
   };
   $('back').onclick = () => {
+    if (!actionObservation(ui, 'back')) return;
     const s = state();
     let loc = {};
     if (ui.devices.find((t) => t.id === ui.selected)?.platform === 'ios') {
@@ -207,11 +212,12 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
       }
       loc = selector(target);
     }
-    action({ action: 'back', ...loc });
+    return action({ action: 'back', ...loc });
   };
   $('input').onclick = () => {
+    if (!actionObservation(ui, 'input') || !$('text').value) return;
     const s = state(),
-      c = s.frame.controls[s.hit];
+      c = s.frame.controls?.[s.hit];
     return action({ action: 'input', ...selector(c), text: $('text').value });
   };
   $('text').oninput = () => renderButtons(ui);

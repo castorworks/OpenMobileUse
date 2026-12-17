@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bluetoothTask } from '../../ai/agent/agent.js';
+import { continuationReply, continuing } from '../../ai/conversation/continuation.js';
 import { compileScript } from '../../automation/runner.js';
 import { parseSkillInvocation } from '../../automation/workflows/discovery.js';
 import { isSkillArguments } from '../../automation/workflows/parameters.js';
@@ -9,7 +10,7 @@ import { parseTask } from '../../automation/tasks/task.js';
 import { connectionError } from '../../devices/doctor.js';
 import { reason } from '../../execution/observation.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
-import type { Platform } from '../../devices/types.js';
+import type { CommandStep, Platform } from '../../devices/types.js';
 import { active, clock, ServiceError, type RunData, type RunStore } from '../../storage/run-store.js';
 import { servicePlatforms } from '../devices/drivers.js';
 import type { DeviceRegistry } from '../devices/registry.js';
@@ -113,17 +114,18 @@ export class RunSubmission {
           throw new ServiceError(422, 'INVALID_STEP');
         return {};
       }
+      let step: CommandStep;
       try {
-        const { step, observation } = await compileStep(input.step, platform);
-        if (observation) throw Error('INVALID_STEP');
+        const compiled = await compileStep(input.step, platform);
+        if (compiled.observation) throw Error('INVALID_STEP');
+        step = compiled.step;
         if ((step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step)) &&
             typeof input.observationId !== 'string') throw Error('OBSERVATION_REQUIRED');
       } catch (error) {
         throw new ServiceError(422, reason(error));
       }
       if (typeof input.observationId === 'string') {
-        const action = object(input.step) && input.step.action;
-        requireObservation(data.db, input.observationId, request.deviceId, undefined, action === 'tap' || action === 'swipe');
+        requireObservation(data.db, input.observationId, request.deviceId, undefined, step);
       }
       return {};
     }
@@ -134,6 +136,10 @@ export class RunSubmission {
       try {
         if (parseSkillInvocation(input.message)) return {};
       } catch { throw new ServiceError(422, 'INVALID_SKILL_ARGUMENTS'); }
+      // A saved search plan can resume without another model call. Verify
+      // the host checkpoint once the conversation and ETag have been checked.
+      if (!profiles.length && input.conversationId && !input.modelProfile && !input.useImages &&
+          continuationReply(input.message)) return {};
     }
     const profile = requireProfile(profiles, typeof input.modelProfile === 'string' ? input.modelProfile : undefined);
     if (input.useImages === true && !profile.allowsImages) throw new ServiceError(403, 'MODEL_IMAGES_FORBIDDEN');
@@ -187,16 +193,23 @@ export class RunSubmission {
           digest(this.scriptBody(request, principal)) !== digest(job.script))
         throw new ServiceError(412, 'SCRIPT_CHANGED');
       const id = randomUUID();
+      const message = kind === 'chat' ? String(input.message) : undefined;
       if (kind === 'chat' || (kind === 'step' && typeof input.conversationId === 'string')) {
         if (!resources.beginConversation) throw new ServiceError(503, 'CONVERSATION_STORAGE_UNAVAILABLE');
         job.conversation = resources.beginConversation(principal, request, id);
+        if (message && !job.modelProfile && continuationReply(message)) {
+          const { id, turn, dialogue } = job.conversation;
+          const last = (dialogue ?? resources.conversationDialogue?.(principal, id, turn))?.at(-1);
+          if (!continuing(message, last?.reason) || !resources.previousCheckpoint?.(principal, id, turn)?.collection)
+            throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
+        }
         if ((kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)
           throw new ServiceError(422, 'RECORDING_FULL');
       }
       const queued = request.onBusy === 'queue';
       const queueUntil = queued ? Date.now() + (request.startWithinMs ?? 0) : null;
       let title: string | undefined;
-      if (kind === 'chat') title = String(input.message).trim().slice(0, 64);
+      if (message) title = message.trim().slice(0, 64);
       else if (kind === 'script' && typeof input.skillId === 'string')
         title = input.skillId + '@' + String(input.skillVersion);
       else if (kind === 'script' && typeof input.scriptId === 'string')

@@ -51,10 +51,12 @@ export function nativeDispatcher(
 
   async function dispatch(
     name: string, a: Record<string, string>, description: string, view: View,
-    { target, captured, native, page, pixels, checkTarget, lastDispatch }: {
+    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch, rankedScroll }: {
       target?: { node: Control; selector: Selector };
       captured: Awaited<ReturnType<typeof inspectFrame>>; native: ReturnType<typeof swipeObservation>;
       page: string; pixels?: Buffer; checkTarget: (view: View) => void; lastDispatch: string;
+      beforeDispatch: () => void;
+      rankedScroll?: number;
     },
   ): Promise<NativeOutcome> {
     const { frame, screenText } = captured;
@@ -70,13 +72,16 @@ export function nativeDispatcher(
     else if (name === 'swipe') {
       const [fromX, fromY, toX, toY] = (
         {
-          up: [0.5, 0.78, 0.5, 0.26],
-          down: [0.5, 0.26, 0.5, 0.78],
+          // Keep overlapping rows in view and avoid starting a gesture in
+          // the pinned search bar or category strip.
+          up: rankedScroll ? [0.5, 0.8, 0.5, 0.8 - rankedScroll] : [0.5, 0.78, 0.5, 0.26],
+          down: rankedScroll ? [0.5, 0.42, 0.5, 0.42 + rankedScroll] : [0.5, 0.26, 0.5, 0.78],
           left: [0.78, 0.5, 0.26, 0.5],
           right: [0.26, 0.5, 0.78, 0.5],
         } as Record<string, number[]>
       )[a.direction];
-      command = { action: 'swipe', fromX, fromY, toX, toY };
+      command = { action: 'swipe', fromX, fromY, toX, toY,
+        ...(rankedScroll && rankedScroll < 0.42 ? { durationMs: 700 } : {}) };
     } else if (name === 'input_text')
       command = { action: 'input', ...target!.selector, text: a.text, replace: true };
     else command = { action: name, ...target?.selector };
@@ -119,7 +124,10 @@ export function nativeDispatcher(
       : undefined;
     const recording = recordStep(view, command, target?.node);
     try {
-      const result = await executor.execute(step, validate, {
+      const result = await executor.execute(step, fresh => {
+        validate(fresh);
+        beforeDispatch();
+      }, {
         beforeSwipe(fresh) {
           if (limitedSwipe) single.start = swipeStart(fresh, limitedSwipe.compare);
         },

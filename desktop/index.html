@@ -239,32 +239,70 @@
       <h2 id="dialog-title"></h2>
       <div id="diagnostic-content"></div>
       <div id="model-content" hidden>
-        <label for="display-language" data-i18n="language">Display language</label>
-        <select id="display-language">
-          <option value="en" lang="en">English</option>
-          <option value="zh-CN" lang="zh-CN">简体中文</option>
-        </select>
-        <label for="connection-mode" data-i18n="connectionMode">Service connection</label>
-        <select id="connection-mode">
-          <option value="local" data-i18n="automaticLocal">Automatic local service</option>
-          <option value="custom" data-i18n="customService">Custom service</option>
-        </select>
-        <p class="hint" id="local-service-detail"></p>
-        <div id="custom-connection" hidden>
-          <label for="endpoint" data-i18n="serviceUrl">HTTP service URL</label><input id="endpoint" type="url" />
-          <label for="key" data-i18n="accessToken">Access token</label><input id="key" type="password" autocomplete="off" />
-          <p class="hint" data-i18n="tokenStorage">The service host issues the access token. System credential storage protects it on this computer.</p>
+        <div id="settings-fields">
+          <div class="settings-columns">
+            <div>
+              <label for="display-language" data-i18n="language">Display language</label>
+              <select id="display-language">
+                <option value="en" lang="en">English</option>
+                <option value="zh-CN" lang="zh-CN">简体中文</option>
+              </select>
+            </div>
+            <div>
+              <label for="connection-mode" data-i18n="connectionMode">Service connection</label>
+              <select id="connection-mode">
+                <option value="local" data-i18n="automaticLocal">Automatic local service</option>
+                <option value="custom" data-i18n="customService">Custom service</option>
+              </select>
+            </div>
+          </div>
+          <p class="hint" id="local-service-detail"></p>
+          <div id="custom-connection" hidden>
+            <label for="endpoint" data-i18n="serviceUrl">HTTP service URL</label><input id="endpoint" type="url" />
+            <label for="key" data-i18n="accessToken">Access token</label><input id="key" type="password" autocomplete="off" />
+            <p class="hint" data-i18n="tokenStorage">The service host issues the access token. System credential storage protects it on this computer.</p>
+          </div>
+          <section id="service-settings" aria-labelledby="service-settings-title" hidden>
+            <h3 id="service-settings-title" data-i18n="serviceSettings">Local service settings</h3>
+            <p class="hint" id="service-source"></p>
+            <div id="service-editor" hidden>
+              <div class="settings-columns">
+                <div>
+                  <label for="service-endpoint" data-i18n="modelEndpoint">Model API base URL</label>
+                  <input id="service-endpoint" type="url" maxlength="2048" placeholder="https://api.example.com/v1" spellcheck="false" />
+                </div>
+                <div>
+                  <label for="service-model" data-i18n="modelName">Model ID</label>
+                  <input id="service-model" type="text" maxlength="200" spellcheck="false" />
+                </div>
+                <div>
+                  <label for="service-key" data-i18n="modelKey">Model API key</label>
+                  <input id="service-key" type="password" autocomplete="off" maxlength="4096" />
+                </div>
+                <div>
+                  <label for="service-context" data-i18n="contextSize">Context window (tokens)</label>
+                  <input id="service-context" type="number" min="1537" step="1" data-i18n-placeholder="optional" />
+                </div>
+              </div>
+              <label class="checkbox" id="clear-key-row" hidden><input type="checkbox" id="clear-service-key" /><span data-i18n="clearModelKey">Remove saved API key</span></label>
+              <p class="hint" id="key-change" hidden data-i18n="newEndpointKey">Changing the URL removes the previous API key. Enter a new one if required.</p>
+              <label class="checkbox"><input type="checkbox" id="service-images" /><span data-i18n="serviceImages">Allow the service to send screenshots to this model</span></label>
+            </div>
+          </section>
+          <label for="model-id" data-i18n="modelConfig">Model configuration</label><select id="model-id"></select>
+          <label class="checkbox"><input type="checkbox" id="use-images" /><span data-i18n="allowImages">Allow the model to request phone screenshots</span></label>
+          <p class="hint" id="images-hint" role="status"></p>
+          <details id="host-setup">
+            <summary data-i18n="platformTools">Local platform tools</summary>
+            <div id="platforms"></div>
+          </details>
         </div>
-        <label for="model-id" data-i18n="modelConfig">Model configuration</label><select id="model-id"></select>
-        <label class="checkbox"><input type="checkbox" id="use-images" /><span data-i18n="allowImages">Allow the model to request phone screenshots</span></label>
-        <p class="hint" data-i18n="imagesHint">The service can send screenshots to the selected model.</p>
-        <details id="host-setup">
-          <summary data-i18n="platformTools">Local platform tools</summary>
-          <div id="platforms"></div>
-        </details>
         <p class="hint" id="settings-status" role="status"></p>
-        <button class="primary" id="save-key" data-i18n="saveSettings">Save settings</button>
-        <button class="outline" id="diagnose-service" data-i18n="diagnoseService">Diagnose service connection</button>
+        <div class="settings-actions">
+          <button class="text-button" id="diagnose-service" data-i18n="diagnoseService">Diagnose service connection</button>
+          <button class="outline" id="save-restart" data-i18n="saveRestart" hidden>Save and restart service</button>
+          <button class="primary" id="save-key" data-i18n="saveSettings">Save settings</button>
+        </div>
       </div>
     </dialog>
   </body>

@@ -42,6 +42,7 @@ function desktop(history, runDetails, action, api = {}) {
   return {
     emit, button: getElementById, state: ui.state, render, canAct: () => canAct(ui),
     configure(config) { ui.model = config; render(); },
+    setDevice(config) { Object.assign(ui.devices[0], config); render(); },
     select: () => selectDevice(ui.devices[0]),
     show(frame) {
       preview.markFrame(ui.selected, frame);
@@ -52,6 +53,44 @@ function desktop(history, runDetails, action, api = {}) {
     load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
   };
 }
+
+test('a moving carousel frame enables only manual system Back and only while current', async () => {
+  const actions = [];
+  const ui = desktop(undefined, undefined, async (...args) => {
+    actions.push(args);
+    return { result: { status: 'succeeded', action: 'back' } };
+  });
+  ui.state().chat = { id: 'dialogue', revision: 'etag', turns: [{ status: 'needs_review' }] };
+  const frame = formatFrame('image', {}, {
+    stable: false, backObservationId: 'back-only', actionWidth: 360, actionHeight: 640, controls: [],
+  });
+  const back = ui.button('back');
+  for (const extra of [
+    { blockedReason: 'DEVICE_LOCKED' },
+    { observedAt: new Date(0).toISOString(), observationTtlMs: 1 },
+    { backObservationId: undefined, gestureObservationId: 'gesture-only' },
+  ]) {
+    ui.show({ ...frame, ...extra });
+    assert.equal(back.disabled, true);
+    await back.onclick();
+  }
+  ui.show(frame);
+  ui.state().point = { x: 0.2, y: 0.3 };
+  ui.button('text').value = 'test';
+  ui.render();
+  assert.equal(ui.canAct(), false);
+  assert.equal(back.disabled, false);
+  for (const id of ['tap', 'input', 'text', 'select-mode', 'swipe-mode', 'chat-resume', 'review-action'])
+    assert.equal(ui.button(id).disabled, true, id);
+  ui.button('tap').onclick();
+  await ui.button('input').onclick();
+  assert.equal(actions.length, 0);
+  await back.onclick();
+  assert.deepEqual(actions.map(args => args.slice(0, 3)), [['phone', { action: 'back' }, 'back-only']]);
+  ui.show(frame);
+  ui.emit({ type: 'run', device: 'phone', record });
+  assert.equal(ui.state().frame.backObservationId, undefined);
+});
 
 test('a focused unnamed editor can be selected for manual input without authorizing a role-only tap', async () => {
   const actions = [];
@@ -149,6 +188,7 @@ test('Reopened and interrupted chats resume once on the same revision while pres
   t.after(() => translatePage('en', page));
   for (const [language, command, status] of [
     ['en', 'Continue', 'cancelled'], ['zh-CN', '继续', 'needs_review'], ['zh-CN', '继续', 'failed'],
+    ['en', 'Continue', 'failed'],
   ]) {
     translatePage(language, page);
     const submissions = [];
@@ -156,7 +196,7 @@ test('Reopened and interrupted chats resume once on the same revision while pres
       async start(...args) { submissions.push(args); },
     });
     const s = ui.state();
-    const reason = status === 'failed' ? 'RUN_INTERRUPTED' : 'NO_PROGRESS';
+    const reason = status === 'failed' ? (language === 'en' ? 'RUN_TIMEOUT' : 'RUN_INTERRUPTED') : 'NO_PROGRESS';
     s.chat = { id: 'history', revision: 'etag', turns: [{ status, reason }] };
     s.draft = 'Keep this draft';
     ui.show({ observationId: 'locked', blockedReason: 'DEVICE_AUTH_REQUIRED' });
@@ -179,6 +219,92 @@ test('Reopened and interrupted chats resume once on the same revision while pres
     }
     assert.equal(submissions.length, 1);
   }
+});
+
+test('a paused chat can continue without a preview while manual controls still require a current frame', async () => {
+  const expired = {
+    observationId: 'old', gestureObservationId: 'gesture', backObservationId: 'back',
+    observedAt: new Date(0).toISOString(), observationTtlMs: 1000,
+  };
+  for (const [reason, frame] of [
+    ['FINDINGS_INCOMPLETE', expired], ['TIME_BUDGET', null], ['DECISION_BUDGET', { stable: false }],
+    ['FINDING_UNVERIFIED', expired], ['DUPLICATE_FINDING', expired],
+    ['MODEL_REPLY_TRUNCATED', { ...expired, observationTtlMs: 0 }],
+    ['NO_PROGRESS', { ...expired, observedAt: undefined }], ['RUN_TIMEOUT', null], ['NAVIGATION_LOOP', expired],
+  ]) {
+    const calls = [];
+    const ui = desktop(undefined, undefined, async () => { calls.push('manual'); }, {
+      async refresh() { calls.push('refresh'); }, async start(...args) { calls.push(args); },
+    });
+    const s = ui.state();
+    const status = reason === 'RUN_TIMEOUT' ? 'failed' : 'needs_review';
+    s.chat = { id: 'saved', revision: 'current', turns: [{ reason, status, replyRequested: true }] };
+    ui.show(frame);
+    s.point = { x: 0.5, y: 0.5 };
+    ui.button('text').value = 'test';
+    ui.render();
+    const resume = ui.button('chat-resume');
+    assert.equal(resume.disabled, false, reason);
+    assert.match(ui.button('resume-hint').textContent, /check the current phone screen|自动核对/);
+    assert.equal(ui.canAct(), false);
+    for (const id of ['tap', 'back', 'input', 'swipe-mode', 'review-action'])
+      assert.equal(ui.button(id).disabled, true, id);
+    await ui.button('tap').onclick();
+    await ui.button('input').onclick();
+    await ui.button('back').onclick();
+    await Promise.all([resume.onclick(), resume.onclick()]);
+    assert.deepEqual(calls, [['phone', 'chat', { message: 'Continue', chatId: 'saved', revision: 'current' }]]);
+    assert.equal(s.draft, 'Test');
+  }
+});
+
+test('continuing a collection checks pending actions, connection, authentication and the latest turn again on click', async () => {
+  const calls = [];
+  const ui = desktop(undefined, undefined, undefined, { async start(...args) { calls.push(args); } });
+  const s = ui.state();
+  const last = { status: 'needs_review', reason: 'FINDINGS_INCOMPLETE', replyRequested: true };
+  s.chat = { id: 'saved', revision: 'etag', turns: [last] };
+  const resume = ui.button('chat-resume');
+  const blocked = async () => {
+    ui.render();
+    assert.equal(resume.disabled, true);
+    await resume.onclick();
+    assert.equal(calls.length, 0);
+  };
+  for (const blockedReason of ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN']) {
+    ui.show({ observationId: 'old', blockedReason });
+    await blocked();
+  }
+  ui.show({ observationId: 'fresh' });
+  ui.show(null);
+  assert.equal(resume.disabled, false);
+  s.pendingActions = [{ id: 'pending', action: 'tap' }];
+  await resume.onclick(); // The state changed after the last render.
+  await blocked();
+  s.pendingActions = [];
+  for (const prop of ['watchError', 'reviewAfterRun', 'busy', 'loadingChat', 'lastChatRun', 'active']) {
+    s[prop] = true;
+    await blocked();
+    s[prop] = false;
+  }
+  for (const connectionStatus of ['offline', 'connecting']) {
+    ui.configure({ connectionStatus });
+    await blocked();
+  }
+  ui.configure({ connectionStatus: 'connected' });
+  ui.setDevice({ available: false });
+  await blocked();
+  ui.setDevice({ available: true, needsReview: true });
+  await blocked();
+  ui.setDevice({ needsReview: false });
+  for (const reason of ['RESUME_REVIEW_REQUIRED', 'ACTION_OUTCOME_UNKNOWN', 'INPUT_NOT_VERIFIED',
+    'SWITCH_STATE_UNVERIFIED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'TASK_INCOMPLETE', undefined]) {
+    s.chat.turns.push({ ...last, reason });
+    await blocked();
+    s.chat.turns.pop();
+  }
+  ui.render();
+  assert.equal(resume.disabled, false);
 });
 
 test('An unknown outcome requires a displayed stable frame and an explicit decision for each action', async () => {
@@ -389,6 +515,115 @@ test('Preparation sends only an unrecorded step and preserves a verification cha
 
 const locked = { blockedReason: 'DEVICE_LOCKED', screenState: { power: 'awake', lock: 'swipe' } };
 const unlocked = { screenState: { power: 'awake', lock: 'unlocked' }, stable: true, observationId: 'new' };
+
+test('ordinary lock pauses can continue on the same chat without a separate unlock action', async t => {
+  const page = { documentElement: {}, querySelectorAll: () => [] };
+  t.after(() => translatePage('en', page));
+  const skills = ['ensureDeviceReady', 'wakeScreen', 'dismissLockScreen'];
+  for (const [platform, power, lock, reason] of [
+    ['harmony', 'awake', 'swipe', 'DEVICE_LOCKED'],
+    ['android', 'asleep', 'swipe', 'DEVICE_LOCKED'],
+    ['android', 'asleep', 'unlocked', 'DEVICE_LOCKED'],
+    ['harmony', 'awake', 'swipe', 'FINDINGS_INCOMPLETE'],
+  ]) {
+    const zh = platform === 'harmony';
+    translatePage(zh ? 'zh-CN' : 'en', page);
+    const sent = [];
+    const ui = desktop(undefined, undefined, async () => { sent.push('manual'); }, {
+      async refresh() { sent.push('refresh'); },
+      async acknowledgeAction() { sent.push('ack'); },
+      async start(...args) { sent.push(args); },
+    });
+    ui.setDevice({ platform });
+    const s = ui.state();
+    s.chat = { id: 'saved', revision: 'etag', turns: [{ status: 'needs_review', reason, replyRequested: true }] };
+    ui.show({ ...locked, screenState: { power, lock }, availableSkills: skills,
+      observationId: 'expired', observationTtlMs: 1, observedAt: new Date(0).toISOString() });
+    assert.deepEqual(sent, []);
+    const resume = ui.button('chat-resume');
+    assert.equal(resume.disabled, false);
+    assert.match(ui.button('resume-hint').textContent, zh ? /按需尝试/ : /try to wake/);
+    assert.equal(ui.button('review-action').hidden, true);
+    assert.equal(ui.canAct(), false);
+    await Promise.all([resume.onclick(), resume.onclick()]);
+    assert.deepEqual(sent, [['phone', 'chat', { message: zh ? '继续' : 'Continue', chatId: 'saved', revision: 'etag' }]]);
+    assert.equal(s.draft, 'Test');
+  }
+});
+
+test('a swipe indication cannot override verification, missing capability or pending action review', async () => {
+  const sent = [];
+  const ui = desktop(undefined, undefined, async () => { sent.push('manual'); }, {
+    async start() { sent.push('resume'); }, async acknowledgeAction() { sent.push('ack'); },
+  });
+  const s = ui.state();
+  const last = { status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true };
+  s.chat = { id: 'saved', revision: 'v', turns: [last] };
+  const resume = ui.button('chat-resume');
+  for (const frame of [
+    { blockedReason: 'DEVICE_LOCKED' }, { ...locked, availableSkills: ['ensureDeviceReady'] },
+    { ...locked, screenState: { power: 'asleep', lock: 'unknown' } },
+    { ...locked, screenState: { power: 'awake', lock: 'authentication' } },
+    { ...locked, blockedReason: 'DEVICE_AUTH_REQUIRED' },
+    { ...locked, blockedReason: 'SENSITIVE_OR_BLOCKED_SCREEN' },
+  ]) {
+    ui.show(frame);
+    assert.equal(resume.disabled, true);
+    await resume.onclick();
+  }
+  ui.show(locked);
+  assert.equal(resume.disabled, false);
+  s.pendingActions = [{ id: 'p', action: 'input' }];
+  await resume.onclick();
+  s.pendingActions = [];
+  ui.setDevice({ needsReview: true });
+  await resume.onclick();
+  ui.setDevice({ needsReview: false });
+  for (const reason of ['DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'RESUME_REVIEW_REQUIRED',
+    'ACTION_OUTCOME_UNKNOWN', 'TASK_INCOMPLETE']) {
+    last.reason = reason;
+    ui.render();
+    assert.equal(resume.disabled, true);
+    await resume.onclick();
+  }
+  assert.deepEqual(sent, []);
+});
+
+test('a failed preparation never reports success or asks to accept an unconfirmed action', async () => {
+  for (const [status, frame] of [['failed', unlocked], ['cancelled', unlocked],
+    ['needs_review', locked], ['succeeded', locked]]) {
+    const sent = [];
+    const ui = desktop(undefined, undefined, async (_, step) => {
+      sent.push(step);
+      return { frame, result: { status, action: 'ensureDeviceReady',
+        ...(status === 'needs_review' && { reason: 'DEVICE_LOCKED' }) } };
+    });
+    ui.show(locked);
+    await ui.button('prepare-device').onclick();
+    assert.deepEqual(sent, [{ action: 'ensureDeviceReady' }]);
+    assert.equal(ui.button('notice').dataset.tone, 'warning');
+    assert.match(ui.button('notice').textContent, /could not verify|尚未确认/);
+    assert.equal(ui.button('review-action').hidden, true);
+  }
+});
+
+test('a changing lock screen offers preparation without asking for another refresh', async () => {
+  let captures = 0;
+  const ui = desktop(undefined, undefined, undefined, {
+    async refresh() {
+      captures++;
+      return { frame: { ...locked, controlsChangedDuringCapture: true }, unconfirmed: [] };
+    },
+  });
+  ui.state().chat = { id: 'chat', revision: 'etag',
+    turns: [{ status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true }] };
+  await ui.button('refresh').onclick();
+  assert.equal(captures, 1);
+  assert.equal(ui.button('notice').hidden, true);
+  assert.equal(ui.button('chat-resume').disabled, false);
+  assert.equal(ui.canAct(), false);
+});
+
 function prepareFixture(t, preview, { capture = unlocked, reason, failDownload = false } = {}) {
   const sent = [];
   const bench = new Workbench(() => {}, { api: {

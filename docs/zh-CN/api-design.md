@@ -86,11 +86,32 @@ flowchart LR
 | `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。具备 `scripts:read` 时，模型可选择[匹配的业务技能](skills.md#在对话中使用技能)。 |
 | `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
 
+按排名采集条目完成后，`result.items` 按核实的顺序返回，每项包含 `title`、`details` 和 `reviews`，客户端可以直接读取。只采集名称且请求 JSON 数组时，`answer` 字符串也会包含名称数组。
+
+要用 API 获取搜索结果的前 N 个名称，可向 `POST /api/runs` 发送以下请求。将示例设备 ID 换成 `GET /api/devices` 返回的目标 ID，并提供 Bearer 令牌和 `Idempotency-Key` 请求头。
+
+```json
+{
+  "deviceId": "ed1dfe34-816b-4e44-a281-0d79fbe0663a",
+  "kind": "chat",
+  "input": {
+    "message": "打开大众点评，搜索羊肉粉，滚动屏幕获取前5个结果的店铺名称，返回 JSON 列表。",
+    "record": false
+  }
+}
+```
+
+调用方只需在 `input.message` 中描述任务。对于指定应用、按默认顺序读取前 1 至 100 个名称的请求，服务使用配置的模型提取应用、搜索词、条数和输出格式。提取时只发送本次任务的文本。含有筛选、排序、额外字段或其他操作的任务由常规对话流程处理。
+
+服务先用原文校验模型给出的计划。校验失败时，运行进入 `needs_review`，原因是 `TASK_PLAN_UNVERIFIED`。校验通过后，服务在设备上核验应用、搜索词和结果顺序，按需滚动列表，并打开详情页核对显示不全的名称。`result.modelCalls` 包含提取任务的调用次数。恢复已有计划时会复用已核验的内容。
+
+轮询 `GET /api/runs/{runId}` 至终态。`succeeded` 时用 `result.items.map(item => item.title)` 读取名称。`needs_review` 时检查 `reason`，可选的 `result.partialItems` 仅包含从第一名起连续核实的名称。若无法确认两屏之间的顺序，服务会报告 `COLLECTION_ORDER_UNVERIFIED`。未能识别搜索入口、原生列表结构不足或结果不够时，不会用猜测补足数量。
+
 继续暂停的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
 
 截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用常规操作，直到取得允许操作的新画面。可根据 `screenState` 和 `availableSkills` 判断是否提供准备设备的入口。提交 `kind: "step"`，`input` 只传 `{"step":{"action":"ensureDeviceReady"}}`。服务会在派发前重新核对当前状态。准备完成后重新采集画面。
 
-坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。独立核对接口、返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
+坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
 
 带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `needs_review`，旧预览的点击在派发前取消并返回新画面。
 

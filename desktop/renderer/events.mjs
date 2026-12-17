@@ -11,7 +11,7 @@ function acceptRun(s, r) {
     if (s.active?.id !== r.id && s.frame) {
       // Keep the previous image visible while running, without retaining
       // manual write credentials if the next capture fails.
-      s.frame = { ...s.frame, observationId: undefined, gestureObservationId: undefined };
+      s.frame = { ...s.frame, observationId: undefined, gestureObservationId: undefined, backObservationId: undefined };
       s.hit = s.point = null;
     }
     s.active = r;

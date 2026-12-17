@@ -152,6 +152,10 @@ test('Desktop skips the extra refresh only for the displayed, fresh and stable t
   assert.equal(check({ status: 'needs_review', reason: 'DEVICE_LOCKED' }), 0);
   refreshButton.onclick();
   assert.equal(captures, 1); // manual refresh remains available after unlocking
+  const ready = { ...frame, screenState: { power: 'awake', lock: 'unlocked' } };
+  assert.equal(check({ status: 'needs_review', reason: 'DEVICE_LOCKED', result: { frame: ready } }, ready), 1);
+  const swipe = { ...frame, blockedReason: 'DEVICE_LOCKED', screenState: { power: 'awake', lock: 'swipe' } };
+  assert.equal(check({ status: 'needs_review', reason: 'DEVICE_LOCKED', result: { frame: swipe } }, swipe), 0);
   assert.equal(check({ status: 'needs_review', result: { frame, replyRequested: true } }), 0);
   assert.equal(check({ mode: 'script' }), 1);
   assert.equal(check({ status: 'failed' }), 1);

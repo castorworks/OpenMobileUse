@@ -13,6 +13,7 @@ import {
   isAppIdentifier,
   inputValue,
   pointInView,
+  retainedEditor,
   screenAvailable,
   visibleCenter,
   type Control,
@@ -354,7 +355,9 @@ export class Harmony implements Device {
       return;
     }
     const field = node!;
-    const checkValue = async (expected: string | undefined, written: boolean) => {
+    let original = { view, field };
+    type InputCheck = 'FIELD_NOT_CLEARED' | 'INPUT_NOT_VERIFIED';
+    const checkValue = async (expected: string | undefined, failure?: InputCheck) => {
       let current: View;
       try {
         current = await this.snapshot();
@@ -364,16 +367,20 @@ export class Harmony implements Device {
         if (isTransientObservation(code)) return code;
         throw e;
       }
-      if (written) {
+      if (failure === 'INPUT_NOT_VERIFIED') {
         if (
           expected !== undefined &&
-          hasWrittenValue(view, current, field, step.selector.label, expected)
+          hasWrittenValue(original.view, current, original.field, step.selector.label, expected)
         )
           return;
         return 'INPUT_NOT_VERIFIED';
       }
       screenAvailable(current);
       if (current.app !== view.app || current.window !== view.window) return 'INPUT_TARGET_CHANGED';
+      // Backspace may refresh the view ID before we send any new text. The
+      // keyboard must still belong to the same, now empty, native editor.
+      if (failure === 'FIELD_NOT_CLEARED' && original.view.focusedEditorIdentity)
+        return retainedEditor(original.view, current, original.field)?.value === '' ? undefined : 'INPUT_TARGET_CHANGED';
       const hits = current.controls.filter(
         (n) =>
           n.editable && !n.secret && n.role === field.role && (field.id ? n.id === field.id : n.focused),
@@ -388,14 +395,17 @@ export class Harmony implements Device {
       if (!field.id && label && label !== field.value && !hits[0].labels.includes(label))
         return 'INPUT_TARGET_CHANGED';
       if (hits[0].value !== expected) return 'INPUT_TARGET_CHANGED';
+      // A focus tap can establish the native identity for the first time.
+      // Rebinding is never allowed before the first keystroke.
+      if (!failure && view.focusedEditorIdentity && !retainedEditor(view, current, field))
+        return 'INPUT_TARGET_CHANGED';
+      if (!failure && !field.focused && field.id && current.focusedEditorIdentity)
+        original = { view: current, field: hits[0] };
     };
-    const confirmValue = async (
-      value: string | undefined,
-      failure?: 'FIELD_NOT_CLEARED' | 'INPUT_NOT_VERIFIED',
-    ) => {
+    const confirmValue = async (value: string | undefined, failure?: InputCheck) => {
       for (let attempt = 1; ; attempt++) {
         signal?.throwIfAborted();
-        const issue = await checkValue(value, failure === 'INPUT_NOT_VERIFIED');
+        const issue = await checkValue(value, failure);
         signal?.throwIfAborted();
         if (!issue) return;
         if (attempt === 3) throw new Error(failure ?? issue);
@@ -405,8 +415,10 @@ export class Harmony implements Device {
     // Journal the focus tap independently. A rejected precondition has not edited the field.
     if (!field.focused) await this.dispatch('tap', tap);
     await confirmValue(field.value);
-    let confirmed = false;
+    let confirmed = false, textAttempted = false;
     const confirmWritten = async () => {
+      // An autofill during the clear phase cannot acknowledge an unsent write.
+      if (step.text && !textAttempted) return false;
       await confirmValue(inputValue(field.value ?? '', step), 'INPUT_NOT_VERIFIED');
       confirmed = true;
       return true;
@@ -424,6 +436,7 @@ export class Harmony implements Device {
         try {
           // hdc re-quotes separate argv items. Pass ONE remote command with one POSIX-quoted literal.
           const literal = "'" + step.text.replaceAll("'", "'\\''") + "'";
+          textAttempted = true;
           const out = await this.shell('uitest uiInput text ' + literal);
           if (!out.includes('No Error')) throw new Error();
         } catch {

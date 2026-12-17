@@ -5,6 +5,7 @@ import {
   type Control, type Point, type Selector, type StepDevice, type View,
 } from '../../execution/step-model.js';
 import { reason } from '../../execution/observation.js';
+import { coveredLabels, itemSelector } from './collection-session.js';
 
 const observationItemLimit = 1000;
 
@@ -60,18 +61,25 @@ function rankedControls(view: View, visualPoint: Point | undefined, request: str
     .sort((a, b) => Number(b.atVisualTarget) - Number(a.atVisualTarget) || a.priority - b.priority);
 }
 
-export function screenControls(view: View, visualPoint: Point | undefined, previousLabels: Set<string> | undefined, request: string) {
+export function screenControls(view: View, visualPoint: Point | undefined, previousLabels: Set<string> | undefined, request: string, collecting = false) {
   const targets = new Map<string, { node: Control; selector: Selector }>();
+  const hidden = collecting ? coveredLabels(view) : undefined;
   const controls = [];
   for (const { node, atVisualTarget } of rankedControls(view, visualPoint, request)) {
-    if (node.secret) continue;
-    const selector = uniqueSelector(view, node) ?? anonymousInput(view, node);
+    if (node.secret || hidden?.has(node)) continue;
+    if (collecting && !node.labels.length && !node.editable && !node.navigation &&
+      !node.clickable && /^(?:Stack|Column|Row|Flex|Blank|RelativeContainer|.*Layout)$/.test(node.role)) continue;
+    const selector = (collecting ? itemSelector(view, node) : uniqueSelector(view, node)) ?? anonymousInput(view, node);
     if (!selector) continue;
     const ref = 'n' + (targets.size + 1);
     const summary = {
       ref,
       id: node.id.slice(0, 90),
       label: node.labels.join(' · ').slice(0, 140),
+      ...(collecting && node.labels.length && {
+        x: Math.round(1000 * (node.bounds.x + node.bounds.width / 2) / view.width) / 1000,
+        y: Math.round(1000 * (node.bounds.y + node.bounds.height / 2) / view.height) / 1000,
+      }),
       role: node.role.split('.').at(-1)?.slice(0, 90),
       within: selector.within?.slice(0, 140),
       cardX: selector.cardX,
@@ -113,6 +121,7 @@ export async function inspectFrame(
   let frame: Buffer | undefined;
   let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;
   let ocrImage: Buffer | undefined;
+  let ocrView: View | undefined;
   if (inspectScreen && captureIssue === undefined) {
     try {
       if (sendImage) {
@@ -122,6 +131,7 @@ export async function inspectFrame(
       if (!sendImage || visualPoint) {
         const scan = await readScreenText(device, identity, view, signal, frame, recognizeText);
         ocrImage = scan.image;
+        ocrView = scan.view;
         for (const { text, x, y } of scan.targets.slice(0, observationItemLimit)) {
           screenText.set('v' + (screenText.size + 1), {
             text,
@@ -137,5 +147,5 @@ export async function inspectFrame(
       textStatus = 'SCREEN_TEXT_UNAVAILABLE';
     }
   }
-  return { frame, modelFrame, ocrImage, textStatus, screenText };
+  return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText };
 }

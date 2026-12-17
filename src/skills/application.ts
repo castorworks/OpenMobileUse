@@ -15,6 +15,7 @@ const aliases: Partial<Record<Platform, Record<string, string[]>>> = {
     'com.ss.hm.ugc.aweme': ['抖音', 'Douyin'],
   },
   android: {
+    'com.dianping.v1': ['大众点评', 'Dianping'],
     'com.xingin.xhs': ['小红书', 'rednote', 'xiaohongshu'],
     'com.tencent.mm': ['微信', 'WeChat'],
     'com.ss.android.ugc.aweme': ['抖音', 'Douyin'],

@@ -1,6 +1,6 @@
 import { t } from '../i18n/index.mjs';
-import { renderButtons, resumable } from '../components/buttons.mjs';
-import { canAct } from '../devices/access.mjs';
+import { renderButtons } from '../components/buttons.mjs';
+import { resumeState } from './continuation.mjs';
 
 export function bindComposer(ui, { history, busy, showModel }) {
   const { $, api, state } = ui;
@@ -46,7 +46,7 @@ export function bindComposer(ui, { history, busy, showModel }) {
   async function submit(resume) {
     const id = ui.selected;
     if (!id || state().loadingChat || state().active || state().busy) return;
-    if (resume ? !resumable(state()) || !canAct(ui) : !state().draft.trim() || $('start').disabled) return;
+    if (resume ? !resumeState(ui)?.enabled : !state().draft.trim() || $('start').disabled) return;
     if (ui.model?.needsKey) {
       showModel();
       return;

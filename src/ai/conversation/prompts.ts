@@ -9,6 +9,8 @@ type State = {
   searchTask?: unknown;
   videoPlayer?: unknown;
   unconfirmedApp?: string;
+  requiredApp?: string;
+  collectionReady?: boolean;
   unverifiedInput?: boolean;
   newLabelRefs?: string[];
   visualIconCenters?: unknown[];
@@ -43,12 +45,21 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
   if (names.has('save_finding'))
     add('用 save_finding 逐条保存符合条件的标题。计数以 taskProgress.count 为准，勿用滑动笔记代替。',
       'Use save_finding for each matching title. Only taskProgress.count counts, never swipe notes.');
+  if (names.has('save_item'))
+    add('先按画面从上到下、从左到右用 save_item 锁定前 N 个同类对象，跳过其他内容。target 填标题 ref，details 填同一项的属性 ref 数组。列表滚动或重排后沿用已存顺序。按 taskProgress.collection.items 的 missing 逐项补齐。点已存标题进详情，再点评价入口。activeItem 明确对应时可用 target="active_item"。reviews 只填评论正文 ref 数组，尽量保存多条可见正文，勿填数量或标签。保存后返回列表找下一项。勿复述已存数据，系统自动汇总。',
+      'Use save_item in screen order (top to bottom, left to right) for the first N matching items. Skip other content. Pass the title ref as target and same-item attribute refs in details. Keep saved order across list changes. Fill missing fields in taskProgress.collection.items. Tap a saved title to open details, then the reviews tab. Use target="active_item" only for the indicated activeItem. Pass visible review body refs in reviews, never counts or tags. Save before returning to the list for the next item. The host reports stored facts automatically.');
   if (names.has('finish')) {
+    if (state.collectionReady)
+      add('已保存所需条目。其余要求也已完成时，调用 finish，message 只写一句简短确认，主机会填入完整结果。',
+        'All required items are saved. If no other work remains, call finish with a one-sentence message. The host supplies all saved results.');
     add('finish 引用当前证据。foreground 仅证明前台应用。',
       'Cite current evidence in finish. foreground proves only which app is open.');
   }
   if (state.unconfirmedApp)
     add('启动已发出。先看到 unconfirmedApp 进入前台再完成。', 'Launch sent. Observe unconfirmedApp in front before finishing.');
+  if (state.requiredApp)
+    add('先核实 requiredApp。优先按确切应用名打开，若无法匹配则回桌面点击同名图标，勿在其他应用搜索。',
+      'Verify requiredApp first. Open by exact app name or use the identically named home icon. Never search another app.');
   if (state.unverifiedInput)
     add('输入已发出，勿重输。核对字段值，或选择匹配建议后引用新的原生结果。无法核实就请用户查看。',
       'Text sent. Do not retype. Verify the field or select a matching suggestion and cite a new native result. Ask for a manual check if unresolved.');
@@ -123,6 +134,10 @@ export function decisionHint({ wrappingUp, unchanged, blocker, tryAlternative, c
     return 'No text sent. Recheck app, field identity and value before typing.';
   if (issue === 'APP_NOT_FOREGROUND' || issue === 'APP_LAUNCH_ALREADY_ATTEMPTED')
     return 'Launch sent. Check the current app and visible chooser before proceeding.';
+  if (issue === 'FINDING_UNVERIFIED' || issue === 'DUPLICATE_FINDING')
+    return 'Check saved items first. Use fewer, unambiguous current refs from a single item or navigate to its missing details. Do not repeat an unchanged save.';
+  if (issue === 'INVALID_ARGUMENTS' && blocker?.action === 'save_item')
+    return 'Use current refs only. If activeItem is absent, return to the list, tap the saved title, then open its review tab. Never invent an item binding.';
   if (unchanged >= 3) return 'The screen has not changed. Choose a different route or ask for a missing decision. Avoid further waits.';
   if (tryAlternative) return 'Use a matching native or OCR ref, or navigate to a stable entry.';
   if (issue === 'INVALID_ARGUMENTS' && blocker?.action === 'launch_app' && capabilities.installedApps)

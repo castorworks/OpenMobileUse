@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
-import { ensureLocalService } from '../../desktop/main/service/local-service.mjs';
+import { ensureLocalService, restartLocalService } from '../../desktop/main/service/local-service.mjs';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
 import { publishLocalConnection } from '../../dist/service/local-connection.js';
 import { serviceVersion, serviceVersionWarning } from '../../dist/service/version.js';
@@ -42,7 +42,7 @@ test('a cached local token is reused with a verified instance on a new port', as
       execFile: () => assert.fail('cached local token is valid'),
     },
   );
-  assert.deepEqual(result, { baseURL: current, token: 'saved-token', stateDirectory: stateDir });
+  assert.deepEqual(result, { baseURL: current, token: 'saved-token', stateDirectory: stateDir, instanceId, capabilities: {} });
   assert.deepEqual(calls, [['/healthz', undefined], ['/api/capabilities', 'Bearer saved-token']]);
 });
 
@@ -98,7 +98,7 @@ test('concurrent callers launch one detached daemon on a free port and issue one
   await assert.rejects(abortable, { message: 'CANCELLED' });
   const result = await stable;
   await published;
-  assert.deepEqual(result, { baseURL: current, token: 'fresh-token', stateDirectory: stateDir });
+  assert.deepEqual(result, { baseURL: current, token: 'fresh-token', stateDirectory: stateDir, instanceId, capabilities: {} });
   assert.equal(spawned, 1);
   assert.equal(unreferenced, 1);
   assert.equal(issued, 1);
@@ -177,6 +177,128 @@ test('a daemon which never publishes a verified connection times out', async (t)
     spawn: () => Object.assign(new EventEmitter(), { unref() {} }),
     execFile: () => assert.fail('unverified service must never receive a token'),
   }), { message: 'LOCAL_SERVICE_START_TIMEOUT' });
+});
+
+test('settings restart a managed build once, reusing its token and refreshing model capabilities', async t => {
+  const stateDir = await state(t);
+  await publish(stateDir, outdated);
+  const prefs = preferences({ baseURL: outdated, token: 'saved', stateDirectory: stateDir });
+  const steps = [];
+  const info = { ...serviceVersion, desktopManaged: true };
+  const updated = { ...info, modelProfiles: [{ id: 'default', allowsImages: true }] };
+  const options = {
+    stateDir, instanceId, timeoutMs: 2000,
+    async beforeRestart() { steps.push('save'); },
+    async serviceEnvironment(_secure, { strict }) {
+      assert.equal(strict, true);
+      steps.push('validate');
+      return { OMU_ALLOW_MODEL_IMAGES: 'true' };
+    },
+    async fetch(url, { method, headers, redirect }) {
+      assert.equal(redirect, 'error');
+      if (url.pathname === '/healthz') return health(url.origin === outdated ? instanceId : differentInstance);
+      assert.equal(headers.Authorization, 'Bearer saved');
+      if (url.pathname === '/api/capabilities') {
+        steps.push(url.origin === outdated ? 'verify' : 'refresh');
+        return Response.json(url.origin === outdated ? info : updated);
+      }
+      assert.equal(url.href, outdated + '/api/local/stop-if-idle');
+      assert.equal(method, 'POST');
+      assert.equal(headers['X-OMU-Instance'], instanceId);
+      steps.push('stop');
+      await rm(join(stateDir, 'connection.json'));
+      return new Response(null, { status: 204 });
+    },
+    spawn(_node, _args, { env }) {
+      steps.push('start');
+      assert.equal(env.OMU_ALLOW_MODEL_IMAGES, 'true');
+      assert.equal(env.OMU_DESKTOP_MANAGED, '1');
+      void publish(stateDir, current, differentInstance);
+      return Object.assign(new EventEmitter(), { unref() {} });
+    },
+    execFile: () => assert.fail('must never issue a fresh token to restart'),
+  };
+  const restarting = restartLocalService(prefs, options);
+  const reconnecting = ensureLocalService(prefs, options);
+  await assert.rejects(restartLocalService(prefs, options), { message: 'LOCAL_SERVICE_BUSY' });
+  const [result, reconnected] = await Promise.all([restarting, reconnecting]);
+  assert.deepEqual(steps, ['verify', 'save', 'validate', 'stop', 'start', 'refresh']);
+  assert.equal(result, reconnected);
+  assert.deepEqual(result, {
+    baseURL: current, token: 'saved', stateDirectory: stateDir, instanceId: differentInstance, capabilities: updated,
+  });
+});
+
+test('settings cannot change a manual, newer, unverified or replaced service', async t => {
+  const stateDir = await state(t);
+  await publish(stateDir);
+  const local = { baseURL: current, token: 'saved', stateDirectory: stateDir };
+  let saved = 0, tokenSent = 0, advertised;
+  const options = {
+    stateDir, instanceId,
+    beforeRestart() { saved++; },
+    async fetch(url) {
+      if (url.pathname === '/healthz') return health();
+      tokenSent++;
+      assert.equal(url.pathname, '/api/capabilities');
+      return Response.json(advertised);
+    },
+  };
+  for (const [prefs, target, message] of [
+    [{ ...preferences(local), config: () => ({ mode: 'custom' }) }, instanceId, 'LOCAL_SERVICE_NOT_MANAGED'],
+    [preferences({ ...local, stateDirectory: join(stateDir, 'other') }), instanceId, 'LOCAL_SERVICE_NOT_MANAGED'],
+    [preferences({ ...local, baseURL: outdated }), instanceId, 'LOCAL_SERVICE_INSTANCE_CHANGED'],
+    [preferences(local), differentInstance, 'LOCAL_SERVICE_INSTANCE_CHANGED'],
+    [preferences({ ...local, token: '' }), instanceId, 'LOCAL_SERVICE_AUTH_FAILED'],
+  ]) {
+    await assert.rejects(restartLocalService(prefs, { ...options, instanceId: target }), { message });
+  }
+  assert.equal(tokenSent, 0);
+  for (const info of [
+    {}, { desktopManaged: false }, { desktopManaged: true, version: '999.0.0' },
+    { desktopManaged: true, protocolVersion: serviceVersion.protocolVersion + 1 },
+  ]) {
+    advertised = info;
+    await assert.rejects(restartLocalService(preferences(local), options), { message: 'LOCAL_SERVICE_NOT_MANAGED' });
+  }
+  assert.equal(saved, 0);
+});
+
+test('settings failures, a busy service or unsupported stop never force a restart', async t => {
+  const stateDir = await state(t);
+  await publish(stateDir);
+  const prefs = preferences({ baseURL: current, token: 'saved', stateDirectory: stateDir });
+  let attempts = 0, launches = 0, status, instance = instanceId;
+  const options = {
+    stateDir, instanceId, serviceEnvironment: async () => ({}),
+    spawn() { launches++; },
+    async fetch(url) {
+      if (url.pathname === '/healthz') return health(instance);
+      if (url.pathname === '/api/capabilities') return Response.json({ ...serviceVersion, desktopManaged: true });
+      attempts++;
+      return new Response(null, { status });
+    },
+  };
+  await assert.rejects(restartLocalService(prefs, {
+    ...options, beforeRestart: async () => { throw Error('SETTINGS_WRITE_FAILED'); },
+  }), { message: 'SETTINGS_WRITE_FAILED' });
+  await assert.rejects(restartLocalService(prefs, {
+    ...options, serviceEnvironment: async () => { throw Error('KEYCHAIN_UNAVAILABLE'); },
+  }), { message: 'KEYCHAIN_UNAVAILABLE' });
+  assert.equal(attempts, 0);
+  status = 409;
+  await assert.rejects(restartLocalService(prefs, options), { message: 'LOCAL_SERVICE_BUSY' });
+  status = 404;
+  await assert.rejects(restartLocalService(prefs, options), { message: 'LOCAL_SERVICE_NOT_MANAGED' });
+  await assert.rejects(restartLocalService(prefs, {
+    ...options, async serviceEnvironment() {
+      instance = differentInstance;
+      await publish(stateDir, current, instance);
+      return {};
+    },
+  }), { message: 'LOCAL_SERVICE_INSTANCE_CHANGED' });
+  assert.equal(attempts, 2);
+  assert.equal(launches, 0);
 });
 
 test('monitor keeps a busy unversioned service usable and reconnects once when idle', async t => {

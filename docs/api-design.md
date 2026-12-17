@@ -86,11 +86,32 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 | `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?` | `conversationId`, turn, `answer`, `replyRequested`, `modelCalls`, and the confirmed recording. Omitting the conversation ID creates a conversation. With `scripts:read` the model can select [matching workflows](skills.md#use-a-workflow-in-chat). |
 | `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Original task checkpoints, evidence, results for each round, and failure reasons. |
 
+A completed ranked collection also returns `result.items` in the verified order. Each item contains `title`, `details` and `reviews`. Clients can read these fields directly. When a names-only request asks for a JSON array, the `answer` string also contains the array of names.
+
+To collect the first N result titles, send this body to `POST /api/runs` with a bearer token and an `Idempotency-Key` header. Replace the example device ID with the target ID from `GET /api/devices`.
+
+```json
+{
+  "deviceId": "ed1dfe34-816b-4e44-a281-0d79fbe0663a",
+  "kind": "chat",
+  "input": {
+    "message": "Open Dianping, search for 羊肉粉, and scroll to collect the first five shop names in order. Return a JSON array.",
+    "record": false
+  }
+}
+```
+
+Describe the task in `input.message`. For the first 1 to 100 names in a specified app's default search order, the configured model extracts the app, search term, count and output format. This call includes only the current task text. Requests with filters, custom sorting, extra fields or additional actions use the ordinary chat flow.
+
+The service checks the plan against the message. A failed check returns `needs_review` with reason `TASK_PLAN_UNVERIFIED`. For a verified plan, the service checks the app, query and result order on the device. It may scroll the list and open detail pages to check truncated names. The extraction counts toward `result.modelCalls`. Resuming a saved plan reuses the verified task.
+
+Poll `GET /api/runs/{runId}` until the run finishes. On `succeeded`, read `result.items.map(item => item.title)`. On `needs_review`, check `reason`. When available, `result.partialItems` contains only the contiguous verified prefix starting at rank one. A gap between pages produces `COLLECTION_ORDER_UNVERIFIED`. The service stops short of success if it cannot identify the search entry, verify the native list structure, or collect the requested number of titles.
+
 To continue a paused chat, submit a new `chat` run with the same `conversationId`, a fresh `conversationETag` and `message: "Continue"`. The service reloads eligible progress across intervening manual steps. If the previous action needs review, inspect the phone and explicitly describe the remaining work. See [goals and handover](architecture.md#goals-permissions-and-handover).
 
 A capture with `blockedReason` is read-only. Disable ordinary actions even when it has a stable `observationId` until a new capture allows them. Use `screenState` and `availableSkills` to determine whether to offer screen preparation. Submit `kind: "step"` with only `{"step":{"action":"ensureDeviceReady"}}` in `input`. The service checks the current state again before dispatch. Refresh the capture after preparation.
 
-Coordinate taps and swipes require an `observationId` from this service. After acquiring the device lock, the service checks the foreground window, target region, orientation, and observation age. Failed checks return `STALE_OBSERVATION` and prevent dispatch. If Android controls change during screenshot capture, the result may include `gestureObservationId`. A tap or swipe can submit it as `observationId`, and the service checks the control trees on both sides of the screenshot along with the live target immediately before dispatch. The standalone acknowledgment endpoint, back actions, and text entry still require a stable observation. Set `reconcilePendingActions` on a capture request to confirm the window and display dimensions and acknowledge older pending actions against the current state in the same capture. Each image artifact has its own ID, so you can refer to a specific video frame even when the control tree stays the same. Scripts are validated against their declared control and observation conditions. [Observation capture](../src/perception/capture.ts) · [Action validation](../src/execution/executor.ts)
+Coordinate taps and swipes require an `observationId` from this service. After acquiring the device lock, the service checks the foreground window, target region, orientation, and observation age. Failed checks return `STALE_OBSERVATION` and prevent dispatch. If Android controls change during screenshot capture, the result may include `gestureObservationId`. A tap or swipe can submit it as `observationId`, and the service checks the control trees on both sides of the screenshot along with the live target immediately before dispatch. When only a small carousel changes on HarmonyOS or Android, the result may include `backObservationId`. Submit it as `observationId` only for system Back (`{"action":"back"}` without a selector). The service checks the page again before dispatch. Text entry, targeted Back, and standalone acknowledgment still require a stable observation. Set `reconcilePendingActions` on a capture request to confirm the window and display dimensions and acknowledge older pending actions against the current state in the same capture. Each image artifact has its own ID, so you can refer to a specific video frame even when the control tree stays the same. Scripts are validated against their declared control and observation conditions. [Observation capture](../src/perception/capture.ts) · [Action validation](../src/execution/executor.ts)
 
 Single-step and conversation runs with `preview` can return the controls and observation ID from the final capture in `frame`. Download the corresponding PNG from the run's screenshot artifacts. In Douyin, closing the comments panel returns `commentPanelClosed` and the actual pixel coordinates as `tapPoint` after verification. If the panel stays open, the run returns `needs_review`. Taps based on a stale preview are canceled before dispatch and return a fresh capture.
 

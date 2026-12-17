@@ -92,6 +92,7 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
   if (!win) throw new Error('FOREGROUND_WINDOW_AMBIGUOUS');
   const { hostWindowId, abilityName, pagePath } = win.attributes;
   const controls: Control[] = [];
+  let focusedEditorIdentity: string | undefined;
   function collect(n: HarmonyNode, searchFocused = false) {
     const a = n.attributes,
       b = bounds(a.bounds);
@@ -99,6 +100,12 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
     const secret = harmonySecret(a);
     if (onScreen(b, width, height) && a.type) {
       const editable = !secret && ['TextInput', 'TextArea', 'SearchField', 'RichEditor'].includes(a.type);
+      // ArkUI may regenerate viewid-N when the user clears a search field.
+      // Only trust the window-scoped native handle for these generated IDs.
+      if (editable && (abilityName || pagePath) && a.focused === 'true' && /^viewid-\d+$/.test(a.id) &&
+          hostWindowId && a.hostWindowId === hostWindowId && /^[1-9]\d*$/.test(a.accessibilityId) &&
+          a.hashcode === hostWindowId + ':' + a.accessibilityId)
+        focusedEditorIdentity = a.hashcode;
       controls.push({
         id: a.id || '',
         labels: secret ? [] : labels(a.text, a.description, a.hint),
@@ -125,6 +132,7 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
     window: [...owner, win.attributes.bounds].join('/'),
     // The keyboard can resize the same app window between text injection and readback.
     windowIdentity: hostWindowId && (abilityName || pagePath) ? JSON.stringify(owner) : undefined,
+    focusedEditorIdentity: controls.filter(c => c.editable || c.secret).length === 1 ? focusedEditorIdentity : undefined,
     width,
     height,
     rotation,

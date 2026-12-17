@@ -34,6 +34,8 @@ export interface View {
   app: string;
   window: string;
   windowIdentity?: string;
+  // Live evidence for one focused editor. Never a script selector.
+  focusedEditorIdentity?: string;
   width: number;
   height: number;
   rotation: number;
@@ -64,6 +66,9 @@ export type Step =
 export type InstalledApp = { id: string; name?: string };
 export interface StepDevice {
   readonly screen?: ScreenDriver;
+  // Only an active automation session can opt into recovery. Raw drivers,
+  // previews, diagnostics and observation-bound manual steps never do.
+  resumeScreen?(): Promise<View>;
   isLocked?(): Promise<boolean>;
   listApps?(): Promise<InstalledApp[]>;
   snapshot(): Promise<View>;

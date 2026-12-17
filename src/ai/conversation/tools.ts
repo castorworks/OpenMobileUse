@@ -37,6 +37,7 @@ export function conversationTools(
       sendImage: boolean; inspectScreen: boolean; useNativeView: boolean; swipeSpent: boolean; skillEvidence: boolean;
     },
   findingTargets: string[] = [],
+  collection?: { active?: string; needsReviews: boolean },
 ) {
   const { targets, tappable, fields, navigation } = nativeControls;
   const { frame, screenText } = captured;
@@ -48,7 +49,8 @@ export function conversationTools(
       direction: swipeRequest && !swipeRequest.anyDirection ? ['up'] : ['up', 'down', 'left', 'right'],
     },
   );
-  swipe.function.parameters.properties.note = { type: 'string', maxLength: 180 };
+  if (collection) swipe.function.description = 'Move the finger once. Save visible items before moving.';
+  else swipe.function.parameters.properties.note = { type: 'string', maxLength: 180 };
   let tools: Tool[] = [
     textTool(token, 'launch_app', 'Open settings or a known installed package/bundle ID. No names.',
       'app', 200, {}, launchIdPattern),
@@ -126,6 +128,22 @@ export function conversationTools(
   }
   if (findingTargets.length) tools.push(tool(token, 'save_finding',
     'Verify and save one matching item by its title ref, without changing the screen.', { target: findingTargets }));
+  if (collection) {
+    const refs = [...targets].filter(([, { node }]) => node.labels[0]?.trim() && !node.editable && !node.secret)
+      .map(([ref]) => ref).concat([...screenText.keys()]);
+    if (refs.length) {
+      const save = tool(token, 'save_item',
+        'Save one item. target = title ref or active_item on its detail page. details = refs for its attributes. reviews = refs for actual review text. Never pass copied text.',
+        { target: collection.active ? ['active_item', ...refs] : refs });
+      const fields = save.function.parameters.properties;
+      const list = (maxItems: number) => ({
+        type: 'array' as const, items: { type: 'string' as const, enum: refs }, uniqueItems: true as const, maxItems,
+      });
+      fields.details = list(8);
+      if (collection.needsReviews) fields.reviews = list(5);
+      tools.push(save);
+    }
+  }
   if (swipeRequest?.reportOnly) {
     tools = tools.filter(t => ['swipe', 'wait', 'inspect_screen', 'read_screen_text', 'finish', 'finish_visual', 'ask_user'].includes(t.function.name));
   }

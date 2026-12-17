@@ -1,6 +1,7 @@
 import { displayLanguage, t, nice, counted, clock, describe } from '../i18n/index.mjs';
 import { element } from '../components/dom.mjs';
 import { runActive } from '../state.mjs';
+import { awaitingReply, pauseLabel } from './continuation.mjs';
 
 function replyContent(text) {
   const body = document.createDocumentFragment();
@@ -64,13 +65,26 @@ const unverifiedResults = new Set([
   'SKILL_EFFECT_UNVERIFIED', 'FINDING_UNVERIFIED',
 ]);
 
-export function turnStatusText({ status, replyRequested, reason }, hasFollowingTurn) {
+export function turnStatusText(turn, hasFollowingTurn) {
+  const paused = pauseLabel(turn);
+  if (paused) return t(paused);
+  const { status, replyRequested, reason } = turn;
   if (status === 'needs_review') {
     if (replyRequested) return t(hasFollowingTurn ? 'replied' : 'waitingForReply');
     if (replyRequested !== false) return t('unconfirmed');
     return t(unverifiedResults.has(reason) ? 'turnUnverified' : 'turnIncomplete');
   }
   return Object.hasOwn(turnMessages, status) ? t(turnMessages[status]) : '';
+}
+
+// Previous services always asked for manual unlocking. Only replace the
+// complete stock notice. Keep saved results and custom instructions intact.
+export function turnAnswer(turn) {
+  if (turn.status === 'needs_review' && turn.reason === 'DEVICE_LOCKED' &&
+      (!turn.assistant || turn.assistant === '手机已锁屏。请在手机上解锁，然后回复「继续」。' ||
+        turn.assistant === 'The phone is locked. Please unlock it and reply to continue.'))
+    return t('lockPauseHelp');
+  return turn.assistant;
 }
 
 export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
@@ -134,9 +148,9 @@ export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   stateLabel.hidden =
     running ||
     (turn.status === 'succeeded' && !!turn.assistant) ||
-    (turn.replyRequested && hasFollowingTurn);
+    (awaitingReply(turn) && hasFollowingTurn);
   const text =
-    turn.assistant ||
+    turnAnswer(turn) ||
     (running
       ? ''
       : turn.reason

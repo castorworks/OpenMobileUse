@@ -83,7 +83,7 @@ export function searchForm(view: View) {
 
 const resultList = /results?(?:[_-]?(?:list|container|recycler))?$|results?[_-]?view/i;
 const resultTitle = /^(?:desc|(?:result[_-]?|item[_-]?|media[_-]?|video[_-]?)?title|caption)$/i;
-const category = /^(?:全部|综合|视频|用户|商品|图片|直播|笔记|文章|All|Top|Videos?|Users?|Shop|Images?|Posts?)$/i;
+const category = /^(?:全部|综合|视频|用户|商品|图片|直播|笔记|文章|商户|商家|店铺|内容|服务|酒店|职位|All|Top|Videos?|Users?|Shops?|Images?|Posts?|Stores?|Products?|Places?|Jobs?|Hotels?|Services?)$/i;
 const suggestion = /(?:^|[_-]|search)(?:sug|suggest(?:ions?)?|autocomplete|history|recommend(?:ations?)?)(?:$|[_-]|list|view|container)/i;
 const suggestionHeading = /^(?:搜索历史|历史搜索|搜索记录|最近搜索|联想词?|搜索建议|搜索联想|猜你想搜|大家都在搜|热门搜索|推荐搜索|搜索推荐|相关推荐|猜你喜欢|推荐|Search history|Recent searches|Suggestions|Recommended searches)$/i;
 const emptyResults = /^(?:(?:暂无|没有|无|未找到|没有找到|未搜到|未搜索到)(?:相关的?)?(?:搜索)?(?:结果|内容|笔记|商品|信息|视频)|No (?:matching |search )?results(?: found)?)[。.!！]?$/i;
@@ -123,13 +123,23 @@ export function searchResultHeader(view: View, baseline: SearchBaseline, query: 
 // Only the ordered hierarchy below may establish *which* result was first.
 function resultMarker(view: View, header: Control, baseline: SearchBaseline, query: string, submitted = false) {
   const body = view.controls.filter(c => !c.secret && !c.editable && c.bounds.y >= header.bounds.y + header.bounds.height);
-  if (body.some(c => suggestion.test(c.id.split('/').at(-1)!) || c.labels.some(l => suggestionHeading.test(l)))) return;
-  const fresh = body.filter(c => isText(c) && c.labels[0] && c.labels[0] !== query && !baseline.previous.has(c.labels[0]));
+  if (body.some(c => suggestion.test(c.id.split('/').at(-1)!))) return;
+  // Some result feeds insert related searches between real listings. A
+  // static header and category strip can only use evidence ABOVE that
+  // section. History, autocomplete and editable forms remain ineligible.
+  let cutoff = Infinity;
+  for (const c of body) for (const label of c.labels) {
+    if (!suggestionHeading.test(label)) continue;
+    if (header.editable || !/^(?:猜你想搜|大家都在搜|相关推荐|Recommended searches)$/i.test(label)) return;
+    cutoff = Math.min(cutoff, c.bounds.y);
+  }
+  const fresh = body.filter(c => isText(c) && c.bounds.y + c.bounds.height <= cutoff &&
+    c.labels[0] && c.labels[0] !== query && !baseline.previous.has(c.labels[0]));
   const empty = fresh.find(c => emptyResults.test(c.labels[0]));
-  if (empty) return empty.labels[0];
+  if (empty && cutoff === Infinity) return empty.labels[0];
   const lists = body.filter(c => /(?:RecyclerView|ListView|GridView|CollectionView|Table)$|^(?:List|Grid|WaterFlow)$/.test(c.role));
   const results = lists.filter(c => resultList.test(c.id));
-  if (results.length === 1) {
+  if (results.length === 1 && cutoff === Infinity) {
     const title = fresh.find(c => resultTitle.test(c.id.split('/').at(-1)!) && overlaps(results[0].bounds, c.bounds));
     if (title) return title.labels[0];
   }

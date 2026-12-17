@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runConversation } from '../../dist/ai/conversation/conversation.js';
+import { ConversationGoals } from '../../dist/ai/conversation/goals.js';
 import { ApiData } from '../../dist/storage/api-data.js';
+import { RunStore } from '../../dist/storage/run-store.js';
 
 const phone = { id: randomUUID(), platform: 'android' };
 const owner = { subject: 'alice', devices: [phone.id], permissions: ['conversations:read', 'conversations:write'] };
@@ -19,6 +21,7 @@ async function fixture(t) {
     await rm(directory, { recursive: true, force: true, maxRetries: 3 });
   });
   return {
+    get data() { return data; },
     restart() { data.close(); data = new ApiData(directory); },
     begin(message, id, grant = owner) {
       const runId = randomUUID();
@@ -107,6 +110,7 @@ test('a newer request without a checkpoint takes precedence over an older paused
   for (const [status, reason, expected] of [
     ['needs_review', 'DEVICE_LOCKED', { request: 'new' }],
     ['needs_review', 'NO_PROGRESS', { request: 'new', review: true }],
+    ['failed', 'RUN_TIMEOUT', { request: 'new', review: true }],
     ['failed', 'DEVICE_UNAVAILABLE', undefined],
     ['succeeded', undefined, undefined],
   ]) {
@@ -125,6 +129,7 @@ test('uncertain actions override earlier safe evidence and repeated continuation
     ['failed', 'ACTION_OUTCOME_UNKNOWN', false],
     ['needs_review', 'ACTION_REVIEW_REQUIRED', false],
     ['failed', 'RUN_INTERRUPTED', true],
+    ['failed', 'RUN_TIMEOUT', true],
     ['cancelled', 'CANCELLED', true],
   ]) {
     const request = '运行 demo.search@1 {"query":"猫咪"}';
@@ -148,5 +153,68 @@ test('uncertain actions override earlier safe evidence and repeated continuation
       assert.equal(unexpected.mock.callCount(), 0);
       store.complete(resume, result.status, result.reason);
     }
+  }
+});
+
+test('a hard timeout preserves verified item data across restart only for the same conversation', async t => {
+  const store = await fixture(t);
+  const request = 'Collect the first two products and their prices';
+  const run = store.begin(request);
+  const state = { request, review: false, goals: {
+    completed: [], remaining: [request], readings: [null],
+    findings: { kind: 'items', app: 'test.catalog', items: [{ title: 'Woven blanket', details: ['$10'], reviews: [] }] },
+  } };
+  store.save(run, state);
+  store.complete(run, 'failed', 'RUN_TIMEOUT');
+  store.restart();
+  assert.deepEqual(store.previous(store.begin('continue', run.id)), state);
+  assert.equal(store.previous(store.begin('continue')), undefined);
+});
+
+test('only a complete pre-dispatch Back lock receipt can clear an old collection review at read time', async t => {
+  const store = await fixture(t);
+  const request = '打开城市指南，搜索鲜花，提取前两家店铺信息和评论';
+  const checkpoint = message => ({
+    request: message, attempted: [], notes: [], review: true,
+    goals: { ...new ConversationGoals(message, phone.platform).snapshot(),
+      collectionApp: { name: '城市指南', app: 'example.guide' } },
+  });
+  const missing = store.begin(request);
+  store.save(missing, checkpoint(request));
+  store.complete(missing, 'needs_review', 'DEVICE_LOCKED');
+  assert.equal(store.previous(store.begin('继续', missing.id)).review, true);
+
+  const runs = new RunStore(store.data);
+  const db = store.data.db;
+  db.prepare('INSERT INTO service_devices (id,platform) VALUES (?,?)').run(phone.id, phone.platform);
+  for (const scenario of ['ordinary lock', 'authentication', 'not preparable', 'missing event', 'dispatched',
+    'unknown outcome', 'wrong action', 'recording off', 'confirmed step', 'attempted skill', 'extra task']) {
+    const message = scenario === 'extra task' ? request + '，然后发送给同事' : request;
+    const run = store.begin(message);
+    const state = checkpoint(message);
+    if (scenario === 'attempted skill') state.attempted = ['old.workflow'];
+    store.save(run, state);
+    const input = { message, record: scenario !== 'recording off' };
+    const frame = { stable: true, controls: [], blockedReason: 'DEVICE_LOCKED',
+      screenState: { power: 'asleep', lock: scenario === 'authentication' ? 'authentication' : 'swipe' },
+      availableSkills: scenario === 'not preparable' ? [] : ['wakeScreen', 'dismissLockScreen', 'ensureDeviceReady'] };
+    db.prepare(`INSERT INTO service_runs
+      (id,owner,deviceId,kind,status,reason,principal,request,job,createdAt,conversationId,result)
+      VALUES (?,?,?,'chat','needs_review','DEVICE_LOCKED','{}',?,'{}',?,?,?)`)
+      .run(run.runId, owner.subject, phone.id, JSON.stringify({ kind: 'chat', input }), new Date().toISOString(),
+        run.id, JSON.stringify({ kind: 'chat', conversationId: run.id, turn: run.turn, confirmedStepCount: 0, frame }));
+    runs.event(run.runId, 'run.status', { status: 'running' });
+    runs.event(run.runId, 'run.progress', { name: 'activity', message: 'back' });
+    runs.event(run.runId, 'run.progress', { name: 'read', status: scenario === 'dispatched' ? 'dispatched' :
+      scenario === 'unknown outcome' ? 'ACTION_OUTCOME_UNKNOWN' : 'observed' });
+    runs.event(run.runId, 'run.progress', { name: scenario === 'wrong action' ? 'tap' : 'back', status: 'DEVICE_LOCKED' });
+    runs.event(run.runId, 'run.status', { status: 'needs_review', reason: 'DEVICE_LOCKED' });
+    if (scenario === 'missing event') db.prepare('DELETE FROM service_events WHERE runId=? AND sequence=3').run(run.runId);
+    if (scenario === 'confirmed step') db.prepare("INSERT INTO service_confirmed_steps VALUES (?,1,'{}')").run(run.runId);
+    store.complete(run, 'needs_review', 'DEVICE_LOCKED');
+    const resumed = store.previous(store.begin('继续', run.id));
+    assert.deepEqual(resumed, { ...state, review: scenario !== 'ordinary lock' }, scenario);
+    const stored = db.prepare('SELECT body FROM api_checkpoints WHERE run_id=?').get(run.runId);
+    assert.deepEqual(JSON.parse(stored.body), state, 'the stored evidence remains unchanged');
   }
 });

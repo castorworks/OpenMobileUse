@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { projectRoot as project } from '../../../dist/paths.js';
 import { promisify } from 'node:util';
 import { apiStateDirectory, discoverLocalConnection } from '../../../dist/service/local-connection.js';
-import { stopForUpgrade } from './upgrade.mjs';
+import { canRestartService, stopForUpgrade, stopManagedService } from './upgrade.mjs';
 
 const defaultEntry = join(project, 'dist', 'cli.js');
 const exec = promisify(execFile);
@@ -35,11 +35,11 @@ function authEnvironment() {
   return env;
 }
 
-async function daemonEnvironment(preferences, options, signal) {
+async function daemonEnvironment(preferences, options, signal, strict = false) {
   const serviceEnvironment = options.serviceEnvironment ??
     (await import('./environment.mjs')).serviceEnvironment;
   signal.throwIfAborted();
-  const env = nodeEnvironment(await serviceEnvironment(options.secure ?? preferences.secure));
+  const env = nodeEnvironment(await serviceEnvironment(options.secure ?? preferences.secure, { strict }));
   const bin = join(project, 'bin');
   const shim = await lstat(join(bin, 'node')).catch(() => null);
   if (shim?.isFile()) {
@@ -50,10 +50,12 @@ async function daemonEnvironment(preferences, options, signal) {
   return env;
 }
 
-async function startLocalDaemon(directory, preferences, options, fetch, signal) {
-  const environment = await daemonEnvironment(preferences, options, signal);
+async function startLocalDaemon(directory, preferences, options, fetch, signal, preparedEnvironment) {
+  const environment = preparedEnvironment ?? await daemonEnvironment(preferences, options, signal);
   environment.OMU_DESKTOP_MANAGED = '1';
   const existing = await discoverLocalConnection(directory, { fetch, signal });
+  // Never report another client's replacement as a successful settings change.
+  if (existing && preparedEnvironment) throw Error('LOCAL_SERVICE_INSTANCE_CHANGED');
   if (existing) return existing;
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const log = await open(join(directory, 'desktop-service.log'), 'a', 0o600);
@@ -115,7 +117,9 @@ async function capabilities(connection, token, fetch, signal) {
 async function connectBuild(connection, token, directory, preferences, options, fetch, signal) {
   const info = await capabilities(connection, token, fetch, signal);
   if (!info) return;
-  const config = { baseURL: connection.url, token, stateDirectory: directory };
+  const config = {
+    baseURL: connection.url, token, stateDirectory: directory, instanceId: connection.instanceId, capabilities: info,
+  };
   if (options.allowUpgrade === false) return config;
   const outcome = await stopForUpgrade(info, {
     connection, token, directory, fetch, signal, timeoutMs: options.timeoutMs,
@@ -123,13 +127,44 @@ async function connectBuild(connection, token, directory, preferences, options, 
     upgradeTarget: options.upgradeTarget,
   });
   if (outcome === 'busy')
-    return { ...config, capabilities: info, pendingUpgrade: { ...connection, directory } };
-  if (outcome !== 'stopped') return options.upgradeTarget ? { ...config, capabilities: info } : config;
+    return { ...config, pendingUpgrade: { ...connection, directory } };
+  if (outcome !== 'stopped') return config;
   options.onRestart?.();
   const next = await startLocalDaemon(directory, preferences, options, fetch, signal);
   const updated = await capabilities(next, token, fetch, signal);
   if (!updated) throw Error('LOCAL_SERVICE_AUTH_FAILED');
-  return { ...config, baseURL: next.url, capabilities: updated };
+  return { ...config, baseURL: next.url, instanceId: next.instanceId, capabilities: updated };
+}
+
+async function restart(directory, preferences, options, signal) {
+  const fetch = options.fetch ?? globalThis.fetch;
+  const { baseURL, stateDirectory, token } = preferences.clientConfig();
+  if (preferences.config?.().mode === 'custom' || stateDirectory !== directory)
+    throw Error('LOCAL_SERVICE_NOT_MANAGED');
+  const connection = await discoverLocalConnection(directory, { fetch, signal });
+  if (!connection || connection.url !== baseURL ||
+      (options.instanceId !== undefined && options.instanceId !== connection.instanceId))
+    throw Error('LOCAL_SERVICE_INSTANCE_CHANGED');
+  const info = await capabilities(connection, token, fetch, signal);
+  if (!info) throw Error('LOCAL_SERVICE_AUTH_FAILED');
+  if (!canRestartService(info)) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+
+  // Save and validate the launch environment before asking the old instance to exit.
+  signal.throwIfAborted();
+  await options.beforeRestart?.();
+  const environment = await daemonEnvironment(preferences, options, signal, true);
+  const outcome = await stopManagedService({
+    connection, token, directory, fetch, signal, timeoutMs: options.timeoutMs,
+  });
+  if (outcome === 'busy') throw Error('LOCAL_SERVICE_BUSY');
+  if (outcome !== 'stopped') throw Error('LOCAL_SERVICE_NOT_MANAGED');
+  options.onRestart?.();
+  const next = await startLocalDaemon(directory, preferences, options, fetch, signal, environment);
+  if (next.instanceId === connection.instanceId) throw Error('LOCAL_SERVICE_INSTANCE_CHANGED');
+  const updated = await capabilities(next, token, fetch, signal);
+  if (!updated) throw Error('LOCAL_SERVICE_AUTH_FAILED');
+  if (!canRestartService(updated)) throw Error('LOCAL_SERVICE_INSTANCE_CHANGED');
+  return { baseURL: next.url, token, stateDirectory: directory, instanceId: next.instanceId, capabilities: updated };
 }
 
 async function bootstrap(directory, preferences, options, signal) {
@@ -186,15 +221,18 @@ async function waitForConnection(promise, signal) {
   }
 }
 
-export async function ensureLocalService(preferences, options = {}) {
+async function connect(preferences, options, operation) {
   options.signal?.throwIfAborted();
   const directory = options.stateDir === undefined ? apiStateDirectory() : resolve(options.stateDir);
   let entry = connecting.get(directory);
+  // Reconnects may join an in-flight restart, but a new settings write cannot
+  // silently join a connection attempt that would skip its beforeRestart hook.
+  if (operation === restart && entry && !entry.controller.signal.aborted) throw Error('LOCAL_SERVICE_BUSY');
   if (!entry || entry.controller.signal.aborted) {
     const controller = new AbortController();
     entry = { controller, users: 0 };
     const owned = entry;
-    entry.promise = bootstrap(directory, preferences, options, controller.signal).finally(() => {
+    entry.promise = operation(directory, preferences, options, controller.signal).finally(() => {
       if (connecting.get(directory) === owned) connecting.delete(directory);
     });
     connecting.set(directory, entry);
@@ -205,4 +243,12 @@ export async function ensureLocalService(preferences, options = {}) {
   } finally {
     if (--entry.users === 0) entry.controller.abort(Error('CANCELLED'));
   }
+}
+
+export function ensureLocalService(preferences, options = {}) {
+  return connect(preferences, options, bootstrap);
+}
+
+export function restartLocalService(preferences, options = {}) {
+  return connect(preferences, options, restart);
 }

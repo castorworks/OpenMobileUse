@@ -12,6 +12,7 @@ for (const method of [
   'runDetails',
   'config',
   'setLanguage',
+  'serviceSettings',
   'saveSettings',
   'library',
   'conversation',

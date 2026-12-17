@@ -5,12 +5,13 @@ type Item = { title: string; author?: string; likes?: number };
 type Criteria = { required: number; author: boolean; supported: boolean; minimum?: number };
 export type SavedFindings = { app: string; items: Item[] };
 export type FindingResult = {
+  issue?: 'item_title' | 'item_order' | 'item_source' | 'item_detail' | 'review_body' | 'item_limit' | 'item_duplicate' | 'item_stale';
   outcome: 'observed' | 'STALE_OBSERVATION' | 'DUPLICATE_FINDING' | 'FINDING_UNVERIFIED';
   checks: { node: Control; selector: Selector }[];
   finding?: string;
 };
 
-function amount(value: string) {
+export function amount(value: string) {
   const raw = value.trim().toLowerCase().replaceAll('两', '二');
   const units: Record<string, number> = { k: 1000, m: 1_000_000, 万: 10_000, 千: 1000 };
   const unit = units[raw.slice(-1)];
@@ -62,7 +63,7 @@ const isLikes = (node: Control) => /^(?:likes?|digg)(?:count|num)?$/.test(id(nod
 const validText = (s: unknown): s is string => typeof s === 'string' && s.length > 0 && s.length <= 140 &&
   !!s.trim() && !/[\x00-\x1f\x7f]/.test(s);
 const validTitle = (s: unknown): s is string => validText(s) && !/^\d+:[\d:/\s.]+$/.test(s);
-const normalized = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu, '');
+export const normalized = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}]/gu, '');
 function sameItem(a: Item, b: Item) {
   return normalized(a.title) === normalized(b.title) &&
     (!a.author || !b.author || normalized(a.author).replace(/^@/, '') === normalized(b.author).replace(/^@/, ''));
@@ -76,7 +77,7 @@ function likeCount(node: Control) {
 // Associate evidence by the native card, not by visual proximity. When the
 // platform exposes only a single detail page, every required field must be
 // unique in that page. Never combine evidence from different list rows.
-function sameCard(a: Control, b: Control) {
+export function sameCard(a: Control, b: Control) {
   if (!a.card || !b.card) return a.card === b.card;
   // The ancestor XPath may have a different depth for each child. The
   // native card marker and owner bounds are shared by the entire row.

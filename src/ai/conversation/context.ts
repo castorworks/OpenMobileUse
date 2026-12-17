@@ -25,9 +25,15 @@ function restrictTools(tools: Tool[], visible: Set<string>) {
     const field = properties.target ? 'target' : 'evidence';
     const schema = properties[field];
     if (schema?.type !== 'string' || !schema.enum) return [tool];
-    const values = schema.enum.filter(ref => ref === 'foreground' || ref === 'lastSkill' || visible.has(ref));
+    const values = schema.enum.filter(ref => ref === 'foreground' || ref === 'lastSkill' || ref === 'active_item' || visible.has(ref));
     if (!values.length) return [];
     const scoped = { ...properties, [field]: { ...schema, enum: values } };
+    for (const [name, arg] of Object.entries(properties)) {
+      if (arg.type !== 'array') continue;
+      const refs = arg.items.enum.filter(ref => visible.has(ref));
+      if (refs.length) scoped[name] = { ...arg, items: { ...arg.items, enum: refs } };
+      else delete scoped[name];
+    }
     return [{ ...tool, function: { ...fn, parameters: { ...fn.parameters, properties: scoped } } }];
   });
 }
@@ -59,8 +65,8 @@ const defaultContextBytes = 128_000;
 function historyProjection(input: object, screen: Evidence, limit = defaultContextBytes) {
   const plain = 'skills' in input ? screen : input;
   if (Buffer.byteLength(JSON.stringify(plain)) < limit / 8) return () => plain;
-  return ({ target, evidence }: ToolArguments) => {
-    const refs = new Set([target, evidence]);
+  return ({ target, evidence, details, reviews }: ToolArguments) => {
+    const refs = new Set([target, evidence, ...(details ?? []), ...(reviews ?? [])]);
     return {
       ...screen,
       controls: screen.controls.filter(c => refs.has(c.ref)),

@@ -84,7 +84,8 @@ export class WebDriver implements Device, StepDevice {
 
   async listApps(): Promise<InstalledApp[]> {
     type AppInfo = { CFBundleDisplayName?: string; CFBundleName?: string };
-    const result = await this.session.mobile<Record<string, AppInfo> | string[]>('listApps', this.adapter.listOptions);
+    const options = this.adapter instanceof AndroidAdapter ? { user: await this.adapter.currentUser() } : this.adapter.listOptions;
+    const result = await this.session.mobile<Record<string, AppInfo> | string[]>('listApps', options);
     const apps: InstalledApp[] = [];
     if (Array.isArray(result)) {
       // Older UiAutomator2 drivers return just the package names.

@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { screenControls } from '../../../dist/ai/conversation/perception.js';
 import { conversationTools } from '../../../dist/ai/conversation/tools.js';
+import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
 import { pending, withDevice } from '../../../dist/devices/session.js';
-import { resolveControl, screenAvailable } from '../../../dist/execution/step-model.js';
+import { hasWrittenValue, resolveControl, screenAvailable } from '../../../dist/execution/step-model.js';
 import { searchForm } from '../../../dist/features/search/verified-search.js';
 import { harmonyView, layoutTree } from '../../../dist/perception/layout/native.js';
 
@@ -193,7 +194,7 @@ test('a permanent foreground change after replacing ends verification without re
 
 // Reduced from a Harmony search page. The text displayed in the empty field
 // is a changing hint, and only the two intermediate wrappers are invisible.
-function wrappedSearch({ stack, proxy, field } = {}) {
+function wrappedSearch({ stack, proxy, field, owner } = {}) {
   const node = (attributes, ...children) => ({
     attributes: { hostWindowId: '124', enabled: 'true', visible: 'true', ...attributes }, children,
   });
@@ -211,7 +212,7 @@ function wrappedSearch({ stack, proxy, field } = {}) {
   }, outer);
   const submit = node({ type: 'Text', text: '搜索', bounds: '[1020,161][1108,212]' });
   const window = node({
-    bundleName: 'example.reviews', focused: 'true', bounds: '[0,107][1216,1667]',
+    bundleName: 'example.reviews', focused: 'true', bounds: '[0,107][1216,1667]', ...owner,
   }, row, submit);
   return harmonyView({ attributes: { bounds: '[0,0][1216,2688]' }, children: [window] }, 0);
 }
@@ -238,6 +239,107 @@ test('a visible search field inside zero-sized ArkUI wrappers accepts one verifi
   await attempt.result;
   assert.deepEqual(attempt.commands, [["uitest uiInput text '羊肉粉'"]]);
 });
+
+// Clearing the query swaps suggestions for history. The app regenerates the
+// view IDs, but the focused ArkUI node and its owning window stay the same.
+function refreshEditor(id, text, field, owner) {
+  return wrappedSearch({
+    owner: { abilityName: 'EntryAbility', pagePath: 'pages/Index', ...owner },
+    field: { id, text, accessibilityId: '2455', hashcode: '124:2455', ...field },
+  });
+}
+
+const typeQueryChinese = ["uitest uiInput text '羊肉粉'"];
+test('the focus tap can establish the identity of a generated editor before replacement', async () => {
+  const before = refreshEditor('viewid-387', 'old', { focused: 'false' });
+  const focused = refreshEditor('viewid-387', 'old');
+  const blank = refreshEditor('viewid-1089', '');
+  const after = refreshEditor('viewid-1089', '羊肉粉');
+  const attempt = input(before, [focused, blank, after], {
+    selector: searchForm(before).input, text: '羊肉粉', replace: true,
+  });
+  await attempt.result;
+  assert.deepEqual(attempt.commands, [
+    ['uitest', 'uiInput', 'click', '526', '185'], selectAll, deleteSelection, typeQueryChinese,
+  ]);
+});
+
+test('an unrelated or renumbered field before clearing cannot receive even the first key', async () => {
+  const before = refreshEditor('viewid-387', 'old');
+  for (const changed of [
+    refreshEditor('viewid-388', 'old'),
+    refreshEditor('viewid-387', 'old', { accessibilityId: '2456', hashcode: '124:2456' }),
+  ]) {
+    const attempt = input(before, [changed], { selector: searchForm(before).input, text: '羊肉粉', replace: true });
+    await assert.rejects(attempt.result, /INPUT_TARGET_CHANGED|INPUT_FOCUS_UNCONFIRMED/);
+    assert.deepEqual(attempt.commands, []);
+    assert.deepEqual(attempt.unconfirmed(), []);
+  }
+});
+
+test('a recorded verified search can submit once after an ArkUI editor is renumbered', async () => {
+  const target = { platform: 'harmony', id: randomUUID() };
+  const steps = [{ action: 'verifiedSearch', query: '羊肉粉', firstResult: false, inApp: 'example.reviews' }];
+  const script = await compileScript({ platform: 'harmony', steps }, 'harmony');
+  const commands = [];
+  await withDevice(target, randomUUID(), async dispatch => {
+    const phone = new Harmony(target.id, dispatch);
+    // Simulate the result page. No real search or device connection.
+    const pages = [
+      refreshEditor('viewid-387', 'old'), refreshEditor('viewid-387', 'old'),
+      refreshEditor('viewid-1089', ''), refreshEditor('viewid-1089', '羊肉粉'),
+      refreshEditor('viewid-1089', '羊肉粉'),
+    ];
+    pages.at(-1).controls.push({
+      ...pages.at(-1).controls.at(-1), labels: ['暂无搜索结果'], bounds: { x: 200, y: 340, width: 300, height: 60 },
+    });
+    phone.snapshot = async () => pages[commands.length];
+    phone.screen.getLockState = async () => ({ power: 'awake', lock: 'unlocked' });
+    phone.isLocked = async () => false;
+    phone.shell = async (...args) => { commands.push(args); return 'No Error'; };
+    const result = await executeRound(phone, 'harmony:test', { script }, AbortSignal.timeout(5000));
+    assert.equal(result.status, 'succeeded', result.reason);
+  });
+  assert.deepEqual(commands, [selectAll, deleteSelection, typeQueryChinese, ['uitest', 'uiInput', 'click', '1064', '186']]);
+  assert.deepEqual(pending(target), []);
+});
+
+for (const text of ['羊肉粉', '']) {
+  test('an ArkUI search editor keeps native identity across ' + (text ? 'replacement' : 'clearing'), async () => {
+    const before = refreshEditor('viewid-387', '原有搜索词');
+    const blank = refreshEditor('viewid-1089', '');
+    const after = text ? refreshEditor('viewid-1090', text) : blank;
+    const { input: selector, field } = searchForm(before);
+    const attempt = input(before, [before, blank, after], { selector, text, replace: true });
+    await attempt.result;
+    assert.deepEqual(attempt.commands, [selectAll, deleteSelection, ...(text ? [typeQueryChinese] : [])]);
+    assert.ok(hasWrittenValue(before, after, field, undefined, text));
+    assert.deepEqual(attempt.unconfirmed(), []);
+  });
+}
+
+for (const [reason, field, owner] of [
+  ['a different native handle', { accessibilityId: '2456', hashcode: '124:2456' }],
+  ['a mismatched handle', { hashcode: '124:3000' }],
+  ['a missing handle', { accessibilityId: undefined, hashcode: undefined }],
+  ['a different role', { type: 'TextArea' }],
+  ['a moved field', { bounds: '[195,147][858,225]' }],
+  ['a semantic ID', { id: 'recipient' }],
+  ['a lost focus', { focused: 'false' }],
+  ['a disabled field', { enabled: 'false' }],
+  ['an autofilled value matching the requested text', { text: '羊肉粉' }],
+  ['a different page', {}, { pagePath: 'pages/Other' }],
+]) {
+  test('ArkUI never continues after clearing with ' + reason, async () => {
+    const before = refreshEditor('viewid-387', 'old');
+    const changed = refreshEditor('viewid-1089', '', field, owner);
+    const { input: selector } = searchForm(before);
+    const attempt = input(before, [before, changed], { selector, text: '羊肉粉', replace: true });
+    await assert.rejects(attempt.result, /ACTION_OUTCOME_UNKNOWN: FIELD_NOT_CLEARED/);
+    assert.deepEqual(attempt.commands, [selectAll, deleteSelection]);
+    assert.deepEqual(attempt.unconfirmed(), ['input']);
+  });
+}
 
 for (const [description, overrides] of [
   ['nonempty hidden container', { stack: { bounds: '[195,107][858,263]' } }],

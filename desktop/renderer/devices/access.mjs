@@ -4,7 +4,8 @@ export const blockedScreens = new Set(['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 
 
 export function preparation(s) {
   // Older services cannot distinguish a swipe-only screen from a passcode prompt.
-  if (s.blockedReason !== 'DEVICE_LOCKED') return;
+  if (s.blockedReason !== 'DEVICE_LOCKED' ||
+      (s.frame?.blockedReason && s.frame.blockedReason !== 'DEVICE_LOCKED')) return;
   const screen = s.frame?.screenState;
   const skills = s.frame?.availableSkills;
   if (Array.isArray(skills) && (!skills.includes('ensureDeviceReady') ||
@@ -43,8 +44,10 @@ export function label(ui, device) {
 }
 
 export function frameLifetime(frame) {
-  if (!frame?.observationTtlMs || !frame.observedAt) return Infinity;
-  return Date.parse(frame.observedAt) + frame.observationTtlMs - Date.now();
+  if (frame?.observationTtlMs === undefined) return Infinity;
+  const at = Date.parse(frame.observedAt);
+  if (!Number.isFinite(at) || !Number.isFinite(frame.observationTtlMs) || frame.observationTtlMs <= 0) return 0;
+  return at + frame.observationTtlMs - Date.now();
 }
 
 function canReadFrame(ui) {
@@ -59,13 +62,21 @@ function canReadFrame(ui) {
     !t.needsReview && !s.pendingActions.length &&
     !s.busy &&
     !s.active &&
-    frameLifetime(s.frame) > 0 &&
-    (s.frame.observationId || s.frame.gestureObservationId)
+    frameLifetime(s.frame) > 0
   );
 }
 
+export function actionObservation(ui, action) {
+  const s = ui.state();
+  if (!canReadFrame(ui) || s.blockedReason || s.frame.blockedReason) return;
+  if (s.frame.observationId) return s.frame.observationId;
+  if (action === 'tap' || action === 'swipe') return s.frame.gestureObservationId;
+  if (action === 'back' && ui.devices.some(d => d.id === ui.selected && ['android', 'harmony'].includes(d.platform)))
+    return s.frame.backObservationId;
+}
+
 export function canAct(ui) {
-  return canReadFrame(ui) && !ui.state().blockedReason && !ui.state().frame.blockedReason;
+  return !!actionObservation(ui, 'tap');
 }
 
 // A review refers to exactly the capture the user saw. A moving gesture
@@ -85,6 +96,10 @@ export function hasCurrentChatFrame(ui, run) {
   if (run.mode !== 'chat' || (run.status !== 'succeeded' && !review) || run.cleanupError ||
       s.reviewAfterRun || s.pendingActions.length || !canReadFrame(ui) || !final?.stable ||
       !frame?.observationId || frame.observationId !== final.observationId || !frame.observationTtlMs) return false;
+  // The phone may finish unlocking between the failed check and the
+  // terminal capture. Resolve the disagreement with a read-only refresh.
+  if (run.reason === 'DEVICE_LOCKED' && final.screenState?.power === 'awake' &&
+      final.screenState.lock === 'unlocked' && !final.blockedReason) return false;
   // Each verified capture has its own token. A delayed terminal event after
   // reconnecting must not suppress a refresh, even if the token is still valid.
   const age = Date.now() - Date.parse(frame.observedAt);

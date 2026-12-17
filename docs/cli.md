@@ -144,6 +144,8 @@ Use `--model-profile` to select a model configuration authorized by the host. Om
 
 For a model with a 1M context window, set `OMU_MODEL_CONTEXT_TOKENS=1000000` or add `"contextTokens": 1000000` to its profile or the desktop's `desktop-settings.json`. Restart the local service to apply the change. The service reserves 1,536 tokens for each reply and estimates input at three UTF-8 bytes per token. The provider enforces the actual limit. Without this setting, chat limits the estimated input to 128,000 bytes, including up to 64,000 bytes of earlier tool exchanges.
 
+When the provider reports a truncated reply, the service discards its tool calls. The next decision can use up to 3,072 reply tokens if space permits. With an explicit context window and an image, the normal limit stays in effect.
+
 The service budgets for the tool schemas and estimates image cost from the resized image dimensions. On dense screens, chat prioritizes controls matching the request, new labels, local text and recent notes. It omits lower-priority controls and their tool references together. If the screenshot cannot fit with the current request, chat switches to native controls and local text recognition.
 
 Chat selects English or Chinese instructions from the user dialogue. Each decision includes rules for the tools and evidence available in that turn. The user goal, screen content and workflow summaries stay outside the system instructions. A completed workflow can supply `lastSkill` evidence until another device action. A foreground app name alone only identifies the app.

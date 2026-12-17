@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { reason } from '../../execution/observation.js';
-import { checkDeviceLock, screenAvailable, uniqueSelector, type View } from '../../execution/step-model.js';
+import {
+  checkDeviceLock, sameBackCapture, screenAvailable, uniqueSelector, type CommandStep, type View,
+} from '../../execution/step-model.js';
 import { captureView } from '../../perception/capture.js';
 import { availableSkills, deviceSkills } from '../../skills/registry.js';
 import type { ArtifactStore } from '../../storage/artifact-store.js';
@@ -10,13 +12,15 @@ import type { LiveRun } from './contracts.js';
 type SavedObservation = { deviceId: string; at: number; expires: number; before: string; view: string };
 
 // Submission, acknowledgement and dispatch all validate the token against
-// the same device and expiry. Gesture frames never authorize acknowledgements.
+// the same device and expiry. Scoped frames never authorize acknowledgements.
 export function requireObservation(
-  db: RunData['db'], id: string, deviceId: string, after?: number, allowGesture = false,
+  db: RunData['db'], id: string, deviceId: string, after?: number, step?: CommandStep,
 ): SavedObservation {
   const row = db.prepare('SELECT * FROM service_observations WHERE id = ?').get(id) as
     unknown as SavedObservation | undefined;
-  if (!row || id.startsWith('reconcile-') || (id.startsWith('gesture-') && !allowGesture) ||
+  if (!row || id.startsWith('reconcile-') ||
+      (id.startsWith('gesture-') && step?.kind !== 'tap' && step?.kind !== 'swipe') ||
+      (id.startsWith('back-') && (step?.kind !== 'back' || step.selector)) ||
       row.deviceId !== deviceId || row.expires <= Date.now() ||
       (after !== undefined && row.at <= after)) {
     throw new ServiceError(409, 'STALE_OBSERVATION');
@@ -32,8 +36,8 @@ export class RunCaptures {
     private readonly reconcile: (run: LiveRun, evidence: string, observedAt: number) => void,
   ) {}
 
-  requireForStep(id: string, deviceId: string, gesture: boolean) {
-    return requireObservation(this.db, id, deviceId, undefined, gesture);
+  requireForStep(id: string, deviceId: string, step: CommandStep) {
+    return requireObservation(this.db, id, deviceId, undefined, step);
   }
 
   invalidate(id: string, deviceId: string) {
@@ -74,9 +78,12 @@ export class RunCaptures {
     const stable = !metadata.controlsChangedDuringCapture;
     const token = stable ? randomUUID() : undefined;
     const gestureToken = !stable && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
+    const backToken = !stable && !blockedReason &&
+      (platform === 'android' || platform === 'harmony') && sameBackCapture(before, view)
+      ? 'back-' + randomUUID() : undefined;
     const reconcile = request.kind === 'capture' && request.input.reconcilePendingActions === true &&
       before.windowIdentity === view.windowIdentity;
-    const evidence = token ?? gestureToken ?? (reconcile ? 'reconcile-' + randomUUID() : undefined);
+    const evidence = token ?? gestureToken ?? backToken ?? (reconcile ? 'reconcile-' + randomUUID() : undefined);
     const stripLayout = (observed: View) => JSON.stringify({
       ...observed, layout: undefined, commentOrigin: device.commentOrigin, blockedReason,
     });
@@ -85,8 +92,10 @@ export class RunCaptures {
     await this.artifacts.save(row.id, 'screenshot', 'image/png', image, {
       observationId: token, observedAt: metadata.observedAt,
     }, evidence ? () => {
-      this.db.prepare('INSERT INTO service_observations(id,deviceId,at,expires,before,view) VALUES(?,?,?,?,?,?)')
-        .run(evidence, row.deviceId, observedAt, expires, stripLayout(before), stripLayout(view));
+      const insert = this.db.prepare('INSERT INTO service_observations(id,deviceId,at,expires,before,view) VALUES(?,?,?,?,?,?)');
+      const values = [row.deviceId, observedAt, expires, stripLayout(before), stripLayout(view)];
+      insert.run(evidence, ...values);
+      if (backToken && backToken !== evidence) insert.run(backToken, ...values);
     } : undefined);
     if (reconcile && evidence && expires > Date.now()) {
       signal.throwIfAborted();
@@ -115,7 +124,7 @@ export class RunCaptures {
       result: {
         kind: 'capture', observedAt: metadata.observedAt, stable, blockedReason, screenState,
         availableSkills: availableSkills(skills),
-        observationId: token, gestureObservationId: gestureToken,
+        observationId: token, gestureObservationId: gestureToken, backObservationId: backToken,
         width: metadata.width, height: metadata.height, rotation: metadata.rotation,
         actionWidth: metadata.actionWidth, actionHeight: metadata.actionHeight, app: metadata.app, controls,
       },

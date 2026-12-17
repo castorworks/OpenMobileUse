@@ -22,9 +22,12 @@ If the workbench cannot reach the service, open settings and select **Diagnose s
 
 - **Display language** follows the system on first launch. Chinese system locales use Simplified Chinese, and other locales use English. Switch between English and 简体中文 under **Display language**. Changes take effect immediately and are saved automatically. Generated replies and execution details follow the language of the task instruction. Phone screens and recordings use the device's content.
 - **Service connection** defaults to an automatically configured local service. To connect to another service, select **Custom service** and enter its URL and access token. Remote services use HTTPS. You can also set `OMU_API_URL` and `OMU_API_TOKEN`. The workbench stores the token using the system credential store.
-- **Model configuration** lets you select a model offered by the service. When starting the local service, the workbench reuses model settings from the host or a previous workbench installation. If no model is configured, the service can use a locally installed Ollama model that supports tool calling. [Model configuration](cli.md#agent-navigation)
-- **Allow the model to request phone screenshots** is off by default. Enabling it lets the service send screenshots to the selected model when needed. The model configuration must accept image input.
+- **Local service settings** lets you configure the OpenAI-compatible base URL, model ID, API key and context window for a workbench-managed **Automatic local service**. Use HTTPS for remote APIs. HTTP is supported on loopback addresses. Leave all model fields blank to discover a local Ollama model that supports tool calling. The system encrypts the saved key. Leave the key blank to keep it for the same URL, or enter a new key when changing URLs.
+- **Chat model profile** selects a profile offered by the service. Use **Save settings** for workbench preferences alone. Host environment variables take precedence and the corresponding fields are read-only. With `OMU_MODEL_PROFILES`, each profile's `allowsImages` controls its screenshot permission. For custom connections and manually started services, [configure models](cli.md#agent-navigation) and restart the service on its host.
+- **Screenshots** require a model that accepts image input. In **Local service settings**, select **Allow the service to send screenshots to this model**. Then select **Allow the model to request phone screenshots** and click **Save and restart service**. The first option grants permission on the service. The second controls screenshot requests from the workbench. Both default to off. If you see `MODEL_IMAGES_FORBIDDEN`, check both settings or turn off screenshots for chat.
 - **Local platform tools** shows the available tools when connected to a local service. You can set up Android or select an installed SDK. For remote services, configure the SDK, HDC, Xcode, and iPhone signing on the device host. [Device setup](setup.md#device-setup)
+
+**Save and restart service** saves the local service settings and restarts the service if it confirms it is idle. The workbench reconnects and refreshes the model permissions. If the service is busy, it keeps running with its previous configuration. Click **Save and restart service** again after the tasks finish.
 
 ## Conversations and single-step controls
 
@@ -54,6 +57,18 @@ Opening a chat loads its latest 50 turns. Load older turns on demand and expand 
 
 If the service paused because it detected a locked phone, you can also reply “Unlocked” after unlocking the phone. The service checks the lock state again before resuming the original task.
 
+### Collect results in list order
+
+Try “Search for travel pillows, then collect the price, rating and two reviews for each of the first five products.” The workbench saves verified titles and attributes in list order. A review count or tag cannot satisfy a request for review text. Without an explicit number, each item needs at least one visible review. A truncated review provides only the visible excerpt. Sorting, filters and sign-in can change the order shown by the app.
+
+For a request for the first few results without extra filters, the workbench can save a page of results before visiting individual items. It checks that the order is stable across two readings and that the attributes belong to the same row as the title. It links review text to the verified item on its detail page. Duplicate attributes or a full set of details do not displace a valid review. When the layout is unclear, the workbench tries other reading methods and leaves unverified fields pending.
+
+If the model stops early, the workbench checks for missing items and continues within the remaining time. If a time or retry limit pauses collection, the workbench saves progress. Select **Continue task** to read the phone again, even if the preview has expired. When an app requires sign-in or verification, complete it on the phone and continue in the same chat. Keep passwords and codes out of chat.
+
+On HarmonyOS and Android, **Back** may remain available when only passive content in a small carousel changed. The service checks the page again before going back. A Back-only observation cannot authorize a tap, text input, swipe or acknowledgement.
+
+When replacing text on HarmonyOS or iOS, the service may need to clear the field first. If it cannot confirm that the original field still has focus or detects that autofill has repopulated it, the service stops before sending the new text. Check the field on the phone. The old text may already be gone.
+
 If the phone loses an action receipt, the workbench blocks further actions on that device. Check what happened on the phone. Once the preview is stable, select **I checked** for the action and time shown in the right panel. Review each pending action separately. Refreshing the preview leaves pending actions in place. Confirming a review accepts the current state without repeating the action or declaring it successful.
 
 For a consequential action such as sending a message or placing an order, check the result in the app before proceeding. When a result is uncertain, the workbench may withhold **Continue task** or the service may ask for a new instruction. Specify only the remaining work to avoid repeating an action.
@@ -62,7 +77,9 @@ For a consequential action such as sending a message or placing an order, check 
 
 On supported Android and HarmonyOS devices, the service can recognize a sleeping display or a lock screen that only needs an upward swipe. Under **Manual controls**, select **Wake screen**, **Swipe to unlock**, or **Wake and swipe up**, depending on the phone's state. The workbench checks the result and refreshes the preview. This action stays out of chat recordings.
 
-Starting a chat task, script, or skill also prepares a supported phone automatically. Selecting a device, running diagnostics, and refreshing the preview leave the lock screen in place. Ordinary manual controls become available once the workbench confirms a usable screen.
+Starting a chat task, script, or skill prepares a supported phone automatically. If it falls asleep during screen recognition or model processing, the service checks the lock type again. For a confirmed sleeping display or swipe-only lock, the service wakes the screen or swipes as needed and checks the current page and target before proceeding. It neither repeats actions already dispatched nor records the screen preparation in the script. For an older chat paused by a swipe-only lock, select **Continue task** to have the service check the phone again.
+
+Selecting a device, running diagnostics, refreshing the preview and observation-only requests leave the lock screen in place. Ordinary manual controls still require a usable current screen.
 
 If the phone requests a PIN, pattern, or biometric check, complete it on the phone and select **Refresh screen**. Follow the same steps for a locked iPhone or when an older service cannot identify the lock type. If a sensitive screen appears, use the phone to navigate away from it before refreshing. If a chat paused for your help, reply “continue” in that chat.
 

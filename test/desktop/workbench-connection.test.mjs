@@ -13,7 +13,10 @@ const autoAddress = 'http://127.0.0.1:20210';
 const nextAddress = 'http://127.0.0.1:20211';
 const autoToken = 'local-fixture-token';
 const manualToken = 'manual-fixture-token';
-const privateKeys = ['OMU_STATE_DIR', 'OMU_API_URL', 'OMU_API_TOKEN'];
+const privateKeys = [
+  'OMU_STATE_DIR', 'OMU_API_URL', 'OMU_API_TOKEN', 'OMU_MODEL', 'OMU_MODEL_BASE_URL', 'OMU_MODEL_KEY_ENV',
+  'OMU_MODEL_CONTEXT_TOKENS', 'OMU_ALLOW_MODEL_IMAGES', 'OMU_MODEL_PROFILES', 'DEEPSEEK_API_KEY',
+];
 const tokenStore = {
   async encryptStringAsync(value) { return Buffer.from(Array.from(Buffer.from(value), (byte) => byte ^ 73)); },
   async decryptStringAsync(value) { return { result: Buffer.from(value.map((byte) => byte ^ 73)).toString() }; },
@@ -22,9 +25,8 @@ const tokenStore = {
 async function settingsDir(t) {
   const directory = await mkdtemp(join(tmpdir(), 'omu-workbench-connection-'));
   const previous = Object.fromEntries(privateKeys.map((key) => [key, process.env[key]]));
+  for (const key of privateKeys) delete process.env[key];
   process.env.OMU_STATE_DIR = directory;
-  delete process.env.OMU_API_URL;
-  delete process.env.OMU_API_TOKEN;
   t.after(async () => {
     for (const key of privateKeys) {
       if (previous[key] === undefined) delete process.env[key];
@@ -123,6 +125,87 @@ test('Explicit environment and previously saved addresses remain manual, includi
   assert.equal(bench.config().mode, 'custom');
   assert.equal(bench.config().connectionStatus, 'online');
   assert.equal(bench.config().serviceWarning, undefined);
+  await assert.rejects(bench.serviceSettings(), /LOCAL_SERVICE_NOT_MANAGED/);
+  for (const mode of ['local', 'custom'])
+    await assert.rejects(bench.saveSettings({ mode, service: {} }), /LOCAL_SERVICE_NOT_MANAGED/);
+  assert.equal(bench.config().mode, 'custom');
+});
+
+test('a busy settings restart keeps the current client and permissions until a successful retry', async t => {
+  const { directory } = await settingsDir(t);
+  const phases = [];
+  let busy = true;
+  const original = {
+    baseURL: autoAddress, token: autoToken, stateDirectory: join(directory, 'api'), instanceId: 'first',
+    capabilities: { ...serviceVersion, desktopManaged: true, modelProfiles: [{ id: 'ollama', allowsImages: false }] },
+  };
+  const bench = new Workbench(event => phases.push(event), {
+    secure: tokenStore,
+    ensureLocalService: async () => original,
+    async restartLocalService(prefs, { instanceId, beforeRestart, onRestart }) {
+      assert.equal(instanceId, original.instanceId);
+      await beforeRestart();
+      if (busy) throw Error('LOCAL_SERVICE_BUSY');
+      onRestart();
+      return {
+        ...original, instanceId: 'second', baseURL: nextAddress,
+        capabilities: { ...original.capabilities, modelProfiles: [{ id: 'default', allowsImages: true }] },
+      };
+    },
+  });
+  t.after(() => bench.shutdown());
+  await bench.preferences.load();
+  await bench.ensureConnection();
+  await bench.saveSettings({ mode: 'local', model: 'ollama' });
+  const previous = bench.context().api;
+  phases.length = 0;
+  const service = { endpoint: 'https://models.example/v1', model: 'vision', allowImages: true };
+  const settings = { mode: 'local', model: 'ollama', useImages: true, service };
+  await assert.rejects(bench.saveSettings({ ...settings, service: { ...service, endpoint: '' } }), /INVALID_MODEL_SETTINGS/);
+  assert.equal((await bench.serviceSettings()).model, '');
+  const attempt = bench.saveSettings(settings);
+  await assert.rejects(bench.saveSettings(settings), /^Error: LOCAL_SERVICE_BUSY$/);
+  await assert.rejects(attempt, /SERVICE_SETTINGS_SAVED_BUSY/);
+  assert.equal((await bench.serviceSettings()).model, service.model);
+  assert.equal(bench.context().api, previous);
+  assert.equal(bench.config().useImages, false);
+  assert.equal(bench.config().model, 'ollama');
+  assert.deepEqual(phases, []);
+  busy = false;
+  const updated = await bench.saveSettings(settings);
+  assert.equal(updated.useImages, true);
+  assert.equal(updated.model, '');
+  assert.equal(updated.endpoint, nextAddress);
+  assert.notEqual(bench.context().api, previous);
+  assert.deepEqual(phases.map(event => event.config.connectionStatus), ['connecting', 'online']);
+  assert.equal(phases.at(-1).reconnected, true);
+  assert.equal(phases.at(-1).config.useImages, true);
+});
+
+test('a discovered model without vision cannot enable screenshots after a restart', async t => {
+  const { directory } = await settingsDir(t);
+  const service = {
+    baseURL: autoAddress, token: autoToken, stateDirectory: join(directory, 'api'),
+    capabilities: { ...serviceVersion, desktopManaged: true, modelProfiles: [{ id: 'ollama', allowsImages: false }] },
+  };
+  const bench = new Workbench(() => {}, {
+    secure: tokenStore,
+    ensureLocalService: async () => service,
+    async restartLocalService(_prefs, { beforeRestart, onRestart }) {
+      await beforeRestart();
+      onRestart();
+      return { ...service, baseURL: nextAddress };
+    },
+  });
+  t.after(() => bench.shutdown());
+  await bench.preferences.load();
+  const updated = await bench.saveSettings({
+    mode: 'local', model: '', useImages: true, service: { endpoint: '', model: '', allowImages: true },
+  });
+  assert.equal((await bench.serviceSettings()).allowImages, true);
+  assert.equal(updated.useImages, false);
+  await bench.preferences.load();
+  assert.equal(bench.config().useImages, false);
 });
 
 test('Automatic services report build skew without disconnecting, and clear the warning after an upgrade', async t => {

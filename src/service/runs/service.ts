@@ -262,7 +262,7 @@ export class RunService {
                 controller.abort(Error('RUN_TIMEOUT'));
               }, timeout);
               expiry.unref();
-              return this.openAndExecute(row, request, job, principal, target, dispatch, signal);
+              return this.openAndExecute({ ...row, deadlineAt: deadline }, request, job, principal, target, dispatch, signal);
             });
             break;
           } catch (error) {

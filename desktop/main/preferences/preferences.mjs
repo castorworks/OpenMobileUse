@@ -188,34 +188,39 @@ export class Preferences {
     });
   }
 
-  configureLocal({ baseURL, token, stateDirectory }, signal) {
+  configureLocal({ baseURL, token, stateDirectory }, signal, settings) {
     const endpoint = endpointURL(baseURL);
     if (!localEndpoint(endpoint) || typeof token !== 'string' || !token || /[^!-~]/.test(token))
       throw Error('INVALID_LOCAL_SERVICE_CONNECTION');
     return this.queue(async () => {
       signal?.throwIfAborted();
       if (this.mode !== 'local') return;
-      if (this.saved.local?.endpoint === endpoint &&
+      if (!settings && this.saved.local?.endpoint === endpoint &&
           this.saved.local.stateDirectory === stateDirectory &&
           this.connections.local.savedToken === token) return;
-      const { model, useImages } = this.connections.local;
+      const { model, useImages } = settings ?? this.connections.local;
       await this.persist('local', { endpoint, model, useImages, token, stateDirectory }, signal);
     });
   }
 
-  save({ mode = 'custom', endpoint = '', model = '', key = '', useImages = false }) {
+  validate({ mode = 'custom', endpoint = '', model = '', key = '', useImages = false }) {
     if (
       !modes.has(mode) || [endpoint, model, key].some((s) => typeof s !== 'string') ||
       endpoint.length > 2048 || model.length > 200 || key.length > 4096 ||
       typeof useImages !== 'boolean' || /[^!-~]/.test(key.trim())
     ) throw Error('INVALID_SETTINGS');
+    return { mode, endpoint, model: model.trim(), key: key.trim(), useImages };
+  }
+
+  save(options) {
+    const { mode, endpoint, model, key, useImages } = this.validate(options);
     return this.queue(async () => {
       const current = this.connections[mode];
       const normalized = mode === 'local' ? current.endpoint : endpointURL(endpoint.trim());
-      const suppliedToken = mode === 'custom' ? key.trim() : '';
+      const suppliedToken = mode === 'custom' ? key : '';
       const token = suppliedToken || (normalized === current.endpoint ? current.token : undefined);
       await this.persist(mode, {
-        endpoint: normalized, token, model: model.trim(), useImages, stateDirectory: current.stateDirectory,
+        endpoint: normalized, token, model, useImages, stateDirectory: current.stateDirectory,
       });
       return this.config();
     });

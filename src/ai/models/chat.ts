@@ -1,10 +1,11 @@
-import type { Decide, Reply, Tool } from '../loop/protocol.js';
+import type { Decide, Message, Reply, Tool } from '../loop/protocol.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export type ModelProfile = { id: string; allowsImages?: boolean; config: ReturnType<typeof modelConfig> };
 
 const deepseek = 'https://api.deepseek.com';
 const maxReplyTokens = 1536;
+const recoveryReplyTokens = 2 * maxReplyTokens;
 export function modelConfig(
   options: { baseURL?: string; model?: string; apiKeyEnv?: string; contextTokens?: number },
   env = process.env,
@@ -103,6 +104,15 @@ function chatToolSchemas(tools: Tool[]) {
   });
 }
 
+// Spend only the unused part of this observation's input allowance. Images
+// arrive here without the tile dimensions used by the prompt budgeter.
+function recoveryBudget(messages: Message[], tools: Tool[], contextBytes?: number) {
+  if (contextBytes === undefined) return recoveryReplyTokens;
+  if (messages.some(m => Array.isArray(m.content))) return maxReplyTokens;
+  const spare = contextBytes - Buffer.byteLength(JSON.stringify([messages, tools]));
+  return Math.min(recoveryReplyTokens, maxReplyTokens + Math.max(0, Math.floor(spare / 3)));
+}
+
 export function chatClient(
   config: ReturnType<typeof modelConfig> & { requestTimeoutMs?: number | ((bytes: number) => number); maxRetries?: number },
   transport: typeof fetch = fetch,
@@ -111,13 +121,18 @@ export function chatClient(
   allowText = false,
 ): Decide {
   const maxRetries = config.maxRetries ?? 2;
+  let truncated = false;
   const decide: Decide = async (messages, tools, deadline, count, options) => {
+    // The host reobserves the phone before retrying. Never retry a truncated
+    // action here or add it to history, even if its arguments look complete.
+    const maxTokens = truncated ? recoveryBudget(messages, tools, decide.contextBytes) : maxReplyTokens;
+    truncated = false;
     const body = JSON.stringify({
       model: config.model,
       messages,
       tools: options?.observationIdInInput ? chatToolSchemas(tools) : tools,
       stream: false,
-      max_tokens: maxReplyTokens,
+      max_tokens: maxTokens,
     });
     const requestTimeoutMs = typeof config.requestTimeoutMs === 'function'
       ? config.requestTimeoutMs(Buffer.byteLength(body)) : config.requestTimeoutMs;
@@ -157,7 +172,13 @@ export function chatClient(
         } catch {
           throw new Error('MODEL_INVALID_JSON');
         }
-        const reply = parseReply(parsed, allowText);
+        let reply: Reply;
+        try {
+          reply = parseReply(parsed, allowText);
+        } catch (error) {
+          truncated = error instanceof Error && error.message === 'MODEL_REPLY_TRUNCATED';
+          throw error;
+        }
         if (typeof parsed.model === 'string' && /^[a-zA-Z0-9._:/-]{1,160}$/.test(parsed.model))
           onServedModel?.(parsed.model);
         return reply;

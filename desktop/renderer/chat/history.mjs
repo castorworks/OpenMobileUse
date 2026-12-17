@@ -3,6 +3,7 @@ import { element } from '../components/dom.mjs';
 import { renderButtons } from '../components/buttons.mjs';
 import { runActive } from '../state.mjs';
 import { updateTurn } from './timeline.mjs';
+import { awaitingReply } from './continuation.mjs';
 
 export function createHistory(ui, { message }) {
   const { $, api, state } = ui;
@@ -152,7 +153,7 @@ export function createHistory(ui, { message }) {
     const last = turns.at(-1);
     $('prompt').placeholder = s.active
       ? t('draftNextMessage')
-      : last?.replyRequested
+      : awaitingReply(last)
         ? t('promptReply')
         : last
           ? t('continueChat')

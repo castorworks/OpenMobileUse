@@ -3,8 +3,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { isDeepStrictEqual } from 'node:util';
 import type { Platform } from '../devices/types.js';
 import type { Checkpoint } from '../ai/conversation/continuation.js';
+import { ConversationGoals } from '../ai/conversation/goals.js';
 import { maxScriptSteps } from '../automation/scripts/document.js';
 import { bundledScripts } from '../paths.js';
 
@@ -505,12 +507,55 @@ export class ApiData {
     if (!changed.changes) throw new ApiError(409, 'CONVERSATION_BUSY');
   }
 
+  // Older chat workers saved review=true before the driver's preflight.
+  // Only a first, native Back interrupted by an ordinary lock has a receipt
+  // that rules out dispatch here. Missing or expired service data is unsafe.
+  private lockedBeforeBack(item: Conversation, runId: string, turn: number, state: Checkpoint) {
+    if (state.collection || item.platform === 'ios' || state.review !== true || state.lastAction !== undefined ||
+        !isDeepStrictEqual(state.attempted, []) || !isDeepStrictEqual(state.notes, []) || !state.goals) return false;
+    const plan = new ConversationGoals(state.request, item.platform);
+    const initial = plan.snapshot();
+    if (!plan.allowAutomaticRows || !initial?.collection || initial.remaining.length !== 2 ||
+        state.goals.collectionApp?.name !== plan.collectionAppName ||
+        !isDeepStrictEqual({ ...initial, collectionApp: undefined }, { ...state.goals, collectionApp: undefined }))
+      return false;
+    if (this.db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='table'
+        AND name IN ('service_runs','service_events','service_confirmed_steps')`).get()?.n !== 3) return false;
+    const run = this.db.prepare(`
+      SELECT request, result, lastEventId FROM service_runs WHERE id=? AND conversationId=? AND deviceId=? AND owner=?
+        AND kind='chat' AND status='needs_review' AND reason='DEVICE_LOCKED' AND cancelRequestedAt IS NULL
+        AND cleanupError IS NULL AND NOT EXISTS (SELECT 1 FROM service_confirmed_steps WHERE runId=service_runs.id)
+    `).get(runId, item.id, item.device_id, item.owner);
+    if (!run) return false;
+    try {
+      const request = JSON.parse(String(run.request)), result = JSON.parse(String(run.result));
+      const frame = result?.frame, screen = frame?.screenState, skills = frame?.availableSkills;
+      if (request?.kind !== 'chat' || request.input?.record === false || request.input?.message !== state.request ||
+          result?.kind !== 'chat' || result.conversationId !== item.id || result.turn !== turn ||
+          result.confirmedStepCount !== 0 || frame?.blockedReason !== 'DEVICE_LOCKED' || !frame.stable ||
+          !Array.isArray(frame.controls) || frame.controls.some((c: Json) => c.secret || c.editable) ||
+          screen?.lock !== 'swipe' || !['awake', 'asleep'].includes(screen.power) ||
+          !Array.isArray(skills) || !skills.includes('ensureDeviceReady') || !skills.includes('dismissLockScreen') ||
+          (screen.power === 'asleep' && !skills.includes('wakeScreen'))) return false;
+      let sequence = 0, blocked = false;
+      for (const event of this.db.prepare('SELECT * FROM service_events WHERE runId=? ORDER BY sequence').iterate(runId)) {
+        if (event.sequence !== ++sequence || event.type === 'step.result') return false;
+        if (event.type !== 'run.progress') continue;
+        const data = JSON.parse(String(event.data));
+        if (blocked) return false;
+        if (data.name === 'back' && data.status === 'DEVICE_LOCKED') blocked = true;
+        else if (data.status !== 'observed' && !(data.name === 'activity' && data.status === undefined)) return false;
+      }
+      return blocked && sequence === run.lastEventId;
+    } catch { return false; }
+  }
+
   previousCheckpoint(grant: Grant, id: string, turn: number): Checkpoint | undefined {
-    this.conversationRow(grant, id);
+    const item = this.conversationRow(grant, id);
     // Manual actions may occur between the paused chat and its continuation.
     // Never skip over a newer user request, even if it has no checkpoint.
     const row = this.db.prepare(`
-      SELECT m.content,t.status,t.reason,c.body FROM api_messages m
+      SELECT m.content,m.run_id,m.turn,t.status,t.reason,c.body FROM api_messages m
       JOIN api_turns t ON m.run_id=t.run_id
       LEFT JOIN api_checkpoints c ON c.conversation_id=m.conversation_id AND c.run_id=m.run_id
       WHERE m.conversation_id=? AND m.turn<? AND m.role='user' ORDER BY m.turn DESC LIMIT 1
@@ -518,8 +563,17 @@ export class ApiData {
     if (!row || row.status === 'succeeded') return;
     if (['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'ACTION_NOT_AUTHORIZED', 'RESUME_REVIEW_REQUIRED']
       .includes(String(row.reason))) return { request: String(row.content), review: true };
-    if (row.status !== 'needs_review' && row.status !== 'cancelled' && row.reason !== 'RUN_INTERRUPTED') return;
-    if (row.body) return JSON.parse(String(row.body)) as Checkpoint;
+    // A hard service timeout can race the final turn deadline. Preserve the
+    // same review gate as interruption, including a missing/in-flight snapshot.
+    if (row.status !== 'needs_review' && row.status !== 'cancelled' &&
+        row.reason !== 'RUN_INTERRUPTED' && row.reason !== 'RUN_TIMEOUT') return;
+    if (row.body) {
+      const state = JSON.parse(String(row.body)) as Checkpoint;
+      if (row.status === 'needs_review' && row.reason === 'DEVICE_LOCKED' && row.turn === turn - 1 &&
+          row.content === state.request && this.lockedBeforeBack(item, String(row.run_id), row.turn, state))
+        return { ...state, review: false };
+      return state;
+    }
     // Preparation can pause before the first observation.
     if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(String(row.reason)))
       return { request: String(row.content) };

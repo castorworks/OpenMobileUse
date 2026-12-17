@@ -13,6 +13,11 @@ async function smoke() {
   const calls = [];
   const errors = [];
   let scans = 0, captures = 0;
+  let service = {
+    endpoint: 'https://example.com/v1', model: 'model-a', hasKey: true, allowImages: false,
+    modelFromEnv: false, imagesFromEnv: false, contextFromEnv: false, profilesFromEnv: false,
+  };
+  const modelProfiles = () => [{ id: 'default', allowsImages: service.allowImages }];
   const frame = () => ({
     image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     observedAt: new Date().toISOString(), controls: [], observationId: 'token',
@@ -24,10 +29,20 @@ async function smoke() {
       mode: 'local', language: 'en', local: true, connectionStatus: 'online', serviceWarning: 'SERVICE_BUILD_MISMATCH',
     }),
     setLanguage: language => ({ language }),
+    serviceSettings: () => service,
+    saveSettings(settings) {
+      assert.equal(settings.mode, 'local');
+      assert.equal(settings.useImages, true);
+      assert.deepEqual(settings.service, {
+        endpoint: service.endpoint, model: 'model-b', contextTokens: 8192, key: '', clearKey: false, allowImages: true,
+      });
+      service = { ...service, model: 'model-b', contextTokens: 8192, allowImages: true };
+      return { mode: 'local', local: true, modelProfiles: modelProfiles(), useImages: true, connectionStatus: 'online' };
+    },
     assertLocalHost() {},
     devices: () => ({
       devices: scans++ ? [{ id: 'phone', model: 'Fixture', available: true, platform: 'harmony' }] : [],
-      unavailable: [],
+      unavailable: [], modelProfiles: modelProfiles(),
     }),
     history: () => ({ history: [
       { id: 'script', mode: 'script', title: 'Example', status: 'succeeded', summaryOnly: true },
@@ -153,12 +168,36 @@ async function smoke() {
   `);
   await evaluate("$('model-settings').click()");
   await check("$('dialog').open && !$('model-content').hidden && $('platforms').children.length === 2");
+  await check("!$('service-editor').hidden && $('service-model').value === 'model-a' && !$('service-key').value");
+  await evaluate("$('use-images').click()");
+  await check("$('save-key').disabled && $('save-restart').disabled && $('images-hint').dataset.tone === 'warning'");
+  await evaluate(`
+    $('service-images').click();
+    $('service-model').value = 'model-b';
+    $('service-context').value = '8192';
+    $('service-context').dispatchEvent(new Event('input', { bubbles: true }));
+  `);
+  await check("$('save-key').hidden && !$('save-restart').disabled");
   await evaluate("$('display-language').value = 'zh-CN'; $('display-language').dispatchEvent(new Event('change'))");
   await check(`
     $('dialog-title').textContent === '工作台设置' &&
+    $('service-model').value === 'model-b' && $('save-restart').textContent === '保存并重启服务' &&
+    $('dialog').scrollWidth <= $('dialog').clientWidth &&
     $('script-list').querySelector('[data-skill-id="omu.open-settings"] h3').textContent === '打开设置' &&
     $('script-list').querySelector('[data-skill-id="omu.bluetooth"] h3').textContent === '查看蓝牙页面并返回设置'
   `);
+  await evaluate("$('save-restart').click()");
+  await check(`
+    $('settings-status').dataset.tone === 'success' && $('use-images').checked &&
+    $('service-images').checked && !$('save-key').hidden && !$('save-key').disabled
+  `);
+  assert.equal(calls.filter(name => name === 'saveSettings').length, 1);
+  await evaluate(`
+    $('service-key').value = 'discard-me';
+    $('connection-mode').value = 'custom';
+    $('connection-mode').dispatchEvent(new Event('change'));
+  `);
+  await check("$('service-settings').hidden && $('save-restart').hidden && !$('service-key').value");
   await evaluate("$('display-language').value = 'en'; $('display-language').dispatchEvent(new Event('change'))");
   await check("document.documentElement.lang === 'en' && !$('display-language').disabled");
   await evaluate("$('dialog').querySelector('.dialog-close').click()");

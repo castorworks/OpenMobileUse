@@ -1,6 +1,9 @@
 import { verifyForeground } from '../../execution/executor.js';
-import type { Control, LaunchStep } from '../types.js';
+import { readObservation } from '../../execution/observation.js';
+import { hasWrittenValue, screenAvailable } from '../../execution/step-model.js';
+import type { Control, LaunchStep, View } from '../types.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
+import { nodeXPath } from '../../perception/layout/native.js';
 import { AppiumError, elementKey, request } from '../appium/protocol.js';
 import type { AppiumSession, DeviceProbes, WebDriverOptions } from '../appium/session.js';
 import { IOSScreen } from './screen.js';
@@ -65,9 +68,7 @@ export class IOSAdapter {
     return app;
   }
 
-  async resolveFocus(controls: Control[]) {
-    if (!controls.some(n => n.editable && n.enabled) || controls.some(n => n.secret || (n.editable && n.focused))) return;
-    // WDA omits keyboard focus from iOS XML. Resolve its active element against the same tree.
+  private async activeURL() {
     let active: Record<string, string> | null = null;
     try {
       active = await request(this.session.url + '/element/active', 'GET');
@@ -79,8 +80,14 @@ export class IOSAdapter {
             /no such element|could not be located|unable to find/i.test(e.message)));
       if (!noActiveElement) throw e;
     }
-    if (active?.[elementKey]) {
-      const base = this.session.url + '/element/' + encodeURIComponent(active[elementKey]);
+    if (active?.[elementKey]) return this.session.url + '/element/' + encodeURIComponent(active[elementKey]);
+  }
+
+  async resolveFocus(controls: Control[]) {
+    if (!controls.some(n => n.editable && n.enabled) || controls.some(n => n.secret || (n.editable && n.focused))) return;
+    // WDA omits keyboard focus from iOS XML. Resolve its active element against the same tree.
+    const base = await this.activeURL();
+    if (base) {
       // A wrapper, a secure field and its replacement can occupy the same
       // rectangle. Geometry alone cannot identify the keyboard owner.
       const role = await request<string>(base + '/attribute/type', 'GET');
@@ -103,15 +110,33 @@ export class IOSAdapter {
     return raw === (await request(url + '/attribute/placeholderValue', 'GET')) ? '' : raw;
   }
 
-  async writeValue(url: string, expected: string, clear: boolean, signal?: AbortSignal) {
-    if (clear) {
-      await request(url + '/clear', 'POST', {});
-      signal?.throwIfAborted();
-      if (expected) await this.device.checkLock();
-    }
-    signal?.throwIfAborted();
-    if (expected)
-      await request(url + '/value', 'POST', { text: expected, value: Array.from(expected) });
+  clearValue(url: string) {
+    return request(url + '/clear', 'POST', {});
+  }
+
+  // Clearing a non-empty editor can rebuild it, change focus or trigger autofill.
+  // Reacquire only an unambiguous, empty keyboard owner before typing once.
+  async clearedEditor(url: string, view: View, field: Control, signal?: AbortSignal) {
+    const fresh = await readObservation(this.device.snapshot, signal);
+    screenAvailable(fresh);
+    const [target, other] = fresh.controls.filter(n => n.editable && n.focused);
+    if (!target?.enabled || other || target.id !== field.id || target.role !== field.role ||
+        fresh.window !== view.window || !hasWrittenValue(view, fresh, field, undefined, ''))
+      throw Error('FIELD_NOT_CLEARED');
+
+    const locator = nodeXPath('ios', fresh.app, target);
+    const live = await this.session.elementURL({ using: 'xpath', value: locator });
+    // Geometry alone never authorizes typing into a different WDA handle.
+    if (live !== url && (!field.id || field.id === field.value || locator !== nodeXPath('ios', view.app, field)))
+      throw Error('FIELD_NOT_CLEARED');
+    if (await this.readValue(live) !== '' || await this.activeURL() !== live ||
+        await this.device.foregroundApp() !== view.app)
+      throw Error('FIELD_NOT_CLEARED');
+    return live;
+  }
+
+  async writeValue(url: string, expected: string) {
+    await request(url + '/value', 'POST', { text: expected, value: Array.from(expected) });
   }
 
   escape() {

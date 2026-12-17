@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { recordStep } from '../../../dist/automation/recording/step.js';
 import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
+import { pending, withDevice } from '../../../dist/devices/session.js';
 import { resolveControl, screenAvailable, uniqueSelector } from '../../../dist/execution/step-model.js';
 import { layoutTree, nodeXPath, parseXmlLayout, xmlControls } from '../../../dist/perception/layout/native.js';
 
 const app = 'example.search';
-const element = { 'element-6066-11e4-a52e-4f735466cecf': 'query' };
+const element = handle => ({ 'element-6066-11e4-a52e-4f735466cecf': handle });
 const appium = createRequire(createRequire(import.meta.url).resolve('appium-uiautomator2-driver/package.json'));
 const { select } = createRequire(appium.resolve('appium-chromedriver/package.json'))('xpath');
 const android = (attrs, role = 'android.view.View') =>
@@ -91,17 +96,23 @@ test('password metadata overrides ACTION_SET_TEXT and secure fields do not suppl
   }
 });
 
-async function editor(t, platform, hint = '搜索商家') {
-  const state = { value: '', writes: [], activeRole: 'XCUIElementTypeSearchField', stale: false };
+async function editor(t, platform, hint = '搜索商家', dispatch = async (_, act) => act()) {
+  const state = { app, value: '', name: '', handle: 'query', writes: [], commands: [],
+    activeRole: 'XCUIElementTypeSearchField', stale: false };
   const layout = () => view(platform, [platform === 'ios'
-    ? ios(`placeholderValue="${hint}" value="${state.value || hint}"`)
+    ? ios(`name="${state.name}" placeholderValue="${hint}" value="${state.value || hint}"`)
     : android(`hint="${hint}" text="${state.value || hint}" showing-hint="${!state.value}"
         focused="true" actions="ACTION_FOCUS,ACTION_SET_TEXT"`)]).layout;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url).pathname.replace(/^.*\/session\/test/, '');
     const body = options.body && JSON.parse(options.body);
     const result = value => Response.json({ value });
-    switch (body?.script || path) {
+    const handle = /^\/element\/([^/]+)\//.exec(path)?.[1];
+    if (/\/element\/[^/]+\/(clear|value)$/.test(path) || body?.script === 'mobile: replaceElementValue')
+      state.commands.push(body?.script || path);
+    if (handle && handle !== state.handle && handle !== state.activeHandle)
+      return result({ error: 'stale element reference' });
+    switch (body?.script || path.replace(/^\/element\/[^/]+\//, '/element/query/')) {
       case '/session':
         if (platform === 'android')
           assert.equal(body.capabilities.alwaysMatch['appium:settings[includeA11yActionsInPageSource]'], true);
@@ -109,33 +120,114 @@ async function editor(t, platform, hint = '搜索商家') {
       case '/source': return result(layout());
       case '/rotation': return result({ z: 0 });
       case '/window/rect': return result({ width: 320, height: 640 });
-      case 'mobile: activeAppInfo': return result({ bundleId: app });
+      case 'mobile: activeAppInfo': return result({ bundleId: state.app });
       case 'mobile: getCurrentPackage': return result(app);
       case 'mobile: getCurrentActivity': return result('search');
       case 'mobile: isLocked': return result(false);
-      case '/element/active': return result(element);
+      case '/element/active': return result(element(state.activeHandle || state.handle));
       case '/element/query/attribute/type': return result(state.activeRole);
       case '/element/query/rect': return result({ x: 10, y: 20, width: 240, height: 40 });
-      case '/elements': return result(select(body.value, parseXmlLayout(layout())).map(() => element));
+      case '/elements': return result(select(body.value, parseXmlLayout(layout())).map(() => element(state.handle)));
       case '/element/query/attribute/showing-hint': return result(String(!state.value));
       case '/element/query/attribute/placeholderValue': return result(hint);
       case '/element/query/attribute/text':
       case '/element/query/attribute/value':
         if (state.stale && state.writes.length) return result({ error: 'stale element reference' });
-        return result(state.value || hint);
-      case '/element/query/clear': state.value = ''; return result(null);
+        return result(state.liveValue || state.value || hint);
+      case '/element/query/clear':
+        state.value = '';
+        state.afterClear?.();
+        return result(null);
       case '/element/query/value':
       case 'mobile: replaceElementValue':
-        state.value = (body.args?.[0] || body).text;
+        state.value = body.args ? body.args[0].text : state.value + body.text;
         state.writes.push(state.value);
         return result(null);
       default: assert.fail('Unexpected driver request ' + path);
     }
   });
-  const phone = await WebDriver.open(platform, 'test', async (_, act) => act(), 'foreground');
+  const phone = await WebDriver.open(platform, 'test', dispatch, 'foreground');
   t.mock.method(phone.screen, 'getLockState', async () => ({ power: 'awake', lock: 'unlocked' }));
   return { phone, state };
 }
+
+async function replace(phone, text = '羊肉粉') {
+  const before = await phone.snapshot();
+  const field = resolveControl(before, {}, true);
+  await phone.perform({ kind: 'input', selector: uniqueSelector(before, field) ?? {}, text, replace: true }, before, field);
+}
+
+test('Android replaces a non-empty field in a single command without clearing it first', async t => {
+  const { phone, state } = await editor(t, 'android');
+  state.value = '原查询';
+  await replace(phone);
+  assert.deepEqual(state.commands, ['mobile: replaceElementValue']);
+  assert.deepEqual(state.writes, ['羊肉粉']);
+});
+
+test('iOS does not clear a verified empty field when replacing a placeholder', async t => {
+  const { phone, state } = await editor(t, 'ios');
+  await replace(phone, '');
+  assert.deepEqual(state.commands, []);
+  await replace(phone);
+  assert.deepEqual(state.commands, ['/element/query/value']);
+  assert.deepEqual(state.writes, ['羊肉粉']);
+});
+
+test('iOS reacquires the same named editor after clear and uses its new handle once', async t => {
+  const { phone, state } = await editor(t, 'ios');
+  state.name = 'searchInput';
+  state.value = '原查询';
+  state.afterClear = () => { state.handle = 'rebuilt'; };
+  await replace(phone);
+  assert.deepEqual(state.commands, ['/element/query/clear', '/element/rebuilt/value']);
+  assert.deepEqual(state.writes, ['羊肉粉']);
+});
+
+test('iOS can replace an anonymous editor when the keyboard owner is unchanged, and clear without typing', async t => {
+  const { phone, state } = await editor(t, 'ios', '');
+  state.value = '原查询';
+  await replace(phone);
+  await replace(phone, '');
+  assert.deepEqual(state.commands, ['/element/query/clear', '/element/query/value', '/element/query/clear']);
+  assert.deepEqual(state.writes, ['羊肉粉']);
+  assert.equal(state.value, '');
+});
+
+for (const [change, patch] of Object.entries({
+  'autofill': { value: '自动填充' }, 'late autofill': { liveValue: '新的内容' },
+  'another foreground app': { app: 'other.app' }, 'another active handle': { activeHandle: 'other' },
+  'secure input': { activeRole: 'XCUIElementTypeSecureTextField' }, 'a different name': { name: 'other' },
+  'an anonymous replacement': { handle: 'rebuilt' },
+})) {
+  test('iOS stops after clear on ' + change, async t => {
+    const { phone, state } = await editor(t, 'ios');
+    state.name = patch.handle ? '' : 'searchInput';
+    state.value = '原查询';
+    state.afterClear = () => Object.assign(state, patch);
+    await assert.rejects(replace(phone), /FIELD_NOT_CLEARED/);
+    assert.deepEqual(state.commands, ['/element/query/clear']);
+  });
+}
+
+test('iOS leaves a partial clear pending even when autofill supplies the exact requested text', async t => {
+  const previous = process.env.OMU_STATE_DIR;
+  const root = await mkdtemp(join(tmpdir(), 'omu-ios-clear-'));
+  process.env.OMU_STATE_DIR = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.OMU_STATE_DIR;
+    else process.env.OMU_STATE_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  const target = { platform: 'ios', id: randomUUID() };
+  await assert.rejects(withDevice(target, randomUUID(), async dispatch => {
+    const { phone, state } = await editor(t, 'ios', '搜索商家', dispatch);
+    state.value = '原查询';
+    state.afterClear = () => { state.value = '羊肉粉'; };
+    await replace(phone);
+  }), /ACTION_OUTCOME_UNKNOWN: FIELD_NOT_CLEARED/);
+  assert.deepEqual(pending(target).map(r => r.kind), ['input']);
+});
 
 for (const platform of ['ios', 'android']) {
   test(platform + ' replays a placeholder-only search field through live XPath, Unicode input and readback', async t => {
