@@ -2,13 +2,14 @@ import type { Control, Platform, View } from '../../devices/types.js';
 import type { Tool } from '../loop/protocol.js';
 import { validateCall, type ToolArguments } from '../tools/definitions.js';
 import { isWriteTarget } from '../../execution/intent.js';
-import { searchField } from '../../features/search/verified-search.js';
+import { matchingControls } from '../../execution/step-model.js';
+import { searchField, submitButtons } from '../../features/search/verified-search.js';
 import { launchIdPattern } from '../../skills/application.js';
 import type { ConversationGoals } from './goals.js';
 import type { FindingResult } from './findings.js';
 import { normalized } from './findings.js';
 import { collectionRows } from './collection-rows.js';
-import { CollectionSession, coveredLabels, itemSelector, reviewTab } from './collection-session.js';
+import { CollectionSession, conflictingQuery, coveredLabels, itemSelector, reviewTab } from './collection-session.js';
 import { completesTitle, reviewBody } from './item-collection.js';
 import type { screenControls } from './perception.js';
 
@@ -25,6 +26,35 @@ type LocalAction = {
   commit(result: { outcome: string }): void;
 };
 
+const searchBarId = /(?:^|[_-])search[_-]?(?:bar|box|entry|input|field|keyword)$/i;
+const searchLabel = /^(?:搜索(?:框|栏)?|search(?: bar| box)?)(?:[，,]\s*(?:按钮|button))?$/i;
+
+// The accessibility tree can expose both a search bar and its trailing
+// submit button as "Search". Only the body opens the editor. Tapping the
+// button here could submit a rotating suggestion instead of the user's text.
+export function searchEntry(view: View): Control | undefined {
+  if (view.controls.some(c => c.secret)) return;
+  const field = searchField(view);
+  if (field?.focused || (!field && view.controls.some(c => c.editable))) return;
+  const hidden = coveredLabels(view);
+  const eligible = (c: Control) => c.enabled && !hidden.has(c) && !isWriteTarget(c);
+  const entries = view.controls.filter(c => {
+    if (field) return c === field;
+    const id = c.id.split('/').at(-1)!;
+    return c.bounds.y < view.height / 4 && (searchBarId.test(id) ||
+      /^(?:search|(?:tv|et|iv)[_-]?search)$/i.test(id) || c.labels.some(l => searchLabel.test(l.trim())));
+  });
+  if (entries.length === 1) return eligible(entries[0]) ? entries[0] : undefined;
+  if (entries.length !== 2) return;
+  const [bar, button] = entries.sort((a, b) => b.bounds.width - a.bounds.width);
+  const outer = bar.bounds, inner = button.bounds;
+  if (!eligible(bar) || !eligible(button) || !searchBarId.test(bar.id.split('/').at(-1)!) ||
+      searchBarId.test(button.id.split('/').at(-1)!) ||
+      !submitButtons(view, bar).includes(button)) return;
+  if (inner.x > outer.x + outer.width / 2 && inner.x + inner.width <= outer.x + outer.width &&
+      inner.y >= outer.y && inner.y + inner.height <= outer.y + outer.height) return bar;
+}
+
 function resultHeader(view: View, query: string) {
   const headers = view.controls.filter(n => !n.editable && !n.secret && n.bounds.y < view.height * 0.2 &&
     n.labels[0] === query);
@@ -40,18 +70,36 @@ function results(view: View, query: string, collection: Collection) {
 // titles can extend its tail, never fill a gap or reorder the saved prefix.
 function continuesRanking(items: Collection['items'], rows: ReturnType<typeof results>) {
   if (!items.length) return true;
+  if (!rows.length) return false;
   const offset = items.findIndex(item => matchesItem(item, text(rows[0].title)));
   return offset >= 0 && rows.every(({ title }, index) => offset + index < items.length
     ? matchesItem(items[offset + index], text(title)) : !items.some(item => matchesItem(item, text(title))));
 }
 
-function detailTitle(view: View, read: TitleRead, query: string) {
-  if (view.app !== read.app || resultHeader(view, query)) return;
+function samePage(view: View, fresh: View) {
+  return fresh.app === view.app && fresh.window === view.window && fresh.windowIdentity === view.windowIdentity &&
+    fresh.width === view.width && fresh.height === view.height && fresh.rotation === view.rotation;
+}
+
+// Check both directions. A heading must identify exactly one saved row, and
+// exactly one visible heading may identify a row. An already completed name
+// can only match its saved full spelling, never a different branch.
+function detailTitle(view: View, query: string, items: Collection['items']) {
+  if (resultHeader(view, query) || view.controls.some(c => c.secret || (c.editable && c.focused)) ||
+      conflictingQuery(view, query)) return;
   const hidden = coveredLabels(view);
-  const matches = view.controls.filter(c => c.enabled && !c.secret && !c.editable && !hidden.has(c) &&
-    /(?:TextView|StaticText)$|^Text$/.test(c.role) && c.bounds.y >= 0 && c.bounds.y < view.height / 4 &&
-    completesTitle(read.listed, text(c)) && itemSelector(view, c));
-  if (matches.length === 1) return matches[0];
+  let match: { node: Control; listed: string; complete: boolean } | undefined;
+  for (const node of view.controls) {
+    if (!node.enabled || node.editable || hidden.has(node) || !/(?:TextView|StaticText)$|^Text$/.test(node.role) ||
+        node.bounds.y < 0 || node.bounds.y >= view.height / 4) continue;
+    const label = text(node);
+    const [item, other] = items.filter(i => i.listedTitle ? same(i.title, label)
+      : i.missing.includes('title') && completesTitle(i.title, label));
+    if (!item) continue;
+    if (match || other || isWriteTarget(node) || !itemSelector(view, node)) return;
+    match = { node, listed: item.listedTitle ?? item.title, complete: !!item.listedTitle };
+  }
+  return match;
 }
 
 const date = /^(?:\d{2,4}[-/.年])?\d{1,2}[-/.月]\d{1,2}日?$|^(?:今天|昨天|前天|\d+\s*(?:分钟前|小时前|天前|月前|年前)|\d+\s+(?:hours?|days?|months?|years?) ago)$/i;
@@ -102,6 +150,7 @@ export class CollectionRoute {
   private beforeScroll?: string;
   private scrollFrom?: string;
   private titleRead?: TitleRead;
+  private readonly openedTitles = new Set<string>();
   private launched = false;
   private openedSearch = false;
   private advancedFrom?: number;
@@ -126,16 +175,12 @@ export class CollectionRoute {
       return app.includes('.') && launchIdPattern.test(app)
         ? propose('launch_app', { app }) : propose('open_app_by_name', { name: app });
     }
-    if (this.openedSearch || view.controls.some(c => c.secret)) return;
-    const field = searchField(view);
-    if (field?.focused || (!field && view.controls.some(c => c.editable))) return;
-    const hidden = coveredLabels(view);
-    const entries = view.controls.filter(c => c.enabled && !hidden.has(c) && !isWriteTarget(c) &&
-      (field ? c === field : c.bounds.y < view.height / 4 &&
-        (/^(?:search(?:[_-]?(?:bar|box|entry|input|field|keyword))?|(?:tv|et|iv)[_-]?search)$/i.test(c.id.split('/').at(-1)!) ||
-          c.labels.some(l => /^(?:搜索(?:框|栏)?|search(?: bar| box)?)$/i.test(l.trim())))));
-    if (entries.length !== 1) return;
-    const target = [...native.targets].find(([, entry]) => entry.node === entries[0])?.[0];
+    if (this.openedSearch) return;
+    const bar = searchEntry(view);
+    // A small search icon on a detail page may search within that item.
+    // Leave its scope to the model, which can also go back to the main list.
+    if (!bar || (!bar.editable && bar.bounds.width < view.width / 4)) return;
+    const target = [...native.targets].find(([, entry]) => entry.node === bar)?.[0];
     if (target) return propose('tap', { target });
   }
 
@@ -144,27 +189,53 @@ export class CollectionRoute {
   reuseResults() { this.reused = true; }
   get seekingStart() { return !!this.scrollFrom; }
 
+  // A dispatched recovery action invalidates the local navigation intent.
+  // Only a new pair of observations can restore the ranking.
+  modelMoved(action: string) {
+    if (action !== 'back' && action !== 'swipe') return;
+    this.advancedFrom = undefined;
+    this.beforeScroll = undefined;
+    this.scrollFrom = undefined;
+    this.recoverOverlap = false;
+    if (action === 'back') {
+      this.titleRead = undefined;
+      this.openedSearch = false;
+    }
+  }
+
   async read(plan: ConversationGoals, session: CollectionSession, view: View,
     reread: () => Promise<View>, saved: Saved): Promise<View> {
     const query = plan.completedSearch;
     const progress = plan.collectionProgress;
     this.scrollFrom = undefined;
     if (!query || !progress) return view;
-    const titleRead = this.titleRead;
-    if (titleRead) {
-      if (titleRead.resolved) return view;
-      const title = detailTitle(view, titleRead, query);
+    const namesOnly = !progress.needsDetails && !progress.needsReviews;
+    // A continuation has no live tap or selector. Rebind a clipped title
+    // only from fresh evidence in the original app. If the user already
+    // returned to the results, validate the list below instead.
+    if (namesOnly && !resultHeader(view, query) && progress.items.length && (this.titleRead || !this.started)) {
+      const app = this.titleRead?.app ?? plan.snapshot()?.findings?.app;
+      if (app !== view.app) return view;
+      const title = detailTitle(view, query, progress.items);
+      if (!title || (this.titleRead && this.titleRead.listed !== title.listed)) return view;
       const fresh = await reread();
-      const confirmed = detailTitle(fresh, titleRead, query);
-      if (!title || !confirmed || text(title) !== text(confirmed)) return fresh;
-      const result = plan.completeItemTitle(view, titleRead.listed, title, fresh);
-      if (result.finding) {
-        titleRead.resolved = text(confirmed);
-        await saved(titleRead.resolved, result, fresh);
+      if (!samePage(view, fresh)) return fresh;
+      const confirmed = detailTitle(fresh, query, progress.items);
+      const selector = itemSelector(view, title.node);
+      if (!confirmed || !selector || confirmed.listed !== title.listed || text(confirmed.node) !== text(title.node)) return fresh;
+      const hits = matchingControls(fresh, selector);
+      if (hits.length !== 1 || hits[0] !== confirmed.node) return fresh;
+      const resolved = text(confirmed.node);
+      if (!title.complete) {
+        const result = plan.completeItemTitle(view, title.listed, title.node, fresh);
+        if (!result.finding) return fresh;
+        await saved(resolved, result, fresh);
       }
+      this.titleRead = { app, listed: title.listed, resolved };
+      this.started = true;
       return fresh;
     }
-    const active = session.observe(view, progress.items);
+    const active = !namesOnly && session.observe(view, progress.items);
     if (active) {
       if (!this.started || !session.readingReviews(view) ||
           !progress.items.find(i => i.title === active)?.missing.includes('reviews')) return view;
@@ -190,13 +261,13 @@ export class CollectionRoute {
       const item = known(title);
       return item ? item.missing.some(field => field !== 'title' && field !== 'reviews') : progress.items.length < progress.required;
     };
-    if (this.started && !rows.some(r => needsRow(r.title))) return view;
+    if (this.started && !namesOnly && !rows.some(r => needsRow(r.title))) return view;
     const fresh = await reread();
     const again = results(fresh, query, progress);
-    if (fresh.app !== view.app || fresh.window !== view.window || fresh.windowIdentity !== view.windowIdentity ||
+    if (!samePage(view, fresh) ||
         !resultHeader(fresh, query) || again.length !== rows.length ||
         rows.some((r, i) => !same(text(r.title), text(again[i].title)))) return fresh;
-    if (!progress.needsDetails && !progress.needsReviews && !continuesRanking(progress.items, rows)) {
+    if (namesOnly && !continuesRanking(progress.items, rows)) {
       // Inertial scrolling can move further than the requested distance.
       // Backtrack once after our own swipe. Don't collect anything until
       // a new pair of reads proves the overlap, or retry a reordered list.
@@ -208,6 +279,9 @@ export class CollectionRoute {
       this.orderUnverified = true;
       return fresh;
     }
+    this.titleRead = undefined;
+    this.orderUnverified = false;
+    this.advancedFrom = undefined;
     this.recoverOverlap = false;
     if (seeking) {
       const position = JSON.stringify([fresh.app, fresh.windowIdentity ?? fresh.window, fresh.width, fresh.height,
@@ -236,7 +310,8 @@ export class CollectionRoute {
   next(plan: ConversationGoals, session: CollectionSession, active: string | undefined,
     view: View, platform: Platform, native: Native, tools: Tool[], token: string): LocalAction | undefined {
     const collection = plan.collectionProgress;
-    if ((!this.started && !this.seekingStart) || !collection || !plan.completedSearch) return;
+    if (this.orderUnverified || (!this.started && !this.seekingStart) || !collection || !plan.completedSearch) return;
+    if (!collection.needsDetails && !collection.needsReviews) active = undefined;
     const position = this.scrollFrom;
     const reading = this.titleRead;
     const rows = position || reading || active ? [] : results(view, plan.completedSearch, collection);
@@ -268,15 +343,19 @@ export class CollectionRoute {
             this.recoverOverlap = false;
           }
           if (position) this.beforeScroll = position;
-          if (listed) this.titleRead = { listed, app: view.app };
+          if (listed) {
+            this.openedTitles.add(listed);
+            this.titleRead = { listed, app: view.app };
+          }
           if (name === 'back') this.titleRead = undefined;
         }
       } };
     };
     if (position || (reverse && rows.length)) return offer('swipe');
     if (reading) {
-      const heading = detailTitle(view, reading, plan.completedSearch);
-      if (reading.resolved && heading && text(heading) === reading.resolved) return offer('back');
+      const heading = detailTitle(view, plan.completedSearch, collection.items);
+      if (view.app === reading.app && heading?.listed === reading.listed && text(heading.node) === reading.resolved)
+        return offer('back');
       return;
     }
     if (active) {
@@ -291,10 +370,12 @@ export class CollectionRoute {
       return;
     }
     if (!rows.length) return;
+    if (!collection.needsDetails && !collection.needsReviews && !continuesRanking(collection.items, rows)) return;
     for (const { title } of rows) {
       const item = collection.items.find(i => matchesItem(i, text(title)));
       if (!item) return;
-      if (item.missing.includes('title')) return offer('tap', title, item.title);
+      if (item.missing.includes('title'))
+        return this.openedTitles.has(item.title) ? undefined : offer('tap', title, item.title);
       if (item.missing.includes('reviews')) return offer('tap', title);
       if (item.missing.length) return;
     }

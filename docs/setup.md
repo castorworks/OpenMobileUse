@@ -71,6 +71,12 @@ Unlock the phone, connect it to the service host, and accept the debugging or tr
 
 Install DevEco Studio. Enable developer mode and USB debugging on the phone, connect it to the host, and authorize debugging. The service searches default locations and `PATH` for HDC. You can also set `HDC_PATH` to its absolute path before starting the service. HarmonyOS connects directly through HDC.
 
+For live video on Windows or macOS, open the workbench settings and select **Install HOScrcpy** in the HarmonyOS row under local platform tools. The workbench downloads the standalone SDK (about 18 MB) from the [HOScrcpy releases](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy/releases), checks its SHA-256 digest and installs it under `~/.openmobileuse/harmony/` for the current user. Subsequent connections work offline. The service retries automatically. To reconnect immediately, select **Pause for controls** and **Resume live**.
+
+Direct touch uses the SDK's UiTest agent after video starts. The service uses agent 1.2.3 with a device-local socket, gives each session a unique extension name and cleans up its own process, forwarding and files. Older agents, conflicting sessions or insufficient permissions leave the checked step controls available.
+
+For a remote service or offline setup, place `hosScrcpy-1.0.20-beta.jar` from release v1.0.18-beta on the host connected to the phone and set the service's `HOSCRCPY_JAR` to its absolute path. The service prefers DevEco Studio's bundled Java. Set `HOSCRCPY_JAVA` to the absolute path of `java` or `java.exe` in a JDK 11 or later to override it. Restart the service after changing its environment. Stop other mirrors on the same phone before connecting. The video extension runs on the phone during preview and cleans up its temporary file and port forwarding on normal exit.
+
 ### iPhone (macOS only)
 
 Install a version of Xcode compatible with the device's iOS version. Sign in to your developer account in Xcode and prepare a signing certificate. Pair the phone with the Mac over USB, trust the Mac on the phone, enable Developer Mode and UI Automation, and keep the phone unlocked.

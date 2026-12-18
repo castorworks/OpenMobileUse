@@ -218,7 +218,11 @@ export function firstSearchResult(view: View, field: Control) {
 }
 
 export async function executeVerifiedSearch(device: StepDevice, identity: string, initial: View,
-  request: SearchRequest, signal: AbortSignal): Promise<SearchEvidence | SearchFailure> {
+  request: SearchRequest, signal: AbortSignal,
+  recovery?: {
+    sent: (submitted: boolean) => void;
+    retryRead?: (attempt: number) => Promise<void>;
+  }): Promise<SearchEvidence | SearchFailure> {
   const { query, firstResult } = request;
   if (firstResult && !deviceCapabilities(device, initial).structuredResults)
     return { reason: 'SEARCH_LAYOUT_UNAVAILABLE' };
@@ -259,26 +263,37 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
         const input = { kind: 'input' as const, selector: form.input, text: query, replace: true };
         await executeStep(device, identity, input, guardObservation(identity, view, input, screenAvailable), signal);
         inputSent = true;
+        recovery?.sent(false);
       }
       view = await current();
       const ready = sameForm(view);
       actual = ready ? ready.field.value : undefined;
       if (!ready || actual !== query) continue;
       const tap = { kind: 'tap' as const, selector: ready.submit };
+      let submitBounds = ready.field.bounds;
       await executeStep(device, identity, tap, guardObservation(identity, view, tap, fresh => {
         screenAvailable(fresh);
         const latest = sameForm(fresh);
         actual = latest?.field.value;
         if (!latest || actual !== query) throw Error('SEARCH_QUERY_CHANGED');
+        submitBounds = latest.field.bounds;
         const previous = firstResult && resultCards(fresh, latest.field);
         if (previous) previousLists.push(previous);
         if (!firstResult) for (const text of searchBaseline(fresh, latest.field).previous) baseline.previous.add(text);
       }), signal);
+      // Typing can shrink a full-width placeholder. Match the result header
+      // against the verified editor at submit, excluding adjacent toolbar
+      // labels while retaining the pre-edit text set for freshness checks.
+      baseline.bounds = { ...submitBounds };
       submitted = true;
+      recovery?.sent(true);
     } catch (error) {
       const code = reason(error);
       if (!['INPUT_NOT_VERIFIED', 'SEARCH_QUERY_CHANGED', 'STALE_OBSERVATION'].includes(code)) throw error;
-      if (code === 'INPUT_NOT_VERIFIED') inputSent = true;
+      if (code === 'INPUT_NOT_VERIFIED') {
+        inputSent = true;
+        recovery?.sent(false);
+      }
       view = await current();
       actual = view.app === initial.app ? searchForm(view)?.field.value : undefined;
     }
@@ -290,7 +305,7 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
 
   let lastList: ReturnType<typeof resultCards>, sawReload = false;
   let lastMarker: string | undefined;
-  for (let read = 0; read < 5; read++) {
+  for (let read = 0; ; read++) {
     try {
       view = await current();
       const field = searchResultHeader(view, baseline, query);
@@ -314,9 +329,14 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
       lastList = undefined;
       lastMarker = undefined;
       // Only the result read is retried after the submit receipt, including on replay.
-      if (!isTransientObservation(reason(error))) break;
+      if (!isTransientObservation(reason(error))) {
+        if (recovery) throw error;
+        break;
+      }
     }
     if (read < 4) await sleep(300, undefined, { signal });
+    else if (recovery?.retryRead) await recovery.retryRead(read - 3);
+    else break;
   }
   return { reason: submitted ? 'SEARCH_RESULTS_UNVERIFIED' : 'SEARCH_NOT_SUBMITTED', actual };
 }

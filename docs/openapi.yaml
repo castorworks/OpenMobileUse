@@ -142,6 +142,105 @@ paths:
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
         '500': {$ref: '#/components/responses/Error500'}
+  /api/devices/{deviceId}/preview:
+    get:
+      operationId: streamDevicePreview
+      tags: [Devices]
+      summary: "Watch the device screen during and between runs"
+      description: "Requires devices:read, runs:submit, runs:read and artifacts:read for this device. An explicit step can reference the current stream. Closing the response revokes the reference and stops capture."
+      x-omu-permission: artifacts:read
+      parameters:
+      - name: deviceId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: images
+        in: query
+        description: "Request independently decodable images for clients without H.264."
+        schema: {type: boolean, default: false}
+      - name: X-OMU-Touch
+        in: header
+        description: "Opt into native control notifications with devices:control. Zero-length records 5 and 6 indicate ready and unavailable. Neither increments the frame counter."
+        schema: {type: string, const: "1"}
+      responses:
+        '200':
+          description: "Each record starts with one type byte and a 32-bit big-endian payload length. Type 0 is an empty heartbeat, 1 JPEG, 2 PNG, 3 H.264 key frame with SPS/PPS, 4 H.264 delta. Video uses Annex B access units. Maximum payload is 16 MiB."
+          headers:
+            X-OMU-Preview:
+              description: "Temporary identifier bound to this stream, device and caller."
+              schema: {type: string, format: uuid}
+          content:
+            application/vnd.omu.preview:
+              schema: {type: string, format: binary}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '429': {$ref: '#/components/responses/Error429'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /api/devices/{deviceId}/preview/touch:
+    post:
+      operationId: sendDeviceTouch
+      tags: [Devices]
+      summary: "Send a single pointer event on an authorized native preview"
+      description: "Requires the current preview token and devices:control. Use increasing sequence numbers and a fresh gestureId for each contact. Do not retry events. Optional conversation fields on down record a completed gesture."
+      x-omu-permission: devices:control
+      parameters:
+      - name: deviceId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, frame, width, height, gestureId, sequence, phase, x, y]
+              additionalProperties: false
+              properties:
+                id: {type: string, format: uuid}
+                frame: {type: integer, minimum: 1}
+                width: {type: integer, minimum: 1, maximum: 16384}
+                height: {type: integer, minimum: 1, maximum: 16384}
+                gestureId: {type: string, format: uuid}
+                sequence: {type: integer, minimum: 1}
+                phase: {enum: [down, move, up, cancel]}
+                x: {type: number, minimum: 0, maximum: 1}
+                y: {type: number, minimum: 0, maximum: 1}
+                conversationId: {type: string, format: uuid}
+                conversationETag: {type: string, maxLength: 200}
+              dependentRequired:
+                conversationETag: [conversationId]
+              if:
+                required: [conversationId]
+              then:
+                properties:
+                  phase: {const: down}
+      responses:
+        '200':
+          description: "The native channel accepted the event. Device application effects are not confirmed."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  recorded: {type: boolean}
+                  chatId: {type: string, format: uuid}
+                  revision: {type: string}
+                  recordingError: {type: string}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '412': {$ref: '#/components/responses/Error412'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
   /api/devices/{deviceId}/pending-actions:
     get:
       operationId: listPendingActions
@@ -1664,6 +1763,15 @@ components:
               action: {const: ensureDeviceReady}
             additionalProperties: false
         observationId: {type: string, minLength: 1, maxLength: 200}
+        livePreview:
+          type: object
+          required: [id, frame, width, height]
+          properties:
+            id: {type: string, format: uuid, description: "X-OMU-Preview from the active preview response."}
+            frame: {type: integer, minimum: 1, description: "One-based frame number, excluding heartbeats."}
+            width: {type: integer, minimum: 1, maximum: 16384}
+            height: {type: integer, minimum: 1, maximum: 16384}
+          additionalProperties: false
         conversationId: {type: string, format: uuid}
         conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       additionalProperties: false
@@ -1683,7 +1791,21 @@ components:
                   action: {const: swipe}
               - required: [x, y]
         then:
-          required: [observationId]
+          oneOf:
+          - required: [observationId]
+          - required: [livePreview]
+      - if:
+          required: [livePreview]
+        then:
+          not: {required: [observationId]}
+          properties:
+            step:
+              oneOf:
+              - required: [x, y]
+                properties: {action: {const: tap}}
+              - properties: {action: {const: swipe}}
+              - properties: {action: {const: back}}
+                maxProperties: 1
       - properties:
           step:
             not:
@@ -1887,6 +2009,14 @@ components:
           then:
             properties:
               onBusy: {const: reject}
+        - if:
+            properties:
+              input:
+                required: [livePreview]
+          then:
+            properties:
+              onBusy: {const: reject}
+              preview: {const: false}
         dependentRequired:
           startWithinMs: [onBusy]
       - type: object

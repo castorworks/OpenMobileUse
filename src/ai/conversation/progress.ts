@@ -1,10 +1,9 @@
 import { swipePreview, swipePreviewChanged } from '../../perception/image/matching.js';
 import { createHash } from 'node:crypto';
-import { swipeObservation, sameSwipeObservation, type Point, type View } from '../../execution/step-model.js';
-import type { screenControls, inspectFrame } from './perception.js';
+import { swipeObservation, sameSwipeObservation, type View } from '../../execution/step-model.js';
+import type { inspectFrame } from './perception.js';
 
 type Screen = { native: ReturnType<typeof swipeObservation>; text: string; pixels?: Buffer };
-const stallLimit = 5;
 const maxCycle = 8;
 
 // Dispatch failures and acknowledged actions on an unchanged screen are distinct
@@ -14,8 +13,6 @@ export class ConversationProgress {
   private initial?: Screen;
   private pendingChange = false;
   private unchanged = 0;
-  private stalls = 0;
-  private routesAtLimit?: Set<string>;
   private path: { page: string; move: string }[] = [];
   private milestone?: string;
   private cycle?: { page: string; repeated: boolean };
@@ -91,45 +88,14 @@ export class ConversationProgress {
     return { native, pixels, unchanged: this.unchanged };
   }
 
-  plan(lastDecision: boolean, recovering: boolean, routes: () => Set<string>, blockedBy?: string) {
-    const previous = this.routesAtLimit;
-    const retry = this.stalls === stallLimit &&
-      (recovering || (previous && [...routes()].some(route => !previous.has(route))));
-    const stuck = this.unchanged >= stallLimit;
-    return {
-      wrappingUp: lastDecision || stuck || (this.stalls >= stallLimit && !retry),
-      stopReason: blockedBy ?? (stuck ? 'NO_PROGRESS' : 'DECISION_BUDGET'),
-    };
-  }
-
   advanced() {
-    this.stalls = 0;
-    this.routesAtLimit = undefined;
+    this.unchanged = 0;
+    this.cycle = undefined;
+    this.path = [];
   }
 
-  stalled() {
-    return ++this.stalls >= stallLimit;
-  }
-
-  afterDecision(name: string, outcome: string, blocked: boolean, routes: () => Set<string>) {
-    // Count waits too. Leave dedicated readbacks and failed-action retries alone.
+  afterDecision(name: string, outcome: string) {
+    // Repetition changes the next decision hint, never the time budget.
     this.pendingChange = outcome === 'dispatched' && name !== 'verified_search' && name !== 'pause_video_center';
-    if (outcome === 'dispatched' && name !== 'wait') this.advanced();
-    else if (blocked) this.stalled();
-    this.routesAtLimit = this.stalls === stallLimit ? routes() : undefined;
   }
-}
-
-// Ref numbers, moving pixels and coordinates change even when the available routes don't.
-export function availableRoutes(
-  view: View, { targets, controls }: ReturnType<typeof screenControls>,
-  { screenText, frame }: Awaited<ReturnType<typeof inspectFrame>>, centers: Point[], tryAlternative: boolean,
-) {
-  return new Set([
-    JSON.stringify([view.app, view.windowIdentity ?? view.window]),
-    ...controls.filter(c => c.enabled).map(c => JSON.stringify([targets.get(c.ref)!.selector, c.label])),
-    ...[...screenText.values()].map(line => 'text:' + line.text),
-    ...centers.map(p => 'icon:' + p.x + ',' + p.y),
-    ...(frame && !tryAlternative ? ['tap_visual'] : []),
-  ]);
 }

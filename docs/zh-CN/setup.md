@@ -71,6 +71,12 @@ npm run package:desktop
 
 安装 DevEco Studio，在手机上开启开发者模式和 USB 调试，连接主机并完成授权。服务查找默认目录和 `PATH` 中的 HDC。启动服务前也可用 `HDC_PATH` 指定绝对路径。鸿蒙直连 HDC。
 
+在 Windows 或 macOS 上使用实时视频时，打开工作台设置，在「本机平台工具」的 HarmonyOS 行点击「安装 HOScrcpy」。工作台从 [HOScrcpy 发行页](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy/releases) 下载约 18 MB 的独立 SDK，核对 SHA-256 后保存在当前用户的 `~/.openmobileuse/harmony/` 目录。安装一次即可，后续投屏可离线使用。服务会自动重试视频连接，也可点击「暂停并操作」再点「恢复实时」立即重连。
+
+远程服务或离线安装时，在连接手机的主机上下载 v1.0.18-beta 发行版中的 `hosScrcpy-1.0.20-beta.jar`，将服务进程的 `HOSCRCPY_JAR` 设为该文件的绝对路径。服务优先使用 DevEco Studio 自带的 Java，也可通过 `HOSCRCPY_JAVA` 指向 JDK 11 或以上版本的 `java` 或 `java.exe`。修改环境变量后重启服务。使用时请先停止同一台手机上的其他投屏工具。手机端的视频扩展只在预览期间运行，正常退出时会清理临时文件和端口转发。
+
+支持原生触控的鸿蒙设备会在视频就绪后单独连接 SDK 的 UiTest 控制代理。服务只使用支持设备本地套接字的 1.2.3 代理，以独立文件名启动，退出时清理自己的进程、转发和临时文件。旧版代理、端口冲突或权限不足时仍可用单步流程操作。
+
 ### iPhone（仅 macOS）
 
 安装与设备系统兼容的 Xcode，在 Xcode 登录开发者账户并准备签名证书。通过 USB 配对并信任 Mac，开启开发者模式和 UI 自动化，保持手机解锁。

@@ -38,7 +38,7 @@ flowchart LR
 - 服务为每个物理设备分配持久 `deviceId`。驱动标识和 USB、网络等连接信息存在设备注册表内。只有经过驱动或管理员确认的身份才合并。无法确认两条通路是否属于同一设备时，登记一条可操作的通路，其他通路显示冲突。设备标识随连接通路切换保持稳定。
 - Windows 支持 Android 和鸿蒙。macOS 支持 Android、鸿蒙和满足 Xcode、WDA 签名要求的 iPhone。服务按平台独立检查依赖。一个平台的工具缺失只影响该平台，状态由设备和能力接口返回。SDK、Java、HDC、Xcode 和签名路径由宿主服务账户配置。 [设备接入](setup.md)
 - Appium 由服务监督。默认托管模式使用服务分配的本机端口，只回收由服务启动的进程。外置模式连接管理员配置的本机 Appium，服务管理自己创建的会话。鸿蒙直接用 HDC。为活跃 Appium 会话预留 Android `systemPort`、iOS `wdaLocalPort` 和实际使用的其他转发端口，无冲突资源后才启动。故障或取消后确认关闭再释放资源。 [服务驱动管理](../../src/service/devices/drivers.ts) · [驱动会话](../../src/devices/appium/webdriver.ts)
-- 同一物理设备任意时刻只有一个运行可以打开操作会话。不同设备在各自驱动资源可用时并行。运行期间产生的实时预览从该运行发布，客户端无需另开一个会话采集画面。
+- 同一物理设备任意时刻只有一个运行可以打开操作会话。不同设备在各自驱动资源可用时并行。只读预览在空闲时和任务执行期间都可以保持连接，无需另开操作会话。
 
 ## HTTP 契约
 
@@ -49,8 +49,10 @@ flowchart LR
 | `GET /healthz`、`GET /readyz` | 进程存活、服务能否接单。驱动依赖和各平台状态另由能力接口报告。 |
 | `GET /openapi.json` | 返回服务的 OpenAPI 契约。 |
 | `GET /api/capabilities` | 平台、驱动、模型、运行种类、有效限制，以及 `version`、`buildId`、`protocolVersion` 和 `desktopManaged`。 |
-| `POST /api/local/stop-if-idle` | 仅限工作台托管的本机回环服务。要求全设备管理令牌、`desktop-local` 主体和匹配的 `X-OMU-Instance`。有其他请求或未结束任务时返回 `409`，允许停止时返回 `204`。 |
+| `POST /api/local/stop-if-idle` | 仅限工作台托管的本机回环服务。要求全设备管理令牌、`desktop-local` 主体和匹配的 `X-OMU-Instance`。除只读预览流外，有其他请求或未结束任务时返回 `409`，允许停止时返回 `204`。 |
 | `GET /api/devices`、`GET /api/devices/{deviceId}` | 获得授权范围内的设备、通路、可用性和当前占用。列表可传 `refresh=true` 刷新发现。 |
+| `GET /api/devices/{deviceId}/preview` | 持续读取画面，断开后停止。响应头包含实时操作所需的连接标识。不支持 H.264 解码的客户端可传 `images=true`。 |
+| `POST /api/devices/{deviceId}/preview/touch` | 向已就绪的原生控制通道发送触摸事件。除预览权限外还需 `devices:control`。 |
 | `GET /api/devices/{deviceId}/pending-actions` | 查询尚待核对的已派发动作。 |
 | `POST /api/devices/{deviceId}/pending-actions/{actionId}/ack` | 持有设备锁，核验该次动作之后的同设备观测记录，并保存核对结果。 |
 | `GET /api/tasks`、`GET /api/tasks/{taskId}` | 列出或读取可运行的注册 Agent 任务。 |
@@ -81,7 +83,7 @@ flowchart LR
 | --- | --- | --- |
 | `capture` | `includeLayout?` | `observedAt`、前台应用、截图和控件坐标系各自的尺寸、方向、控件、稳定性、可操作时的 `observationId`、PNG 产物。原始布局需要诊断权限。 |
 | `diagnose` | 空对象 | 工具链、`probes`、`controllable` 和待确认动作摘要。 |
-| `step` | `step`、`observationId?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可将已确认的操作加入指定对话的录制。 |
+| `step` | `step`、`observationId?`、`livePreview?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可将已确认的操作加入指定对话的录制。 |
 | `script` | 从 `script`、`scriptId`、`skillId` 加 `skillVersion` 中选择一种。带参技能需提供 `skillArgs`。引用脚本时可用 `scriptETag` 指定内容。可传 `repeat`。 | 每轮结果、展开后的脚本步骤索引、`failedStep` 和原因。 |
 | `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。具备 `scripts:read` 时，模型可选择[匹配的业务技能](skills.md#在对话中使用技能)。 |
 | `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
@@ -103,15 +105,17 @@ flowchart LR
 
 调用方只需在 `input.message` 中描述任务。对于指定应用、按默认顺序读取前 1 至 100 个名称的请求，服务使用配置的模型提取应用、搜索词、条数和输出格式。提取时只发送本次任务的文本。含有筛选、排序、额外字段或其他操作的任务由常规对话流程处理。
 
-服务先用原文校验模型给出的计划。校验失败时，运行进入 `needs_review`，原因是 `TASK_PLAN_UNVERIFIED`。校验通过后，服务在设备上核验应用、搜索词和结果顺序，按需滚动列表，并打开详情页核对显示不全的名称。`result.modelCalls` 包含提取任务的调用次数。恢复已有计划时会复用已核验的内容。
+服务先按原文核验计划。模型提取的内容与原文不符时，服务会要求模型重新提取，未经核实的计划不能触发设备操作。执行时，服务核验前台应用、搜索词和结果顺序，按需滚动列表或打开详情页核对完整名称。两屏的排名衔接不上时，服务会尝试找回已核实的条目，再继续采集。
 
-轮询 `GET /api/runs/{runId}` 至终态。`succeeded` 时用 `result.items.map(item => item.title)` 读取名称。`needs_review` 时检查 `reason`，可选的 `result.partialItems` 仅包含从第一名起连续核实的名称。若无法确认两屏之间的顺序，服务会报告 `COLLECTION_ORDER_UNVERIFIED`。未能识别搜索入口、原生列表结构不足或结果不够时，不会用猜测补足数量。
+规划、执行和重试共用本轮剩余时间，最长 10 分钟。API 省略 `timeoutMs` 时使用服务默认值，初始为 5 分钟。Desktop 请求 10 分钟或服务允许的上限，取较小值。可通过 `GET /api/capabilities` 查看 `limits.defaultTimeoutMs` 和 `limits.maximumTimeoutMs`。遇到临时网络故障、模型输出不完整或页面尚未稳定时，服务会在本轮内重试。`result.modelCalls` 包含规划、恢复和重试的调用次数。取消、权限不足或需要人工核对的操作会中止自动重试。
+
+轮询 `GET /api/runs/{runId}` 至终态。采集成功后，用 `result.items.map(item => item.title)` 读取名称。若时间用完仍未完成，服务可返回 `needs_review` 和 `TIME_BUDGET`。可选的 `result.partialItems` 仅包含从第一名起连续核实的条目，可能为空。继续时，服务复用已核验的计划和进度。若提取计划时就已超时，服务会从原始指令重新提取。
 
 继续暂停的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
 
 截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用常规操作，直到取得允许操作的新画面。可根据 `screenState` 和 `availableSkills` 判断是否提供准备设备的入口。提交 `kind: "step"`，`input` 只传 `{"step":{"action":"ensureDeviceReady"}}`。服务会在派发前重新核对当前状态。准备完成后重新采集画面。
 
-坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
+基于静态截图的坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
 
 带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `needs_review`，旧预览的点击在派发前取消并返回新画面。
 
@@ -151,16 +155,29 @@ stateDiagram-v2
     running --> cancelling
     running --> failed
     cancelling --> cancelled
+    cancelling --> needs_review
     cancelling --> failed
 ```
 
 1. **受理。** 在一个短 SQLite 事务内按调用主体和 `Idempotency-Key` 查询原运行，校验请求摘要和当前权限，固定脚本正文或对话上下文，写入运行与首个事件。相同键和请求返回原运行。相同键、不同请求返回 `409 IDEMPOTENCY_CONFLICT`。重复请求先查已有映射，再判断脚本或对话是否已更新。
 2. **调度。** 同设备的队列按受理顺序出队。`reject` 使用同一事务检查并预留即时运行名额，避免并发受理绕过 `DEVICE_BUSY`。后台出队时检查期限、权限、设备连接及可用驱动端口。排队超时以 `failed` 和 `QUEUE_TIMEOUT` 结束。跨进程锁覆盖会话创建、实际调度及关闭。运行结果未知的设备先允许采集和诊断，暂停后续写操作。
-3. **取消。** 排队中的运行可直接取消。已开始的运行改为 `cancelling`，通过 `AbortSignal` 停止后续调度。运行期限耗尽同样停止调度，以 `failed` 和 `RUN_TIMEOUT` 结算。设备动作可能已经发出，须等回执和清理。回执仍无法确认时，以 `failed` 和 `ACTION_OUTCOME_UNKNOWN` 结算，保留待核对标记。客户端断开 HTTP 或 SSE 连接时，已受理运行继续执行。设备资源释放后才提交终态。
+3. **取消与超时。** 排队中的运行可直接取消。已开始的运行改为 `cancelling`，通过 `AbortSignal` 停止后续调度。主动取消通常以 `cancelled` 和 `CANCELLED` 结束。运行超时通常以 `failed` 和 `RUN_TIMEOUT` 结束。若对话已生成超时报告，服务会保留 `needs_review`、`TIME_BUDGET` 和已核实的进度。设备动作可能已经发出，须等回执和清理。回执仍无法确认时，以 `failed` 和 `ACTION_OUTCOME_UNKNOWN` 结算，保留待核对标记。客户端断开 HTTP 或 SSE 连接时，已受理运行继续执行。设备资源释放后才提交终态。
 4. **恢复。** 重启可继续派发未被领取、仍在有效期内的排队运行。已领取的运行以 `failed` 和 `RUN_INTERRUPTED` 结算。发现待确认动作时使用 `ACTION_OUTCOME_UNKNOWN` 并保留记录。运行中的脚本、聊天和单步动作均从不自动续跑。确认接口要求核对同一设备的新观测，将处理人和结果写入审计。需要操作时由调用方发起新的运行。
 5. **关闭。** 服务先停止受理，协作取消已开始运行，等待设备会话关闭后回收自管 Appium 和转发。超出关闭期限的会话标记为待恢复。重启先清理服务能够确认拥有的遗留会话，再允许设备进入可运行状态。 [现有动作流水](../../src/devices/session.ts)
 
 ### 事件和实时画面
+
+预览需要目标设备的 `devices:read`、`runs:submit`、`runs:read` 和 `artifacts:read` 权限。服务在传输期间持续核对令牌和设备通路。非管理员无法观看其他主体正在执行的任务。每台设备最多同时支持四个观看者。后续观看者使用独立图片，避免重复占用手机的视频编码器。
+
+`application/vnd.omu.preview` 二进制流每条记录由 1 字节类型、4 字节大端长度和最多 16 MiB 的内容组成。类型 0 为空心跳，1 为 JPEG，2 为 PNG，3 为含 SPS/PPS 的关键帧，4 为差分帧。两种视频帧均采用 H.264 Annex B 格式，一个记录承载一个访问单元。编码器不可用时，视频流可转为连续图片。预览不会产生观测凭据、运行事件或产物。响应头 `X-OMU-Preview` 标识本次连接。
+
+原生手动操作需要带有 `devices:control` 权限的令牌，请求视频时附上 `X-OMU-Touch: 1`。零长度的类型 5 和 6 分别表示原生触控就绪或不可用。只有类型 1 至 4 计入帧序号。每次触摸向 touch 接口依次提交 `down`、零到多个 `move` 和一次 `up` 或 `cancel`。同一次触摸使用相同的预览标识、令牌、设备和 `gestureId`，同一预览内的 `sequence` 跨手势递增。每次均提供当前显示帧的序号、解码宽高和归一化坐标。
+
+原生通道允许用户直接操作手机，只应向可信操作者授权。服务检查权限、连接、设备锁、待核对操作和已知的受限状态，省去每次触摸前的控件树采集。按下至抬起共用一把设备锁，断开或超过 30 秒会结束触摸。接口成功表示控制通道已接受事件，实际效果请查看画面，结果不明时请勿自动重发。有 `conversations:write` 权限时可在 `down` 中附上 `conversationId` 和当前 `conversationETag`，抬起时会返回录制版本或录制错误。
+
+回退到单步核对流程或执行系统返回时，使用同一设备和令牌单独提交 `step` 运行。将 `input.livePreview` 设为 `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}`，填入实际显示帧的序号和解码宽高。只计画面帧，序号从 1 起算。使用归一化坐标，省略 `observationId`，保持 `preview` 关闭并使用 `onBusy: "reject"`。输入和指定控件操作仍需先采集并验证截图。
+
+服务检查连接、帧时效和设备通路。静止画面的最后一帧在新帧到达前持续有效。取得设备锁后，服务会核对屏幕尺寸比例、锁屏状态和当前操作目标，过期手势直接取消。采集或实时操作后，同一预览可复用 Appium 连接，最多保留 45 秒空闲时间。每次操作都会单独获取设备锁并校验权限。确认的步骤沿用现有录制格式。
 
 每个运行有持久、递增的事件序号。事件至少包括 `run.status`、`run.progress`、`step.result`、`message.completed`、`artifact.available`。状态及关联事件在同一事务提交。SSE 事件 `id` 为该序号，`GET` 运行详情返回 `lastEventId`。客户端可以从该游标接续，并以序号去重。
 

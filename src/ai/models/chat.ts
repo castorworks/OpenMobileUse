@@ -122,6 +122,9 @@ export function chatClient(
 ): Decide {
   const maxRetries = config.maxRetries ?? 2;
   let truncated = false;
+  // A provider cooldown also applies to the next fresh observation when
+  // the transport has exhausted its own retries.
+  let retryAt = 0;
   const decide: Decide = async (messages, tools, deadline, count, options) => {
     // The host reobserves the phone before retrying. Never retry a truncated
     // action here or add it to history, even if its arguments look complete.
@@ -137,6 +140,13 @@ export function chatClient(
     const requestTimeoutMs = typeof config.requestTimeoutMs === 'function'
       ? config.requestTimeoutMs(Buffer.byteLength(body)) : config.requestTimeoutMs;
     for (let attempt = 0; ; attempt++) {
+      while (retryAt > Date.now() && Date.now() < deadline) {
+        try {
+          await sleep(Math.min(retryAt, deadline) - Date.now(), undefined, { signal: cancellation });
+        } catch {
+          throw new Error('CANCELLED');
+        }
+      }
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('TIME_BUDGET');
       if (cancellation?.aborted) throw new Error('CANCELLED');
@@ -184,23 +194,18 @@ export function chatClient(
         return reply;
       }
       const retry = !res || [429, 500, 502, 503, 504].includes(res.status);
-      if (!retry || attempt >= maxRetries) {
-        if (res) throw new Error('MODEL_HTTP_' + res.status);
-        throw new Error(timeout.aborted ? 'MODEL_REQUEST_TIMEOUT' : 'MODEL_NETWORK_ERROR');
-      }
-      const header = res?.headers.get('retry-after');
-      let delay = 300 * 2 ** attempt;
+      const header = retry && res?.headers.get('retry-after');
+      let delay = attempt < maxRetries ? 300 * 2 ** attempt : 0;
       if (header) {
         const ms = /^\d+(\.\d+)?$/.test(header)
           ? Number(header) * 1000
           : Date.parse(header) - Date.now();
         if (Number.isFinite(ms)) delay = Math.max(0, ms);
       }
-      if (Date.now() + delay >= deadline) throw new Error('TIME_BUDGET');
-      try {
-        await sleep(delay, undefined, { signal: cancellation });
-      } catch {
-        throw new Error('CANCELLED');
+      if (retry) retryAt = Date.now() + delay;
+      if (!retry || attempt >= maxRetries) {
+        if (res) throw new Error('MODEL_HTTP_' + res.status);
+        throw new Error(timeout.aborted ? 'MODEL_REQUEST_TIMEOUT' : 'MODEL_NETWORK_ERROR');
       }
     }
   };

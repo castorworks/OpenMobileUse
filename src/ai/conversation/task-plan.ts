@@ -7,6 +7,8 @@ import { singleSwipeRequest } from '../../features/video/single-swipe.js';
 import { reason } from '../../execution/observation.js';
 import type { Checkpoint } from './continuation.js';
 import { quantity, requestsItemFields, type RankedSearch } from './item-request.js';
+import { replyHint } from './prompts.js';
+import { retryableModelError, retryDelay } from './retry.js';
 
 const instructions = [
   'Extract the task expressed by the user in message. Call exactly one tool with the supplied observationId.',
@@ -60,8 +62,9 @@ function grounded(message: string, { app, query, limit, format }: RankedSearch) 
 
 export async function extractChatTask(
   message: string, previous: Checkpoint | undefined, decide: Decide | undefined,
-  deadline: number, check: () => void, planning: () => void,
+  deadline: number, check: () => void, planning: () => void, signal = new AbortController().signal,
 ): Promise<Extraction> {
+  signal.throwIfAborted();
   // A preflight lock saves only the original request. All other resumptions
   // must keep the task that was verified before pausing.
   const skip = { modelCalls: 0 };
@@ -81,23 +84,52 @@ export async function extractChatTask(
   schema.properties.query = { type: 'string', maxLength: 200 };
   schema.properties.limit = { type: 'integer', minimum: 1, maximum: 100 };
   schema.required.push('app', 'query', 'limit');
-  const turn = new AgentTurn(decide, deadline, check);
+  const tools = [search, tool(id, 'other_task', 'Keep the complete request for ordinary interactive execution.')];
+  const ready = () => {
+    signal.throwIfAborted();
+    check();
+    if (Date.now() >= deadline) throw Error('TIME_BUDGET');
+  };
+  let modelCalls = 0;
+  let issue: string | undefined;
   planning();
-  try {
-    const decision = await turn.next({
-      instructions, input: { observationId: id, message: request },
-      tools: [search, tool(id, 'other_task', 'Keep the complete request for ordinary interactive execution.')],
-    });
-    const modelCalls = turn.modelCalls;
+  for (let attempt = 0; ; attempt++) {
+    // Start with a clean history so rejected arguments, model prose and
+    // fabricated commands cannot become context for a later extraction.
+    const turn = new AgentTurn(decide, deadline, ready);
+    const hint = issue === 'TASK_PLAN_UNVERIFIED'
+      ? 'The previous plan did not match the message or schema. Check the exact app, query, count, format and all constraints again.'
+      : replyHint(issue);
+    let decision;
+    try {
+      if (attempt) await retryDelay(attempt, deadline, signal);
+      decision = await turn.next({
+        instructions: hint ? instructions + ' ' + hint : instructions,
+        input: { observationId: id, message: request }, tools,
+      });
+    } catch (error) {
+      modelCalls += turn.modelCalls;
+      // The service timer can interrupt a request or its backoff. Preserve
+      // the count on expiry, and let a user cancellation stop the worker.
+      try {
+        ready();
+      } catch (guard) {
+        if (['RUN_TIMEOUT', 'TIME_BUDGET'].includes(reason(guard))) return { reason: 'TIME_BUDGET', modelCalls };
+        throw guard;
+      }
+      issue = reason(error);
+      if (issue === 'CANCELLED') throw error;
+      if (issue === 'RUN_TIMEOUT') return { reason: 'TIME_BUDGET', modelCalls };
+      if (!retryableModelError(issue)) return { reason: issue, modelCalls };
+      continue;
+    }
+    modelCalls += turn.modelCalls;
     if (!decision.rejected) {
       if (decision.name === 'other_task') return { modelCalls };
       const { app, query, limit, format } = decision.args;
       const collection = { app, query, limit, format };
       if (grounded(request, collection)) return { collection, modelCalls };
     }
-    return { reason: 'TASK_PLAN_UNVERIFIED', modelCalls };
-  } catch (error) {
-    check();
-    return { reason: reason(error), modelCalls: turn.modelCalls };
+    issue = 'TASK_PLAN_UNVERIFIED';
   }
 }

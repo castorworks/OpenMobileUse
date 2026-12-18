@@ -68,10 +68,11 @@ export function adbPath() {
   }
   return override || name;
 }
-export async function run(bin: string, args: string[], timeout = 12000): Promise<string> {
+export async function run(bin: string, args: string[], timeout = 12000, signal?: AbortSignal): Promise<string> {
   // execFile avoids interpolation on the host; callers supply only fixed arguments to remote shells.
   const { stdout } = await exec(bin, args, {
     timeout,
+    signal,
     maxBuffer: 16 * 1024 * 1024,
     encoding: 'utf8',
     windowsHide: true,

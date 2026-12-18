@@ -55,7 +55,7 @@ function phone(withSearch = false) {
 async function run(device, user, actions, previous) {
   const prompts = [], records = [], outcomes = [];
   let state;
-  const decide = async (messages, tools, _deadline, count) => {
+  const decide = async (messages, tools, deadline, count) => {
     count();
     const obs = JSON.parse(messages.at(-1).content);
     const refs = tools.find(t => t.function.name === 'save_finding')?.function.parameters.properties.target.enum;
@@ -63,7 +63,7 @@ async function run(device, user, actions, previous) {
     const action = actions[prompts.length];
     prompts.push({ obs, refs });
     assert.ok(action, 'unexpected extra inference');
-    const [name, args] = typeof action === 'function' ? action(ref, refs) : action;
+    const [name, args] = typeof action === 'function' ? action(ref, refs, deadline) : action;
     const { observationId } = obs;
     return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: observationId,
       function: { name, arguments: JSON.stringify({ observationId, ...args }) } }] };
@@ -76,6 +76,10 @@ async function run(device, user, actions, previous) {
 const save = (ref, refs) => {
   assert.deepEqual(refs, [ref('caption')]);
   return ['save_finding', { target: ref('caption') }];
+};
+const expire = t => (_ref, _refs, deadline) => {
+  t.mock.method(Date, 'now', () => deadline + 1);
+  return finish;
 };
 
 test('a verified search exposes the first result for collection before any swipe and checks the final home screen', async () => {
@@ -98,14 +102,27 @@ test('a verified search exposes the first result for collection before any swipe
     ['山间露营', '@一', '1.3万', '海边露营', '@二', '10200']);
 });
 
-test('a gesture and a provider note never count as a finding, and resuming keeps the first verified item', async () => {
+test('early finishes cannot replace a missing item and the model can finish the collection in one turn', async () => {
   const device = phone();
-  const partial = await run(device, task, [save, swipe, finish]);
+  const { result, prompts, records } = await run(device, task, [save, swipe, finish, finish, finish, save, finish]);
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.deepEqual(prompts.map(p => p.obs.taskProgress.count.collected), [0, 1, 1, 1, 1, 1, 2]);
+  assert.deepEqual(device.actions, ['swipe']);
+  assert.deepEqual(records.slice(0, -1).filter(r => r.action === 'check').map(r => r.reading.label),
+    ['山间露营', '@一', '1.3万', '海边露营', '@二', '10200']);
+  assert.deepEqual(records.at(-1), { action: 'check', inApp: device.view.app });
+  assert.doesNotMatch(result.answer, /编造|虚构/);
+});
+
+test('a gesture and a provider note never count as a finding, and resuming after timeout keeps the verified item', async t => {
+  const device = phone();
+  const partial = await run(device, task, [save, swipe, finish, expire(t)]);
   assert.equal(partial.result.status, 'needs_review');
-  assert.equal(partial.result.reason, 'FINDINGS_INCOMPLETE');
-  assert.match(partial.result.answer, /1\/2/);
+  assert.equal(partial.result.reason, 'TIME_BUDGET');
+  assert.deepEqual(partial.state.goals.count, { collected: 1, required: 2 });
   assert.match(partial.result.answer, /山间露营/);
   assert.doesNotMatch(partial.result.answer, /编造|虚构/);
+  t.mock.restoreAll();
   const resumed = await run(device, '继续', [save, finish], partial.state);
   assert.equal(resumed.result.status, 'succeeded', resumed.result.reason);
   assert.deepEqual(resumed.prompts[0].obs.taskProgress.count, { collected: 1, required: 2 });
@@ -113,14 +130,14 @@ test('a gesture and a provider note never count as a finding, and resuming keeps
   assert.match(resumed.result.answer, /山间露营.*\n.*海边露营/);
 });
 
-test('a fabricated reference and a title changed during inference are rejected without recording', async () => {
+test('a fabricated reference and a title changed during inference are rejected without recording', async t => {
   const device = phone();
   const { result, prompts, records, outcomes } = await run(device, task, [
     ref => ['save_finding', { target: ref('like_count') }],
     (ref, refs) => { device.results(1); return save(ref, refs); },
-    finish,
+    finish, expire(t),
   ]);
-  assert.equal(result.reason, 'FINDINGS_INCOMPLETE');
+  assert.equal(result.reason, 'TIME_BUDGET');
   assert.ok(outcomes.includes('INVALID_ARGUMENTS'));
   assert.ok(outcomes.includes('STALE_OBSERVATION'));
   assert.equal(prompts.at(-1).obs.taskProgress.count.collected, 0);

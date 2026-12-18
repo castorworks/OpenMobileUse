@@ -5,7 +5,7 @@ import { reason } from '../../execution/observation.js';
 import { observationId, type View } from '../../execution/step-model.js';
 import type { Target } from '../../devices/types.js';
 import { clock, ServiceError, type RunData } from '../../storage/run-store.js';
-import type { OwnedDriverSession, ServiceDrivers } from '../devices/drivers.js';
+import type { DriverSession, OwnedDriverSession, ServiceDrivers } from '../devices/drivers.js';
 import type { DeviceRegistry } from '../devices/registry.js';
 import { requireObservation } from './capture.js';
 import { json, type ServicePrincipal } from './contracts.js';
@@ -25,6 +25,11 @@ function pendingId(deviceId: string, alias: string, runId: string, sequence: num
 // Lock every known alias of the same physical phone. Pending actions belong
 // to that phone even after its active USB or network transport changes.
 export class RunSessions {
+  private readonly idle = new Map<string, {
+    id: string; viewer: AbortSignal; opened: DriverSession; detach(): void;
+  }>();
+  private readonly closing = new Map<string, Promise<void>>();
+
   constructor(
     private readonly db: RunData['db'],
     private readonly devices: DeviceRegistry,
@@ -109,6 +114,7 @@ export class RunSessions {
         }
         const saved = requireObservation(this.db, input.observationId, deviceId, Date.parse(exact.time));
         const signal = AbortSignal.timeout(this.defaultTimeoutMs);
+        await this.releaseIdle(deviceId);
         const opened = await this.drivers.open(target, dispatch, 'foreground', signal);
         try {
           this.rememberDriverSession(leaseId, deviceId, opened.owned);
@@ -151,6 +157,52 @@ export class RunSessions {
       this.db.prepare('INSERT INTO service_owned_sessions(runId,deviceId,descriptor) VALUES(?,?,?)')
         .run(id, deviceId, JSON.stringify(owned));
     }
+  }
+
+  // Only keep a successful foreground session warm. No device lock or
+  // dispatch permission survives the end of a run. The recovery row stays
+  // in place until the driver has actually closed, even across a crash.
+  keepIdle(id: string, deviceId: string, opened: DriverSession, viewer: AbortSignal) {
+    const release = () => { void this.releaseIdle(deviceId).catch(() => {}); };
+    const timer = setTimeout(release, 45_000);
+    timer.unref();
+    viewer.addEventListener('abort', release, { once: true });
+    this.idle.set(deviceId, { id, opened, viewer, detach() {
+      clearTimeout(timer);
+      viewer.removeEventListener('abort', release);
+    } });
+  }
+
+  async takeIdle(id: string, deviceId: string, dispatch: Dispatch, viewer?: AbortSignal) {
+    const prior = this.idle.get(deviceId);
+    if (!prior || prior.viewer !== viewer || viewer.aborted || !prior.opened.rebind) {
+      await this.releaseIdle(deviceId);
+      return;
+    }
+    const device = prior.opened.rebind(dispatch);
+    this.db.prepare('UPDATE service_owned_sessions SET runId = ? WHERE runId = ? AND deviceId = ?')
+      .run(id, prior.id, deviceId);
+    prior.detach();
+    this.idle.delete(deviceId);
+    return { ...prior.opened, device };
+  }
+
+  private async releaseIdle(deviceId: string) {
+    // The timer or viewer may have failed to close a session while this
+    // operation was waiting for the physical device lock.
+    if (this.devices.cleanupFailed.has(deviceId)) throw Error('DEVICE_SESSION_CLOSE_FAILED');
+    const prior = this.idle.get(deviceId);
+    if (!prior) return this.closing.get(deviceId);
+    prior.detach();
+    this.idle.delete(deviceId);
+    const closing = this.closeDriverSession(prior.id, deviceId, prior.opened)
+      .finally(() => this.closing.delete(deviceId));
+    this.closing.set(deviceId, closing);
+    await closing;
+  }
+
+  async closeIdle() {
+    await Promise.allSettled([...this.closing.values(), ...Array.from(this.idle.keys(), id => this.releaseIdle(id))]);
   }
 
   async closeDriverSession(

@@ -14,6 +14,7 @@ import type { CommandStep, Platform } from '../../devices/types.js';
 import { active, clock, ServiceError, type RunData, type RunStore } from '../../storage/run-store.js';
 import { servicePlatforms } from '../devices/drivers.js';
 import type { DeviceRegistry } from '../devices/registry.js';
+import type { LiveControls } from '../devices/live-controls.js';
 import { requireObservation } from './capture.js';
 import type { Job, ModelProfile, RunLimits, RunRequest, RunResources, ServicePrincipal } from './contracts.js';
 
@@ -40,11 +41,13 @@ interface SubmissionOptions {
   data: RunData;
   store: RunStore;
   devices: DeviceRegistry;
+  controls: LiveControls;
   resources: RunResources;
   profiles: readonly ModelProfile[];
   limits: RunLimits;
   checkAuthorization(principal: ServicePrincipal, request: RunRequest): void;
   hasPending(deviceId: string): boolean;
+  touching(deviceId: string): boolean;
   accepting(): boolean;
   schedule(): void;
 }
@@ -119,8 +122,11 @@ export class RunSubmission {
         const compiled = await compileStep(input.step, platform);
         if (compiled.observation) throw Error('INVALID_STEP');
         step = compiled.step;
-        if ((step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step)) &&
-            typeof input.observationId !== 'string') throw Error('OBSERVATION_REQUIRED');
+        const gesture = step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step);
+        if (input.livePreview !== undefined) {
+          if (input.observationId !== undefined || request.onBusy === 'queue' || request.preview ||
+              (!gesture && !(step.kind === 'back' && !step.selector))) throw Error('INVALID_STEP');
+        } else if (gesture && typeof input.observationId !== 'string') throw Error('OBSERVATION_REQUIRED');
       } catch (error) {
         throw new ServiceError(422, reason(error));
       }
@@ -181,6 +187,11 @@ export class RunSubmission {
       const prior = this.existingRequest(principal, idempotencyKey, checksum);
       if (prior) return prior;
       if (!accepting()) throw new ServiceError(503, 'SERVICE_UNAVAILABLE');
+      if (this.options.touching(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
+      if (input.livePreview !== undefined) {
+        if (kind !== 'step') throw new ServiceError(422, 'INVALID_STEP');
+        this.options.controls.check(request, principal, devices.transport(deviceId));
+      }
       const count = Number(data.db.prepare(
         `SELECT COUNT(*) AS n FROM service_runs WHERE deviceId = ? AND status IN ${active}`,
       ).get(deviceId)?.n);

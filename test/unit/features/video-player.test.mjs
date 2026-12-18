@@ -105,19 +105,20 @@ test('recorded pauses recompute the player centre on replay and skip a paused wo
   await assert.rejects(compileScript({ ...data, steps: [{ inApp: app, command: { ...command, x: 0.5 } }] }, 'android'), /INVALID_SCRIPT_STEP/);
 });
 
-async function requestCenterPause(phoneDevice) {
+async function requestCenterPause(phoneDevice, deadline) {
   let decisions = 0;
   const events = [];
   const result = await runConversation(phoneDevice, identity, 'android', [{ user: '点视频中央一次并确认暂停' }],
-    async (messages, tools, deadline, count) => {
+    async (messages, tools, _limit, count) => {
       count();
-      assert.equal(++decisions, 1);
+      if (!deadline) assert.equal(++decisions, 1);
       assert.ok(tools.some(t => t.function.name === 'pause_video_center'));
       const observation = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
       return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'pause',
         function: { name: 'pause_video_center', arguments: JSON.stringify({ observationId: observation.observationId }) } }] };
     }, signal, async () => assert.fail('An unverified pause cannot be recorded as successful'),
-    (name, status) => events.push(status), () => true);
+    (name, status) => events.push(status), () => true,
+    undefined, false, undefined, undefined, undefined, undefined, deadline);
   return { result, events };
 }
 
@@ -131,13 +132,13 @@ test('a conversation reports an unconfirmed pause and stops after the single on-
   assert.equal(phoneDevice.clicks.length, 1);
 });
 
-test('a screenshot with the wrong orientation stops the centre-pause request before any tap', async () => {
+test('a screenshot with the wrong orientation is rechecked until timeout without tapping', async () => {
   const phoneDevice = phone([playing]);
   phoneDevice.screenshot = () => sharp(screenshot).rotate(90).png().toBuffer();
-  const { result } = await requestCenterPause(phoneDevice);
+  const { result, events } = await requestCenterPause(phoneDevice, Date.now() + 1100);
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'SCREENSHOT_GEOMETRY_MISMATCH');
-  assert.match(result.answer, /未点击视频中央/);
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.ok(events.filter(status => status === 'SCREENSHOT_GEOMETRY_MISMATCH').length >= 2);
   assert.equal(phoneDevice.clicks.length, 0);
 });
 

@@ -17,7 +17,7 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
     if (!$('dialog').open) $('dialog').showModal();
   }
 
-  let platformEnvironment;
+  let platformEnvironment, installingHosSdk = false;
   function showPlatformTools() {
     return api
       .environment()
@@ -29,10 +29,26 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
         feedback('settings-status', () => describe(e.message), 'error');
       });
   }
+  async function installHosSdk() {
+    if (installingHosSdk || !ui.model.local) return;
+    installingHosSdk = true;
+    renderPlatformTools(platformEnvironment);
+    feedback('settings-status', () => t('installingHosSdk'), 'info');
+    try {
+      await api.platformSetup('hoscrcpy');
+      feedback('settings-status', () => t('reconnectHosPreview'), 'success');
+    } catch (e) {
+      feedback('settings-status', () => describe(e.message), 'error');
+    } finally {
+      installingHosSdk = false;
+      if (ui.model.local) await showPlatformTools();
+    }
+  }
   function renderPlatformTools(env) {
     $('platforms').replaceChildren(
       ...(ui.model.macHost ? ['ios', 'android', 'harmony'] : ['android', 'harmony']).map((k) => {
         const row = element('p', nice(k) + ' · ' + t(env[k] ? 'toolchainFound' : 'toolchainMissing'));
+        if (k === 'harmony' && env.hosSdkInstalled) row.append(' · ' + t('hosSdkInstalled'));
         if (ui.scanErrors[k]) row.append(' · ' + t('lastScanFailed') + ' · ' + describe(ui.scanErrors[k]));
         if (k === 'android' && env.androidSetup.supported) {
           if (!env.android) {
@@ -69,6 +85,11 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
             }
           };
           row.append(link);
+        } else if (k === 'harmony' && !env.hosSdkInstalled) {
+          const setup = element('button', t('installHosSdk'), 'text-button');
+          setup.disabled = installingHosSdk;
+          setup.onclick = installHosSdk;
+          row.append(' · ' + t('hosSdkDownload'), setup);
         }
         return row;
       }),

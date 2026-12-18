@@ -7,6 +7,7 @@ import { chatOverview, conversationPath, readConversation } from './history.mjs'
 import { blockedReason, formatFrame, readImage } from './preview.mjs';
 import { devicePath, errorCode, listItems } from './requests.mjs';
 import { RunTracker } from './runs.mjs';
+import { LivePreview } from './live-preview.mjs';
 import { ScriptLibrary } from './scripts.mjs';
 
 export { errorCode };
@@ -17,6 +18,7 @@ export class Workbench {
     this.preferences = options.preferences || new Preferences(options.secure, options.systemLanguage);
     this.service = new WorkbenchConnection(emit, this.preferences, options, () => this.runs.reset());
     this.runs = new RunTracker(emit, this.service);
+    this.live = new LivePreview(emit);
     this.emulator = options.emulator || new DesktopEmulator(
       options.confirmSetup,
       (message, messageKey, messageValues) => this.emit({ type: 'setup', message, messageKey, messageValues }),
@@ -44,6 +46,33 @@ export class Workbench {
   saveSettings(options) { return this.service.saveSettings(options); }
   diagnoseService() { return this.service.diagnoseService(); }
   devices() { return this.service.devices(); }
+  livePreview(device, streamId, images) {
+    if (!device) return this.live.stop(streamId);
+    this.live.start(this.context(), device, streamId, images);
+  }
+
+  liveTouch(device, streamId, input) {
+    return this.live.touch(device, streamId, input);
+  }
+
+  async liveAction(deviceId, streamId, step, width, height, conversationId, revision, displayedFrame) {
+    if (!['tap', 'swipe', 'back'].includes(step?.action)) throw Error('INVALID_STEP');
+    const { api, signal } = this.context();
+    const livePreview = this.live.reference(deviceId, streamId, width, height, displayedFrame);
+    const input = { step, livePreview };
+    if (conversationId) {
+      input.conversationId = conversationId;
+      input.conversationETag = revision ?? await this.conversationTag(api, signal, conversationId, deviceId);
+      this.live.reference(deviceId, streamId, width, height, displayedFrame);
+    }
+    // The existing stream continues to show the result. Do not request a
+    // separate screenshot or wait in a queue behind another operator.
+    const run = await this.invoke(api, signal, { deviceId, kind: 'step', input, onBusy: 'reject' });
+    return {
+      result: { ...run.result, status: run.status, reason: run.reason },
+      chatId: run.conversationId,
+    };
+  }
 
   assertLocalHost() {
     if (!this.preferences.config().local) throw Error('REMOTE_HOST_SETUP');
@@ -252,6 +281,6 @@ export class Workbench {
   async shutdown() {
     this.service.shutdown();
     const observers = Array.from(this.watchers.values(), (run) => run.done);
-    await Promise.allSettled([this.emulator.close({ keepRunning: true }), ...observers]);
+    await Promise.allSettled([this.live.stop(), this.emulator.close({ keepRunning: true }), ...observers]);
   }
 }

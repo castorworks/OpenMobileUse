@@ -15,6 +15,7 @@ import { authorizeRun } from './access.js';
 import { discoverChatSkills, resolveChatSkill } from './chat-skills.js';
 import type { Delivery, Handler } from './routes/types.js';
 import { deviceRoutes } from './routes/device.js';
+import { DevicePreviews } from './routes/preview.js';
 import { runRoutes } from './routes/run.js';
 import { scriptRoutes } from './routes/script.js';
 import { conversationRoutes } from './routes/conversation.js';
@@ -146,7 +147,10 @@ export async function createApiServer(options: ApiServerOptions) {
     },
   });
 
+  const previews = new DevicePreviews(data, runs);
   const handlers: Record<string, Handler> = {
+    streamDevicePreview: previews.stream,
+    sendDeviceTouch: previews.touch,
     health: ({ send }) => send(200, { status: 'ok' }, { [localInstanceHeader]: instanceId }),
     readiness: ({ send }) => {
       if (!ready || draining) throw new ApiError(503, 'SERVICE_UNAVAILABLE');
@@ -160,7 +164,7 @@ export async function createApiServer(options: ApiServerOptions) {
       if (!options.desktopManaged || !announcedUrl || request.headers.origin ||
           grant?.subject !== 'desktop-local' || !grant.devices.includes('*') || parameters[localInstanceHeader] !== instanceId)
         throw new ApiError(403, 'FORBIDDEN');
-      if (inFlight !== 1 || !runs.beginIdleShutdown()) throw new ApiError(409, 'SERVICE_BUSY');
+      if (inFlight !== 1 + previews.size || !runs.beginIdleShutdown()) throw new ApiError(409, 'SERVICE_BUSY');
       draining = true;
       send(204);
       setImmediate(() => { void close().catch(() => {}); });
@@ -289,6 +293,7 @@ export async function createApiServer(options: ApiServerOptions) {
       draining = true;
       const stopped = new Promise<void>((done) => server.close(() => done()));
       try {
+        await previews.close();
         await runs.close();
       } finally {
         server.closeAllConnections();

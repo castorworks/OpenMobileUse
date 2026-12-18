@@ -7,7 +7,7 @@ import type { Target } from '../devices/types.js';
 import type { Move } from '../features/bluetooth/navigation.js';
 
 export type Dispatch = (
-  kind: Move | 'swipe' | 'input' | 'launch' | 'goHome' | 'wakeScreen' | 'dismissLockScreen' | 'dismissKeyboard',
+  kind: Move | 'touch' | 'swipe' | 'input' | 'launch' | 'goHome' | 'wakeScreen' | 'dismissLockScreen' | 'dismissKeyboard',
   perform: () => Promise<unknown>,
   verify?: () => Promise<boolean>,
 ) => Promise<void>;

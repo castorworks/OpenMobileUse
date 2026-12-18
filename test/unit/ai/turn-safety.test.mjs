@@ -12,7 +12,13 @@ const night = checked => ({ ...button('night', '夜间模式'), role: 'android.w
 const finish = (evidence = 'foreground') => ['finish', { evidence, message: '夜间模式已开启' }];
 const tap = ['tap', { target: 'n1' }];
 
-async function exercise(user, controls, choices, { onTap, workflow, resume } = {}) {
+// Complete the specified number of model replies, then cross the deadline
+// during the next one. An unverified finish must never become a receipt.
+const expireAfter = (t, replies) => (count, deadline) => {
+  if (count === replies + 1) t.mock.method(Date, 'now', () => deadline + 1);
+};
+
+async function exercise(user, controls, choices, { onTap, workflow, resume, clock } = {}) {
   const calls = [], writes = [], recorded = [], events = [];
   const view = { app: 'example.mobile', window: 'main', width: 200, height: 400, rotation: 0, controls };
   const device = {
@@ -39,10 +45,11 @@ async function exercise(user, controls, choices, { onTap, workflow, resume } = {
     results: { roundSteps() {} }, check() {}, progress() {},
     recording: { remaining: () => 100, confirm: steps => recorded.push(...steps) },
   });
-  const decide = async (messages, tools, _deadline, count) => {
+  const decide = async (messages, tools, deadline, count) => {
     count();
     const obs = JSON.parse(messages.at(-1).content);
     calls.push({ obs, tools });
+    clock?.(calls.length, deadline);
     const [name, args] = (typeof choices === 'function' ? choices(obs, calls.length, view) : choices[calls.length - 1])
       ?? ['ask_user', { message: '请核对' }];
     return { role: 'assistant', content: null, tool_calls: [{ id: obs.observationId, type: 'function',
@@ -54,11 +61,14 @@ async function exercise(user, controls, choices, { onTap, workflow, resume } = {
   return { result, calls, writes, recorded, events, device, view };
 }
 
-test('a switch reference proves its reading, never the opposite value asserted by the model', async () => {
+test('a switch reference proves its reading, never the opposite value asserted by the model', async t => {
   for (const evidence of ['n1', 'foreground']) {
-    const { result, recorded, writes } = await exercise('请打开夜间模式', [night(false)], [finish(evidence)]);
+    const { result, recorded, writes, calls } = await exercise('请打开夜间模式', [night(false)], () => finish(evidence),
+      { clock: expireAfter(t, 2) });
     assert.equal(result.status, 'needs_review');
-    assert.equal(result.reason, 'SWITCH_STATE_UNVERIFIED');
+    assert.equal(result.reason, 'TIME_BUDGET');
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(call => call.obs.controls[0].checked === false));
     assert.deepEqual(recorded, []);
     assert.deepEqual(writes, []);
   }
@@ -100,17 +110,24 @@ test('recording verifies an intermediate switch reading before returning home', 
   assert.deepEqual(run.writes, ['tap', 'home']);
 });
 
-test('an unknown page cannot be inferred from a stationary foreground or an unchanged button', async () => {
+test('an unknown page cannot be inferred from a stationary foreground or an unchanged button', async t => {
   for (const actions of [[finish()], [tap, finish('n1')]]) {
-    const run = await exercise('打开书架', [button('shelf', '书架')], actions);
+    const run = await exercise('打开书架', [button('shelf', '书架')], actions,
+      { clock: expireAfter(t, actions.length) });
     assert.equal(run.result.status, 'needs_review');
-    assert.equal(run.result.reason, 'TASK_INCOMPLETE');
+    assert.equal(run.result.reason, 'TIME_BUDGET');
+    assert.equal(run.calls.length, actions.length + 1);
+    assert.deepEqual(run.writes, actions.length === 1 ? [] : ['tap']);
   }
 });
 
-test('skipping a natural search cannot be certified by citing the search button', async () => {
-  const { result } = await exercise('搜索猫咪', [button('search', '搜索')], [finish('n1')]);
-  assert.equal(result.reason, 'SEARCH_NOT_SUBMITTED');
+test('skipping a natural search cannot be certified by citing the search button', async t => {
+  const { result, calls, writes, recorded } = await exercise('搜索猫咪', [button('search', '搜索')], () => finish('n1'),
+    { clock: expireAfter(t, 2) });
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.equal(calls.length, 3);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(recorded, []);
 });
 
 test('an unrequested send is hidden and an authorized send requires review without auto-recording it', async () => {
@@ -126,16 +143,20 @@ test('an unrequested send is hidden and an authorized send requires review witho
 });
 
 const skill = ['run_skill', { skillId: 'demo.route', skillVersion: 1 }];
-test('revisiting the same list and detail with no progress is bounded', async () => {
+test('revisiting the same list and detail asks for another route instead of ending at the cycle limit', async t => {
   const { result, calls, writes } = await exercise('查询历史价格', [button('open', '详情')], () => tap, {
+    clock: expireAfter(t, 6),
     onTap(v, node) {
       v.controls = node.id === 'open' ? [button('back', '返回')] : [button('open', '详情')];
     },
   });
-  assert.equal(result.reason, 'NAVIGATION_LOOP');
+  assert.equal(result.reason, 'TIME_BUDGET');
   assert.equal(result.status, 'needs_review');
+  assert.equal(calls.length, 7);
   assert.equal(writes.length, 6);
   assert.match(calls[4].obs.nextDecision, /Repeated navigation/);
+  assert.ok(calls[6].tools.some(tool => tool.function.name === 'tap'));
+  assert.ok(!calls[6].tools.some(tool => tool.function.name === 'report_partial'));
 });
 
 test('an unconfirmed clear stops ordinary input and both search paths before sending new text', async () => {

@@ -18,7 +18,7 @@ const card = (title, author, time = '00:01') => ({
 const first = card('作品甲', '@作者甲'), next = card('作品乙', '@作者乙');
 
 async function run({ replies, after = [next], before = first, request = instruction,
-  lost = false, recoverLost = false, stale = false }) {
+  lost = false, recoverLost = false, stale = false, onDecision }) {
   let sends = 0, reads = 0, polls = 0, decisions = 0;
   const records = [], events = [], actions = [], prompts = [];
   const device = {
@@ -39,11 +39,12 @@ async function run({ replies, after = [next], before = first, request = instruct
       }
     },
   };
-  const decide = async (messages, tools, _deadline, count) => {
+  const decide = async (messages, tools, deadline, count) => {
     count();
     const obs = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
     prompts.push({ obs, tools });
     const name = replies[decisions++] ?? 'finish';
+    onDecision?.(decisions, deadline);
     if (name === 'text') return { role: 'assistant', content: '已换到作品乙。', tool_calls: [] };
     if (name === 'timeout') throw Error('MODEL_TIMEOUT');
     const tool = name === 'down' ? 'swipe' : name;
@@ -135,27 +136,39 @@ test('a lost swipe reply is resolved only when the new video is verified', async
   assert.equal(unchanged.sends, 1);
   assert.deepEqual(unchanged.records, []);
 });
-test('a skipped swipe cannot succeed, and a swipe cannot complete other requested work', async () => {
-  const skipped = await run({ replies: ['finish'] });
-  assert.equal(skipped.sends, 0);
-  assert.equal(skipped.result.status, 'needs_review');
-  const request = '只上滑一次，核对作品标题，然后点详情。';
-  const unfinished = await run({ request, replies: ['swipe','text'] });
-  assert.equal(unfinished.result.status, 'needs_review');
-  const completed = await run({ request, replies: ['swipe','swipe','tap','finish'] });
-  assert.equal(completed.result.status, 'succeeded');
-  assert.deepEqual(completed.actions, ['swipe', 'tap']);
+test('a premature finish leaves the swipe available until a fresh decision sends it', async () => {
+  const r = await run({ replies: ['finish', 'swipe'] });
+  assert.equal(r.result.status, 'succeeded', r.result.reason);
+  assert.equal(r.prompts[1].obs.lastBlocker.outcome, 'SWIPE_NOT_DISPATCHED');
+  assert.equal(r.prompts[1].obs.singleSwipe.remaining, 1);
+  assert.deepEqual(r.actions, ['swipe']);
 });
 
-test('a second swipe in another direction cannot count as the requested tap', async () => {
+test('a premature follow-up report leaves the requested tap pending and the verified swipe spent', async () => {
   const request = '只上滑一次，核对作品标题，然后点详情。';
-  const r = await run({ request, replies: ['swipe', 'down', 'finish'] });
+  const r = await run({ request, replies: ['swipe', 'text', 'swipe', 'tap', 'finish'] });
+  assert.equal(r.result.status, 'succeeded', r.result.reason);
+  assert.equal(r.prompts[2].obs.lastBlocker.outcome, 'TASK_INCOMPLETE');
+  assert.deepEqual(r.prompts[2].obs.singleSwipe, r.prompts[1].obs.singleSwipe);
+  assert.equal(r.prompts[2].obs.singleSwipe.remaining, 0);
+  assert.ok(r.events.some(([, status]) => status === 'SWIPE_LIMIT_REACHED'));
+  assert.deepEqual(r.actions, ['swipe', 'tap']);
+  assert.deepEqual(r.records.filter(s => s.action !== 'check').map(s => s.action), ['swipe', 'tap']);
+});
+
+test('a second swipe in another direction cannot count as the requested tap', async t => {
+  const request = '只上滑一次，核对作品标题，然后点详情。';
+  const r = await run({ request, replies: ['swipe', 'down', 'finish'], onDecision(index, deadline) {
+    if (index === 4) t.mock.method(Date, 'now', () => deadline + 1);
+  } });
   const swipe = i => r.prompts[i].tools.find(t => t.function.name === 'swipe');
   assert.deepEqual(swipe(0).function.parameters.properties.direction.enum, ['up']);
   assert.equal(swipe(1), undefined);
   assert.equal(r.prompts[1].obs.singleSwipe.remaining, 0);
   assert.deepEqual(r.prompts[1].obs.savedNotes, ['本轮发现']);
-  assert.equal(r.result.reason, 'TASK_INCOMPLETE');
+  assert.equal(r.result.reason, 'TIME_BUDGET');
+  assert.equal(r.prompts[3].obs.lastBlocker.outcome, 'TASK_INCOMPLETE');
+  assert.equal(swipe(3), undefined);
   assert.ok(r.events.some(([, status]) => status === 'SWIPE_LIMIT_REACHED'));
   assert.deepEqual(r.actions, ['swipe']);
 });
@@ -193,11 +206,17 @@ test('identity is compared across like fields, and an explicit required switch m
   assert.equal(same.result.reason, 'SWIPE_ITEM_UNCHANGED');
 });
 
-test('missing evidence before dispatch leaves the gesture unsent', async () => {
-  const r = await run({ before: card(undefined, undefined), replies: ['swipe','text'] });
-  assert.equal(r.sends, 0);
-  assert.equal(r.result.status, 'needs_review');
-  assert.equal(r.result.reason, 'SWIPE_BASELINE_UNAVAILABLE');
+test('missing evidence before dispatch leaves the gesture available until a title appears', async () => {
+  const before = card(undefined, undefined);
+  const r = await run({ before, replies: ['swipe', 'text', 'swipe'], onDecision(index) {
+    if (index === 2) before.controls = structuredClone(first.controls);
+  } });
+  assert.equal(r.result.status, 'succeeded', r.result.reason);
+  assert.equal(r.prompts[2].obs.lastBlocker.outcome, 'SWIPE_BASELINE_UNAVAILABLE');
+  assert.equal(r.prompts[2].obs.singleSwipe.remaining, 1);
+  assert.match(r.result.answer, /作品甲.*作品乙/);
+  assert.deepEqual(r.actions, ['swipe']);
+
   const justSwipe = await run({ request: '只上滑一次', before: card(undefined, undefined), replies: ['swipe','text'] });
   assert.equal(justSwipe.result.status, 'succeeded');
   assert.equal(justSwipe.sends, 1);

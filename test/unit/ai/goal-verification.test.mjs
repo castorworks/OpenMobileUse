@@ -1,13 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+
+test.beforeEach(t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(timers, 'setTimeout', async ms => { now += ms; });
+});
 
 async function run(user, choose, tapError) {
   const view = { app: 'example.start', window: 'main', width: 200, height: 400, rotation: 0, controls: [{
     id: 'alerts', role: 'android.widget.Switch', labels: ['通知'], checked: false,
     enabled: true, secret: false, editable: false, focused: false, bounds: { x: 10, y: 10, width: 60, height: 30 },
   }] };
-  const actions = [], records = [], events = [];
+  const actions = [], records = [], events = [], observations = [];
   const device = {
     snapshot: async () => structuredClone(view),
     async perform(step) {
@@ -24,13 +31,23 @@ async function run(user, choose, tapError) {
   const decide = async (messages, _tools, _deadline, count) => {
     count();
     const obs = JSON.parse(messages.at(-1).content);
+    observations.push(obs);
     const [name, args] = choose(obs, view);
     return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: obs.observationId,
       function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) } }] };
   };
+  const deadline = Date.now() + 3000;
   const result = await runConversation(device, 'android:test', 'android', [{ user }], decide,
-    new AbortController().signal, async step => records.push(step), (_name, status) => events.push(status), () => true);
-  return { result, records, actions, events };
+    new AbortController().signal, async step => records.push(step), (_name, status) => events.push(status), () => true,
+    undefined, false, undefined, undefined, undefined, undefined, deadline);
+  if (result.reason === 'TIME_BUDGET') assert.equal(Date.now(), deadline);
+  return { result, records, actions, events, observations };
+}
+
+function timedOut(result) {
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.ok(result.modelCalls > 3);
 }
 
 const tap = obs => ['tap', { target: obs.controls[0].ref }];
@@ -51,8 +68,7 @@ test('a switch changing during finish records the new state after a single tap',
 test('an unchanged switch blocks a repeat tap and cannot finish on foreground evidence', async () => {
   const { result, actions, events } = await run('打开通知开关', obs =>
     ['t1', 't2'].includes(obs.observationId) ? tap(obs) : finish('foreground'));
-  assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'SWITCH_STATE_UNVERIFIED');
+  timedOut(result);
   assert.deepEqual(actions, ['tap']);
   assert.ok(events.includes('SWITCH_STATE_UNVERIFIED'));
 });
@@ -64,21 +80,23 @@ test('an optimistic switch change that reverts before finish stays unconfirmed',
       view.controls[0].checked = true;
       return ['wait', {}];
     }
-    assert.equal(obs.controls[0].checked, true);
+    assert.equal(obs.controls[0].checked, obs.observationId === 't3');
     view.controls[0].checked = false;
     return finish('foreground');
   });
-  assert.equal(result.reason, 'SWITCH_STATE_UNVERIFIED');
+  timedOut(result);
   assert.deepEqual(actions, ['tap']);
 });
 
 test('a missed tap remains unresolved even if the switch later changes independently', async () => {
-  const { result, records } = await run('打开通知开关', (obs, view) => {
+  const { result, records, actions, events } = await run('打开通知开关', (obs, view) => {
     if (obs.observationId === 't1') return tap(obs);
     view.controls[0].checked = true;
     return finish(obs.controls[0].ref);
   }, 'ELEMENT_DISABLED');
-  assert.equal(result.reason, 'ELEMENT_DISABLED');
+  timedOut(result);
+  assert.equal(events[0], 'ELEMENT_DISABLED');
+  assert.deepEqual(actions, ['tap']);
   assert.deepEqual(records, []);
 });
 
@@ -87,21 +105,22 @@ for (const actual of ['example.reader', 'example.other']) {
     let time = 0;
     t.mock.method(performance, 'now', () => (time += 10001));
     const target = 'example.reader';
-    const { result, actions, records, events } = await run('打开阅读器', (obs, view) => {
+    const { result, actions, records, events, observations } = await run('打开阅读器', (obs, view) => {
       if (obs.observationId === 't1') return ['launch_app', { app: target }];
       view.app = actual;
       return finish('foreground');
     });
     assert.equal(events[0], 'APP_NOT_FOREGROUND');
-    assert.equal(result.modelCalls, 2);
     assert.deepEqual(actions, [target]);
     if (actual === target) {
+      assert.equal(result.modelCalls, 2);
       assert.equal(result.status, 'succeeded');
       assert.deepEqual(records.map(step => step.action), ['launchApp', 'check']);
       assert.equal(records.at(-1)?.inApp, target);
     } else {
-      assert.equal(result.reason, 'APP_NOT_FOREGROUND');
-      assert.match(result.answer, /example\.other/);
+      timedOut(result);
+      assert.equal(observations.at(-1).app, actual);
+      assert.equal(observations.at(-1).unconfirmedApp, target);
       assert.deepEqual(records, []);
     }
   });

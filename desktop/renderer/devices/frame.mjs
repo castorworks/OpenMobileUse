@@ -7,16 +7,17 @@ export function createFrameView(ui) {
   const { $, state } = ui;
 
   function fit() {
-    const img = $('shot'),
-      canvas = $('canvas'),
-      screen = $('screen');
-    if (!img.naturalWidth || screen.hidden) return;
+    const live = $('live-screen'), canvas = $('canvas');
+    const screen = live.hidden ? $('screen') : live;
+    const width = live.hidden ? $('shot').naturalWidth : live.width;
+    const height = live.hidden ? $('shot').naturalHeight : live.height;
+    if (screen.hidden || !width || !height) return;
     const scale = Math.min(
-      (canvas.clientWidth - 30) / img.naturalWidth,
-      (canvas.clientHeight - 30) / img.naturalHeight,
+      (canvas.clientWidth - 30) / width,
+      (canvas.clientHeight - 30) / height,
     );
-    screen.style.width = Math.max(1, img.naturalWidth * scale) + 'px';
-    screen.style.height = Math.max(1, img.naturalHeight * scale) + 'px';
+    screen.style.width = Math.max(1, width * scale) + 'px';
+    screen.style.height = Math.max(1, height * scale) + 'px';
   }
   let drawnFrame;
   new ResizeObserver(fit).observe($('canvas'));
@@ -27,15 +28,19 @@ export function createFrameView(ui) {
   };
 
   function renderFrame() {
-    const s = state(),
-      f = s.frame;
-    $('no-frame').hidden = !!f;
+    const s = state(), live = ui.live.sync(), video = $('live-screen');
+    $('manual-controls').dataset.live = String(live.streaming);
+    // An encoder can take time to come online (notably while WDA starts).
+    // Keep showing the last known capture and its time until a live frame
+    // arrives. The read-only guard also applies to this fallback.
+    const f = live.format ? null : s.frame;
+    video.hidden = !live.format;
+    if (live.format) fit();
+    $('no-frame').hidden = !!f || !!live.format;
     $('screen').hidden = !f;
-    $('empty-label').textContent = !ui.selected
-      ? t('selectDeviceForFrame')
-      : s.busy
-        ? t('readingScreen')
-        : t('refreshForFrame');
+    const empty = !ui.selected ? 'selectDeviceForFrame' :
+      live.streaming ? live.connecting : s.busy ? 'readingScreen' : 'refreshForFrame';
+    $('empty-label').textContent = t(empty);
     if (f !== drawnFrame) {
       drawnFrame = f;
       ui.displayedFrame = null;
@@ -54,9 +59,15 @@ export function createFrameView(ui) {
     }
     $('control').options[0].textContent = t('selectControl');
     $('control').value = s.hit === null ? '' : String(s.hit);
-    $('frame-time').textContent = f ? clock(f.observedAt) : t('noCapture');
-    $('foreground').textContent = f?.app || (f ? t('sessionFrame') : t('waitingCapture'));
-    $('geometry').textContent = f?.width ? f.width + ' × ' + f.height : '';
+    const time = $('frame-time'), size = live.format ? video : f;
+    time.dataset.live = String(!!live.format);
+    time.textContent = live.format ? t(live.format === 'png' ? 'liveImages' : 'liveVideo') :
+      live.streaming ? t(live.connecting) : live.paused ? t('pausedLive') : f ? clock(f.observedAt) : t('noCapture');
+    const foreground = f?.app || (f ? t('sessionFrame') : t('waitingCapture'));
+    const codec = { h264: 'H.264', jpeg: 'MJPEG', png: 'PNG' };
+    $('foreground').textContent = live.format ? codec[live.format] :
+      (live.paused || live.streaming) && f ? [clock(f.observedAt), foreground].filter(Boolean).join(' · ') : foreground;
+    $('geometry').textContent = size?.width ? size.width + ' × ' + size.height : '';
     const control = f?.controls[s.hit],
       o = $('outline');
     o.hidden = !control;
@@ -76,7 +87,16 @@ export function createFrameView(ui) {
       p.style.top = 100 * s.point.y + '%';
     }
     let hint = '';
-    if (s.active) hint = t('showingLatestFrame');
+    if (live.streaming) {
+      const device = ui.devices.find(item => item.id === ui.selected);
+      if (s.active || device?.busy) hint = t('liveRunning');
+      else if (!live.format) hint = t(live.connecting);
+      else if (live.focused === false) hint = t('liveInactive');
+      else if (!live.interactive && !s.busy) hint = t('liveReadOnly');
+      else if (s.blockedReason) hint = withDetail(describe(s.blockedReason), t('liveCheckAgain'));
+      else if (live.nativeTouch) hint = t('liveNativeGestures');
+      else hint = t(device?.platform === 'ios' ? 'liveGesturesIos' : 'liveGestures');
+    } else if (s.active) hint = t('showingLatestFrame');
     else if (s.pendingActions.length && !f?.observationId) hint = t('reviewRefresh');
     else if (preparation(s)) hint = t('autoPrepareDevice');
     else if (s.blockedReason) hint = withDetail(describe(s.blockedReason), t('refreshToControl'));
@@ -84,6 +104,7 @@ export function createFrameView(ui) {
     else if (ui.mode === 'swipe') hint = t('swipeInstructions');
     else if (control) hint = control.id || control.role;
     else if (s.point) hint = t('tapInstructions');
+    else if (live.unavailable) hint = t(live.unavailable);
     $('manual-hint').textContent = hint;
     renderButtons(ui);
   }

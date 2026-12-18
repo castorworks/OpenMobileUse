@@ -18,6 +18,22 @@ Chat can [select workflows automatically](skills.md#use-a-workflow-in-chat). Try
 
 If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed.
 
+## Live device screen
+
+On Windows and macOS, selecting an available device starts a live view in the right panel. It follows the phone while idle, while waiting for a model reply, and during tasks. Switching devices, minimizing the window or closing it releases the previous stream. Restoring the window reconnects automatically. During reconnection the last available capture appears with its timestamp.
+
+- **Android** uses the bundled scrcpy 5.1 server over ADB. Audio, clipboard synchronization and automatic wake-up stay off. H.264 video is capped at 1280 pixels on the longer edge and 30 frames per second. Static screens can send fewer frames. If scrcpy cannot start, the service tries the system screen recorder. If video encoding or decoding is unavailable, the workbench switches to consecutive screenshots.
+- **iPhone** uses the WebDriverAgent MJPEG stream on the connected macOS host. First use may take longer while signing and starting the agent for the initial capture. The Windows workbench can access that host over HTTPS.
+- **HarmonyOS** streams H.264 over HDC at a target of 30 frames per second with HOScrcpy installed on the connected host. Startup can take a few seconds. The workbench shows screenshots until video arrives, then displays **Live**. A static screen keeps its last frame until the phone sends a change. If video is unavailable or another mirror is using the device, the workbench switches to **Auto-refresh** with consecutive screenshots. [Set up HOScrcpy](setup.md#harmonyos)
+
+On Android and HarmonyOS, the hint below the picture shows when you can click, hold and drag directly. Mouse down makes contact immediately. Dragging moves the phone's content while the button is held. Releasing lifts the finger. Press Escape to end the contact. Moving off the picture, switching devices or losing focus also releases it. Scroll vertically with a mouse wheel or trackpad. Right-click or Control-click to go back.
+
+Native touch requires the `devices:control` permission on a custom service. The managed local service already grants it. The service reserves the device for one contact at a time. Wait for an active task or review to finish. If native input is unavailable, **Live** and **Auto-refresh** still accept clicks and swipes through the checked step controls after release. On iPhone, use the app's back button.
+
+Select **Pause for controls** to enter text, pick a specific control or check a still image. After using the phone directly, select **Refresh screen** to update the paused image. Select **Resume live** to return to the stream. Taking over a task or reviewing unconfirmed actions pauses the stream automatically. With older services, use the paused controls or manual refresh.
+
+With manual recording enabled, the workbench saves completed taps and straight swipes to the current chat when it can identify the foreground app and display. A drag replays from its start to its end. The script format does not represent long presses or arbitrary paths. The phone can act even if a recording fails. Verify the result on screen before repeating an action. Live frames stay out of run artifacts, model input and scripts. Initial device selection, tasks and manual refreshes still save their usual captures.
+
 ## Workbench settings
 
 - **Display language** follows the system on first launch. Chinese system locales use Simplified Chinese, and other locales use English. Switch between English and 简体中文 under **Display language**. Changes take effect immediately and are saved automatically. Generated replies and execution details follow the language of the task instruction. Phone screens and recordings use the device's content.
@@ -75,7 +91,7 @@ For a consequential action such as sending a message or placing an order, check 
 
 ### Preparing a locked phone
 
-On supported Android and HarmonyOS devices, the service can recognize a sleeping display or a lock screen that only needs an upward swipe. Under **Manual controls**, select **Wake screen**, **Swipe to unlock**, or **Wake and swipe up**, depending on the phone's state. The workbench checks the result and refreshes the preview. This action stays out of chat recordings.
+On supported Android and HarmonyOS devices, the service can recognize a sleeping display or a lock screen that only needs an upward swipe. If live view is active, select **Pause for controls** first. Under **Manual controls**, select **Wake screen**, **Swipe to unlock**, or **Wake and swipe up**, depending on the phone's state. The workbench checks the result and refreshes the preview. This action stays out of chat recordings.
 
 Starting a chat task, script, or skill prepares a supported phone automatically. If it falls asleep during screen recognition or model processing, the service checks the lock type again. For a confirmed sleeping display or swipe-only lock, the service wakes the screen or swipes as needed and checks the current page and target before proceeding. It neither repeats actions already dispatched nor records the screen preparation in the script. For an older chat paused by a swipe-only lock, select **Continue task** to have the service check the phone again.
 

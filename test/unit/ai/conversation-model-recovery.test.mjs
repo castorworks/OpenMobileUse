@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import { chatClient } from '../../../dist/ai/models/chat.js';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { conversationTimeLimitMs, runConversation } from '../../../dist/ai/conversation/conversation.js';
 
 function reply(finish_reason, fields) {
   return Response.json({ choices: [{ finish_reason, message: { role: 'assistant', ...fields } }] });
@@ -86,30 +87,69 @@ for (const [code, invalid] of [
   });
 }
 
-test('persistently unusable model replies stop with the saved findings', async () => {
+test('a usable reply after more than three malformed responses still completes the same turn', async t => {
+  t.mock.method(timers, 'setTimeout', async () => {});
+  const { result, observations, records } = await run((obs, call) => {
+    if (call < 5) return reply('length', { content: 'partial' });
+    return action(obs.observationId, 'finish', { evidence: obs.controls[0].ref, message: '已读到新页面。' });
+  }, true);
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.modelCalls, 5);
+  assert.equal(observations[4].controls[0].id, 'updated');
+  assert.ok(observations[4].modelReplyHint);
+  assert.deepEqual(records.map(step => [step.action, step.id]), [['check', 'updated']]);
+});
+
+test('persistently unusable replies preserve findings until the deadline', async t => {
+  t.mock.method(timers, 'setTimeout', async () => {});
   const { result, events, records } = await run((obs, call) => {
     if (call === 1) return action(obs.observationId, 'swipe', { direction: 'up', note: '第一条已读。' });
+    if (call === 6) {
+      const expired = Date.now() + conversationTimeLimitMs + 1;
+      t.mock.method(Date, 'now', () => expired);
+    }
     return reply('length', { content: 'partial' });
   });
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'MODEL_REPLY_TRUNCATED');
+  assert.equal(result.reason, 'TIME_BUDGET');
   assert.match(result.answer, /第一条已读/);
-  assert.equal(result.modelCalls, 4);
-  assert.equal(events.length, 4);
+  assert.equal(result.modelCalls, 6);
+  assert.ok(events.filter(code => code === 'MODEL_REPLY_TRUNCATED').length >= 4);
   assert.deepEqual(records.map(step => step.action), ['swipe']);
 });
 
-test('explicit refusals, provider errors and meaningful plain text do not trigger another model call', async () => {
+test('exhausted HTTP retries trigger fresh observation without replaying an earlier swipe', async t => {
+  t.mock.method(timers, 'setTimeout', async () => {});
+  const { result, events, observations, records } = await run((obs, call) => {
+    if (call === 1) return action(obs.observationId, 'swipe', { direction: 'up' });
+    if (call <= 4) return new Response(null, { status: 503, headers: { 'retry-after': '0' } });
+    return action(obs.observationId, 'finish', { evidence: obs.controls[0].ref, message: '已核实。' });
+  });
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.modelCalls, 5);
+  assert.ok(events.includes('MODEL_HTTP_503'));
+  assert.notEqual(observations[4].observationId, observations[3].observationId);
+  assert.deepEqual(records.map(step => step.action), ['swipe', 'check']);
+});
+
+test('plain text without a tool call is followed by another attempt with fresh evidence', async () => {
+  const { result, records } = await run((obs, call) => call === 1
+    ? reply('stop', { content: '请在手机上解锁。' })
+    : action(obs.observationId, 'finish', { evidence: obs.controls[0].ref, message: '已核实。' }), true);
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.modelCalls, 2);
+  assert.deepEqual(records.map(step => step.id), ['updated']);
+});
+
+test('explicit refusals and permanent provider errors do not trigger another model call', async () => {
   for (const [response, code] of [
     [reply('content_filter', {}), 'MODEL_CONTENT_FILTERED'],
     [reply('stop', { refusal: 'Declined' }), 'MODEL_REFUSED'],
     [Response.json({ error: { message: 'request declined' } }), 'MODEL_PROVIDER_ERROR'],
     [new Response(null, { status: 401 }), 'MODEL_HTTP_401'],
-    [reply('stop', { content: '请在手机上解锁。' }), undefined],
   ]) {
     const { result } = await run(() => response);
     assert.equal(result.modelCalls, 1);
     assert.equal(result.reason, code);
-    if (!code) assert.equal(result.answer, '请在手机上解锁。');
   }
 });

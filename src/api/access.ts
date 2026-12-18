@@ -5,6 +5,9 @@ export function authorizeRun(grant: Grant, request: RunRequest) {
   requirePermission(grant, 'runs:submit');
   requireDevice(grant, request.deviceId);
   const input = request.input as Record<string, unknown>;
+  if (input.livePreview !== undefined) {
+    for (const scope of ['devices:read', 'runs:read', 'artifacts:read']) requirePermission(grant, scope);
+  }
   if (request.kind === 'diagnose' || input.includeLayout === true) requirePermission(grant, 'devices:diagnose');
   if (request.kind === 'capture' && input.reconcilePendingActions === true) requirePermission(grant, 'devices:reconcile');
   if (request.kind === 'chat' || input.conversationId) requirePermission(grant, 'conversations:write');

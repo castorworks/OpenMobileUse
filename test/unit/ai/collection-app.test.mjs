@@ -120,6 +120,7 @@ test('an identical query in an unrelated foreground app never authorizes a colle
     const observation = JSON.parse(messages.at(-1).content);
     assert.equal(observation.requiredApp, name);
     assert.equal(tools.some(t => t.function.name === 'save_item'), false);
+    if (observation.lastBlocker?.outcome === 'APP_NOT_FOREGROUND') throw Error('TIME_BUDGET');
     return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'finish',
       function: { name: 'finish', arguments: JSON.stringify({
         observationId: observation.observationId, evidence: 'foreground', message: 'done',
@@ -128,7 +129,7 @@ test('an identical query in an unrelated foreground app never authorizes a colle
   const recorded = [];
   const result = await runConversation(device, 'test', 'harmony', [{ user: task }], decide,
     AbortSignal.timeout(3000), async step => recorded.push(step), () => {}, () => true);
-  assert.equal(result.reason, 'APP_NOT_FOREGROUND');
-  assert.match(result.answer, /城市指南/);
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.equal(result.modelCalls, 2);
   assert.deepEqual(recorded, []);
 });

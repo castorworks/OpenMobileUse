@@ -31,6 +31,10 @@ function createWorkbenchWindow(requests) {
     },
   });
   registerRequests({ ...requests, window, pageURL });
+  const stopLive = () => { void requests.workbench.live?.stop(); };
+  window.webContents.on('did-start-loading', stopLive);
+  window.webContents.on('render-process-gone', stopLive);
+  window.webContents.once('destroyed', stopLive);
   if (windowsShell) window.setAppDetails(windowsShell.taskbarDetails());
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event) => event.preventDefault());
@@ -41,7 +45,7 @@ function startWorkbench(options) {
   return app.whenReady().then(async () => {
     if (!app.isPackaged && app.dock) app.dock.setIcon(appIcon);
     windowsShell?.updateShortcuts();
-    const { configureHost } = await import('./setup/host.mjs');
+    const { configureHost, setupHosSdk } = await import('./setup/host.mjs');
     const { chooseAndroidSdk } = await import('./setup/android-sdk.mjs');
     const { nativeText, localizeNativeMenu } = await import('./i18n.mjs');
     const { Workbench, errorCode } = await import('./workbench/workbench.mjs');
@@ -53,7 +57,8 @@ function startWorkbench(options) {
     };
     workbench = new Workbench(
       (event) => {
-        if (window && !window.isDestroyed()) window.webContents.send('omu:event', event);
+        if (window && !window.isDestroyed())
+          window.webContents.send(event.type === 'livePreview' ? 'omu:live-preview' : 'omu:event', event);
       },
       {
         secure: safeStorage,
@@ -77,7 +82,7 @@ function startWorkbench(options) {
     );
     await workbench.preferences.load();
     updateMenu();
-    window = createWorkbenchWindow({ workbench, text, updateMenu, configureHost, chooseAndroidSdk, errorCode });
+    window = createWorkbenchWindow({ workbench, text, updateMenu, configureHost, chooseAndroidSdk, setupHosSdk, errorCode });
     window.once('ready-to-show', () => window.show());
     await window.loadFile(entry);
     workbench.startConnectionMonitor();

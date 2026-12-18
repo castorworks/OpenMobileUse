@@ -6,6 +6,7 @@ import { createStatus } from './components/status.mjs';
 import { createDevices } from './devices/list.mjs';
 import { label } from './devices/access.mjs';
 import { createFrameView } from './devices/frame.mjs';
+import { createLiveView } from './devices/live.mjs';
 import { createPreview } from './devices/preview.mjs';
 import { bindManualControls } from './devices/manual.mjs';
 import { createHistory } from './chat/history.mjs';
@@ -27,6 +28,7 @@ const { refreshLibrary } = history;
 const { renderJournal, setJournal } = createJournal(ui);
 const library = createLibrary(ui, { status, busy, switchMode, refreshLibrary, setJournal });
 const { refreshScripts, drawScripts } = library;
+ui.live = createLiveView(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts });
 const deviceList = createDevices(ui, {
   refresh, refreshLibrary, render, status, showPlatformTools: () => settings.showPlatformTools(),
 });
@@ -74,10 +76,10 @@ function onConnection(event) {
   if (ui.model.connectionStatus === 'connecting' && !ui.androidPreparing)
     setStatus('scan-status', () => t('connectingService'));
   if (ui.model.connectionStatus === 'offline') setStatus('scan-status', () => describe(ui.model.connectionError));
-  if (ui.model.connectionStatus === 'offline' || ui.model.connectionStatus === 'connecting') {
+  if (ui.model.connectionStatus !== 'online') {
     for (const [id, value] of states) if (value.frame) markFrame(id, null);
   }
-  renderButtons(ui);
+  renderFrame();
   if (event.reconnected) void scan().then(() => {
     if (ui.workspaceMode === 'script') void refreshScripts();
     const id = ui.selected;

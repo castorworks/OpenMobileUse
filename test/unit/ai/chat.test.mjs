@@ -92,6 +92,17 @@ test('the retry limit applies after the initial attempt and honors Retry-After',
   assert.equal(attempts, 6);
 });
 
+test('a provider cooldown survives a fresh decision and does not end the task before its deadline', async () => {
+  const transport = async () => new Response(null, { status: 429, headers: { 'Retry-After': '3' } });
+  const decide = chatClient({ ...config, maxRetries: 0 }, transport);
+  let attempts = 0;
+  await assert.rejects(decide([], [], Date.now() + 5000, () => attempts++), /MODEL_HTTP_429/);
+  const deadline = Date.now() + 80;
+  await assert.rejects(decide([], [], deadline, () => attempts++), /TIME_BUDGET/);
+  assert.ok(Date.now() >= deadline);
+  assert.equal(attempts, 1);
+});
+
 test('the task deadline ends a model request without retrying', async () => {
   const transport = async (_url, { signal }) => sleep(150, new Response(lateReply), { signal });
   const decide = chatClient({ ...config, requestTimeoutMs: 1000 }, transport);

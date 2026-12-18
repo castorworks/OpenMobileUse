@@ -31,7 +31,7 @@ export class DeviceRegistry {
   private readonly db: RunData['db'];
   private readonly tx: RunData['transaction'];
   private readonly driverStatus = new Map<Platform, DriverStatus>();
-  private refresh?: Promise<void>;
+  private readonly refreshing = new Map<Platform, Promise<void>>();
   private discovered = false;
   readonly cleanupFailed = new Set<string>();
 
@@ -46,59 +46,62 @@ export class DeviceRegistry {
       { platform, available: false, code: 'DISCOVERY_PENDING' });
   }
 
-  get scanning() { return this.refresh; }
+  get scanning() { return Promise.allSettled(this.refreshing.values()); }
 
-  scan() {
-    this.refresh ??= this.discover().finally(() => { this.refresh = undefined; });
-    return this.refresh;
+  // A live gesture only needs to revalidate aliases for its own platform.
+  // Coalesce concurrent refreshes so an older result cannot replace a newer route.
+  async scan(only?: Platform) {
+    const platforms = only ? [only] : servicePlatforms;
+    await Promise.all(platforms.map(platform => {
+      const pending = this.refreshing.get(platform);
+      if (pending) return pending;
+      const scan = this.discover(platform).finally(() => this.refreshing.delete(platform));
+      this.refreshing.set(platform, scan);
+      return scan;
+    }));
+    if (!only) this.discovered = true;
   }
 
-  private async discover() {
-    const snapshots = await Promise.all(servicePlatforms.map(async (platform) => {
-      const [targets, status] = await Promise.allSettled([
-        this.drivers.discover(platform), this.drivers.status(platform),
-      ]);
-      return { platform, targets, status };
-    }));
+  private async discover(platform: Platform) {
+    const [targets, status] = await Promise.allSettled([
+      this.drivers.discover(platform), this.drivers.status(platform),
+    ]);
     this.tx(() => {
-      for (const { platform, targets, status } of snapshots) {
-        this.driverStatus.set(platform, status.status === 'fulfilled' ? status.value :
-          { platform, available: false, code: 'DRIVER_UNAVAILABLE' });
-        this.db.prepare('UPDATE service_routes SET present = 0 WHERE platform = ?').run(platform);
-        if (targets.status !== 'fulfilled') continue;
-        const usb = targets.value.filter((target) => target.available && deviceConnection(target) === 'usb');
-        for (const target of targets.value.slice().sort((a, b) => connectionPriority(a) - connectionPriority(b))) {
-          const prior = this.db.prepare(`
-            SELECT r.deviceId,r.conflict,d.hardware FROM service_routes r
-            JOIN service_devices d ON d.id=r.deviceId WHERE r.platform = ? AND r.alias = ?
-          `).get(platform, target.id);
-          const existing = prior?.deviceId as string | undefined;
-          const match = target.hardwareKey ? this.db.prepare(
-            'SELECT id FROM service_devices WHERE platform = ? AND hardware = ?',
-          ).get(platform, target.hardwareKey)?.id as string | undefined : undefined;
-          const id = existing ?? match ?? randomUUID();
-          const unresolvedNetwork = deviceConnection(target) === 'network' &&
-            ((prior?.conflict === 1 && !target.hardwareKey) ||
-              usb.some((other) => !target.hardwareKey || !other.hardwareKey));
-          const identityChanged = !!target.hardwareKey && !!prior?.hardware && prior.hardware !== target.hardwareKey;
-          const conflict = unresolvedNetwork || identityChanged || (!!existing && !!match && existing !== match);
-          if (!existing && !match) {
-            this.db.prepare('INSERT INTO service_devices (id,platform,hardware) VALUES (?,?,?)')
-              .run(id, platform, target.hardwareKey ?? null);
-          } else if (existing && !match && target.hardwareKey) {
-            this.db.prepare('UPDATE service_devices SET hardware = COALESCE(hardware, ?) WHERE id = ?')
-              .run(target.hardwareKey, id);
-          }
-          this.db.prepare(`
-            INSERT INTO service_routes (deviceId,platform,alias,native,present,conflict,seenAt)
-              VALUES (?,?,?,?,1,?,?)
-            ON CONFLICT(platform,alias) DO UPDATE SET native=excluded.native,present=1,
-              conflict=excluded.conflict,seenAt=excluded.seenAt
-          `).run(id, platform, target.id, JSON.stringify(target), Number(conflict), clock());
+      this.driverStatus.set(platform, status.status === 'fulfilled' ? status.value :
+        { platform, available: false, code: 'DRIVER_UNAVAILABLE' });
+      this.db.prepare('UPDATE service_routes SET present = 0 WHERE platform = ?').run(platform);
+      if (targets.status !== 'fulfilled') return;
+      const usb = targets.value.filter((target) => target.available && deviceConnection(target) === 'usb');
+      for (const target of targets.value.slice().sort((a, b) => connectionPriority(a) - connectionPriority(b))) {
+        const prior = this.db.prepare(`
+          SELECT r.deviceId,r.conflict,d.hardware FROM service_routes r
+          JOIN service_devices d ON d.id=r.deviceId WHERE r.platform = ? AND r.alias = ?
+        `).get(platform, target.id);
+        const existing = prior?.deviceId as string | undefined;
+        const match = target.hardwareKey ? this.db.prepare(
+          'SELECT id FROM service_devices WHERE platform = ? AND hardware = ?',
+        ).get(platform, target.hardwareKey)?.id as string | undefined : undefined;
+        const id = existing ?? match ?? randomUUID();
+        const unresolvedNetwork = deviceConnection(target) === 'network' &&
+          (((prior?.conflict === 1 || prior?.hardware) && !target.hardwareKey) ||
+            usb.some((other) => !target.hardwareKey || !other.hardwareKey));
+        const identityChanged = !!target.hardwareKey && !!prior?.hardware && prior.hardware !== target.hardwareKey;
+        const conflict = unresolvedNetwork || identityChanged || (!!existing && !!match && existing !== match);
+        if (!existing && !match) {
+          this.db.prepare('INSERT INTO service_devices (id,platform,hardware) VALUES (?,?,?)')
+            .run(id, platform, target.hardwareKey ?? null);
+        } else if (existing && !match && target.hardwareKey) {
+          this.db.prepare('UPDATE service_devices SET hardware = COALESCE(hardware, ?) WHERE id = ?')
+            .run(target.hardwareKey, id);
         }
+        this.db.prepare(`
+          INSERT INTO service_routes (deviceId,platform,alias,native,present,conflict,seenAt)
+            VALUES (?,?,?,?,1,?,?)
+          ON CONFLICT(platform,alias) DO UPDATE SET native=excluded.native,present=1,
+            conflict=excluded.conflict,seenAt=excluded.seenAt
+        `).run(id, platform, target.id, JSON.stringify(target), Number(conflict), clock());
       }
     });
-    this.discovered = true;
   }
 
   async listDevices(refresh = false) {

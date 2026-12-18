@@ -66,6 +66,10 @@ export class WebDriver implements Device, StepDevice {
     return AppiumSession.closeSession(endpoint, sessionId);
   }
 
+  withDispatch(dispatch: Dispatch) {
+    return new WebDriver(this.session.withDispatch(dispatch));
+  }
+
   private screenShell(...args: string[]) {
     if (!(this.adapter instanceof AndroidAdapter)) throw Error('ANDROID_UNAVAILABLE');
     return this.adapter.shell(args, 4000);

@@ -98,6 +98,33 @@ test('verifiedSearch replay checks a static query twice without retyping or subm
   }
 });
 
+test('a shrinking search editor excludes adjacent toolbar text only outside its submitted bounds', async () => {
+  for (const overlap of [false, true]) {
+    const actions = [];
+    const device = {
+      async snapshot() {
+        if (!actions.includes('tap')) {
+          const v = harmonyFeed({ edit: true, query: actions.length ? term : '', cards: false, fieldId: 'search_input' });
+          if (!actions.length) searchForm(v).field.bounds.width = 990;
+          return v;
+        }
+        const result = harmonyFeed();
+        const title = result.controls.find(c => c.labels[0] === term);
+        result.controls.push({ ...title, labels: ['地图'], bounds: {
+          ...title.bounds, x: overlap ? 780 : 1010, width: 92,
+        } });
+        return result;
+      },
+      async perform(step) { actions.push(step.kind); },
+    };
+    const result = await executeVerifiedSearch(device, 'harmony:resize', await device.snapshot(),
+      { query: term, firstResult: false }, new AbortController().signal);
+    if (overlap) assert.equal(result.reason, 'SEARCH_RESULTS_UNVERIFIED');
+    else assert.deepEqual(result, { query: term });
+    assert.deepEqual(actions, ['input', 'tap']);
+  }
+});
+
 test('an ambiguous replacement or a newly edited value cannot trigger another write or submit', async () => {
   for (const mode of ['wrong', 'ambiguous', 'window', 'changed']) {
     const actions = [];
@@ -226,7 +253,7 @@ function phone({ refuseInput = false, staleResults = false } = {}) {
     },
   };
 }
-async function conversation(device, choose, task = request, useImages = false) {
+async function conversation(device, choose, task = request, useImages = false, timeout = 2500) {
   const records = [];
   const progress = [];
   const decide = async (messages, tools, _deadline, count) => {
@@ -240,7 +267,8 @@ async function conversation(device, choose, task = request, useImages = false) {
   };
   const dialogue = typeof task === 'string' ? [{ user: task }] : task;
   const result = await runConversation(device, id, 'android', dialogue, decide, new AbortController().signal,
-    async s => records.push(s), (name) => progress.push(name), () => true, undefined, useImages);
+    async s => records.push(s), (name) => progress.push(name), () => true, undefined, useImages,
+    undefined, undefined, undefined, undefined, Date.now() + timeout);
   return { result, records, progress };
 }
 const finish = () => ['finish', { evidence: 'foreground', message: '已完成。' }];
@@ -285,7 +313,8 @@ test('an unverified write to the search box cannot turn into a successful old-qu
       return finish();
     }, task);
     assert.equal(result.status, 'needs_review');
-    assert.equal(result.reason, 'SEARCH_NOT_SUBMITTED');
+    assert.equal(result.reason, 'TIME_BUDGET');
+    assert.ok(result.modelCalls > 1);
     assert.match(result.answer, /猫咪/);
     assert.deepEqual(d.actions, expectedActions);
     assert.deepEqual(records, []);
@@ -356,16 +385,32 @@ test('English search instructions localize progress and replies while preserving
   assert.deepEqual(english.records, chinese.records);
 
   const { result } = await conversation(phone({ refuseInput: true }), search, task);
-  assert.equal(result.reason, 'SEARCH_NOT_SUBMITTED');
-  assert.equal(result.answer, 'The search field shows “猫咪”. I could not confirm that the search for “橘猫” was submitted.');
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.ok(result.answer.includes('The search field shows “猫咪”. I could not confirm that the search for “橘猫” was submitted.'));
 });
 
 test('a correct query and a successful search click cannot validate the previous results', async () => {
   const d = phone({ staleResults: true });
   const { result } = await conversation(d, search);
   assert.equal(result.status, 'needs_review');
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.ok(d.reads > 5);
   assert.deepEqual(d.actions, ['input', 'tap']);
   assert.doesNotMatch(result.answer, /旧词的第一条/);
+});
+
+test('late results are verified against the original baseline without repeating the submission', async () => {
+  const d = phone({ staleResults: true });
+  const read = d.snapshot.bind(d);
+  d.snapshot = async () => {
+    if (d.reads === 6) d.title = '左上角的橘猫打哈欠';
+    return read();
+  };
+  const { result, records } = await conversation(d, search, request, false, 6000);
+  assert.equal(result.status, 'succeeded');
+  assert.match(result.answer, /左上角的橘猫打哈欠/);
+  assert.deepEqual(d.actions, ['input', 'tap']);
+  assert.deepEqual(records.map(r => r.action), ['verifiedSearch']);
 });
 
 test('an autocomplete row is never the first search result', () => {
@@ -493,7 +538,8 @@ for (const code of ['OBSERVATION_TIMEOUT', 'LAYOUT_UNAVAILABLE']) {
 test('continuing an unsubmitted search keeps the required term; an unrelated turn starts normally', async () => {
   const prior = { user: request, assistant: '搜索框仍为猫咪。', reason: 'SEARCH_NOT_SUBMITTED' };
   const retry = await conversation(phone(), finish, [prior, { user: '继续' }]);
-  assert.equal(retry.result.reason, 'SEARCH_NOT_SUBMITTED');
+  assert.equal(retry.result.reason, 'TIME_BUDGET');
+  assert.ok(retry.result.modelCalls > 1);
   const other = await conversation(phone(), finish, [prior, { user: '只确认前台应用' }]);
   assert.equal(other.result.status, 'succeeded');
 });

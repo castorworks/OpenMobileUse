@@ -61,6 +61,9 @@ export function createPreview(ui, { renderFrame, render, status }) {
   function showRefresh(id, { frame, unconfirmed }) {
     state(id).watchError = undefined;
     const device = ui.devices.find(t => t.id === id);
+    // A completed capture supersedes the busy flag from an earlier scan
+    // during a run. The next operation still checks the service's device lock.
+    if (frame && device) device.busy = false;
     if (unconfirmed) {
       state(id).pendingActions = unconfirmed;
       if (device) device.needsReview = unconfirmed.length > 0;

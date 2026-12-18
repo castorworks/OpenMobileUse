@@ -4,7 +4,7 @@ import type { Tool } from '../loop/protocol.js';
 import type { ConversationGoals } from './goals.js';
 import { topControlAt, type screenControls, type inspectFrame } from './perception.js';
 
-const passive = new Set(['finish', 'finish_visual', 'report_partial', 'wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'save_finding', 'save_item']);
+const passive = new Set(['finish', 'finish_visual', 'wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'save_finding', 'save_item']);
 
 // Filter the options sent to the model, then independently check the actual
 // destination at dispatch. OCR, visual actions and expanded skills all reach

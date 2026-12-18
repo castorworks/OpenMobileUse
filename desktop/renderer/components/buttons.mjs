@@ -20,7 +20,7 @@ export function renderButtons(ui) {
     action: nice(pending.action), time: clock(pending.dispatchedAt),
   });
   $('prepare-device').hidden = !prepare;
-  $('prepare-device').disabled = !prepare || !canStart;
+  $('prepare-device').disabled = !prepare || !canStart || !!ui.live?.streaming;
   if (prepare) $('prepare-device').textContent = t(prepare);
   $('gesture-modes').hidden = !!prepare;
   $('tap').disabled = !enabled || (!s.point && (s.hit === null || !!s.frame.controls?.[s.hit]?.focusOnly));
@@ -39,7 +39,8 @@ export function renderButtons(ui) {
   const resume = resumeState(ui);
   $('resume-task').hidden = !resume;
   $('chat-resume').disabled = !resume?.enabled;
-  $('resume-hint').textContent = resume ? t(resume.hint) : '';
+  const hint = ui.live?.streaming && resume?.hint === 'resumeRefresh' ? 'resumePauseLive' : resume?.hint;
+  $('resume-hint').textContent = hint ? t(hint) : '';
   $('chat-stop').hidden = !s.active;
   $('stop').hidden = !s.active || s.active.mode === 'chat';
   $('start').disabled = !canStart || s.loadingChat || !s.draft.trim();

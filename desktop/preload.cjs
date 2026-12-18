@@ -4,6 +4,9 @@ for (const method of [
   'devices',
   'probe',
   'refresh',
+  'livePreview',
+  'liveAction',
+  'liveTouch',
   'acknowledgeAction',
   'action',
   'start',
@@ -42,4 +45,10 @@ bridge.onEvent = (fn) => {
   ipcRenderer.on('omu:event', listener);
   return () => ipcRenderer.removeListener('omu:event', listener);
 };
+bridge.onLivePreview = (fn) => {
+  const listener = (_, frame) => fn(frame);
+  ipcRenderer.on('omu:live-preview', listener);
+  return () => ipcRenderer.removeListener('omu:live-preview', listener);
+};
+bridge.livePreviewAck = streamId => ipcRenderer.send('omu:live-preview-ack', streamId);
 contextBridge.exposeInMainWorld('omu', bridge);

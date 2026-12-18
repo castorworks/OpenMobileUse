@@ -16,15 +16,27 @@ import type { Dispatch } from '../../devices/session.js';
 import type { StepDevice, View } from '../../execution/step-model.js';
 import type { CommentVideo } from '../../features/video/comment-panel.js';
 import { appiumEndpoint, WebDriver } from '../../devices/appium/webdriver.js';
+import { androidPreview } from './android-preview.js';
+import { androidTouchView } from './android-touch.js';
+import { harmonyPreview } from './harmony-preview.js';
+import { iosPreview } from './ios-preview.js';
+import type { BindPreviewTouch, PreviewFrame } from './live-preview.js';
 
 export const servicePlatforms: readonly Platform[] = ['android', 'harmony', 'ios'];
 export type ConnectedTarget = Target & { hardwareKey?: string };
 export type ServiceDevice = StepDevice & Device & { commentOrigin?: CommentVideo; settingsScreen?(view: View): { page: string; marker?: string } };
 export type DriverStatus = { platform: Platform; available: boolean; code?: string };
 export type OwnedDriverSession = { endpoint: string; sessionId: string; ports: number[] };
-export type DriverSession = { device: ServiceDevice; owned?: OwnedDriverSession; close(): Promise<void> };
+export type DriverSession = {
+  device: ServiceDevice;
+  owned?: OwnedDriverSession;
+  rebind?(dispatch: Dispatch): ServiceDevice;
+  close(): Promise<void>;
+};
 
 export interface ServiceDrivers {
+  preview?(target: Target, signal: AbortSignal, stillOnly: boolean, bind?: BindPreviewTouch): AsyncIterable<PreviewFrame>;
+  touchView?(target: Target, signal: AbortSignal): Promise<View>;
   discover(platform: Platform): Promise<ConnectedTarget[]>;
   status(platform: Platform): Promise<DriverStatus>;
   open(
@@ -196,6 +208,7 @@ export class NativeServiceDrivers implements ServiceDrivers {
   private managed?: { endpoint: string; child: ChildProcess };
   private startup?: Promise<string>;
   private readonly reserved = new Set<number>();
+  private readonly startedWda = new Set<string>();
   private closing = false;
 
   constructor(options: NativeDriverOptions = {}) {
@@ -223,6 +236,26 @@ export class NativeServiceDrivers implements ServiceDrivers {
 
   async discover(platform: Platform) {
     return Promise.all((await list(platform)).map(identify));
+  }
+
+  // Read the foreground context for an opted-in recording in parallel with
+  // the finger contact. Never open Appium or take a screenshot for a touch.
+  async touchView(target: Target, signal: AbortSignal): Promise<View> {
+    signal.throwIfAborted();
+    if (target.platform === 'harmony') {
+      const phone = new Harmony(target.id, async () => { throw Error('READ_ONLY_PREVIEW'); });
+      try { return await phone.snapshot(); } finally { await phone.close(); }
+    }
+    if (target.platform !== 'android') throw Error('TOUCH_RECORDING_UNAVAILABLE');
+    const windows = await run(adbPath(), ['-s', target.id, 'shell', 'dumpsys', 'window', 'displays'], 1500, signal);
+    return androidTouchView(windows);
+  }
+
+  preview(target: Target, signal: AbortSignal, stillOnly: boolean, bind?: BindPreviewTouch): AsyncIterable<PreviewFrame> {
+    if (target.platform === 'android') return androidPreview(target, signal, stillOnly, undefined, bind);
+    if (target.platform === 'harmony') return harmonyPreview(target, signal, stillOnly, undefined, bind);
+    if (target.platform === 'ios' && mac) return iosPreview(target, signal, () => this.startedWda.has(target.id));
+    throw Error('LIVE_PREVIEW_UNAVAILABLE');
   }
 
   async status(platform: Platform): Promise<DriverStatus> {
@@ -338,10 +371,12 @@ export class NativeServiceDrivers implements ServiceDrivers {
         wdaLocalPort: target.platform === 'ios' ? ports[0] : undefined,
         disableAutoLaunch: true,
       });
+      if (target.platform === 'ios') this.startedWda.add(target.id);
       const owned = { endpoint, sessionId: device.sessionId, ports };
       return {
         device,
         owned,
+        rebind: (dispatch: Dispatch) => device.withDispatch(dispatch),
         close: async () => {
           await WebDriver.closeSession(endpoint, device.sessionId);
           release();

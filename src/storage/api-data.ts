@@ -46,7 +46,7 @@ const builtinScripts = [
 const platforms = ['android', 'harmony', 'ios'];
 
 export const permissions = new Set([
-  '*', 'devices:read', 'devices:reconcile', 'devices:diagnose',
+  '*', 'devices:read', 'devices:reconcile', 'devices:diagnose', 'devices:control',
   'runs:read', 'runs:submit', 'runs:cancel', 'artifacts:read',
   'scripts:read', 'scripts:write', 'conversations:read', 'conversations:write',
 ]);
@@ -578,6 +578,19 @@ export class ApiData {
     if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(String(row.reason)))
       return { request: String(row.content) };
     return { request: String(row.content), review: true };
+  }
+
+  recordTouch(grant: Grant, device: { id: string; platform: Platform }, conversationId: string,
+    conversationETag: string, step: unknown) {
+    return this.transaction(() => {
+      const runId = randomUUID();
+      const { id, turn } = this.beginConversation(grant, {
+        kind: 'step', input: { conversationId, conversationETag },
+      }, device, runId);
+      this.recordConversationStep({ id, turn, runId, step });
+      this.completeConversation({ id, turn, runId, status: 'succeeded' });
+      return this.getConversation(grant, id).etag;
+    });
   }
 
   recordConversationStep(change: { id: string; turn: number; runId: string; step: unknown }) {

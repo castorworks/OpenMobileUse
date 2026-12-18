@@ -247,23 +247,25 @@ export class Harmony implements Device {
       ? classifyHarmony(settingsNodes(view.layout as Node))
       : { page: 'other' };
   }
-  async screenshot() {
+  async screenshot(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     const path = '/data/local/tmp/omu-' + randomUUID() + '.png';
     const dir = await mkdtemp(join(tmpdir(), 'omu-capture-'));
     try {
-      const out = await this.shell('uitest', 'screenCap', '-p', path);
+      const out = await run(this.hdc, ['-t', this.id, 'shell', 'uitest', 'screenCap', '-p', path], 12000, signal);
       if (!out.includes(path)) throw new Error('SCREENSHOT_UNAVAILABLE');
       const local = join(dir, 'screen.png');
-      await run(this.hdc, ['-t', this.id, 'file', 'recv', path, local]);
+      await run(this.hdc, ['-t', this.id, 'file', 'recv', path, local], 12000, signal);
       try {
-        return await readFile(local);
+        return await readFile(local, { signal });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw Error('SCREENSHOT_UNAVAILABLE');
         throw error;
       }
     } finally {
       try {
-        await this.shell('rm', '-f', path);
+        // Removing our own temporary screenshot must outlive a cancelled preview.
+        await run(this.hdc, ['-t', this.id, 'shell', 'rm', '-f', path], signal ? 2000 : 12000);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

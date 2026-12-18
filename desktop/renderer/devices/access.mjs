@@ -55,7 +55,7 @@ function canReadFrame(ui) {
   const s = state(),
     t = ui.devices.find((x) => x.id === ui.selected);
   return !!(
-    s.frame &&
+    !ui.live?.streaming && s.frame &&
     ui.displayedFrame === s.frame &&
     t?.available &&
     ui.model?.connectionStatus !== 'offline' && ui.model?.connectionStatus !== 'connecting' &&
@@ -83,7 +83,7 @@ export function canAct(ui) {
 // preview is insufficient, even when it can be used for ordinary taps.
 export function canReview(ui) {
   const s = ui.state();
-  return !!(s.pendingActions.length && !s.active && !s.busy &&
+  return !!(!ui.live?.streaming && s.pendingActions.length && !s.active && !s.busy &&
     ui.devices.some(d => d.id === ui.selected && d.available) &&
     !['offline', 'connecting'].includes(ui.model?.connectionStatus) &&
     s.frame?.observationId && ui.displayedFrame === s.frame && frameLifetime(s.frame) > 0);

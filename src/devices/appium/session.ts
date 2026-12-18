@@ -69,6 +69,12 @@ export class AppiumSession {
     }
   }
 
+  // Share only the transport. A gesture must always use its own device lock,
+  // cancellation checks and dispatch journal.
+  withDispatch(dispatch: Dispatch) {
+    return new AppiumSession(this.platform, this.id, this.sessionId, this.url, dispatch);
+  }
+
   mobile<T>(name: string, args: object = {}) {
     return request<T>(this.url + '/execute/sync', 'POST', { script: 'mobile: ' + name, args: [args] });
   }

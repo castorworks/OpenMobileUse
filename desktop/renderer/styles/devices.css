@@ -34,15 +34,25 @@
 }
 .viewbar {
   justify-content: space-between;
+  gap: var(--space-1);
 }
 .viewbar #frame-time {
+  margin-right: auto;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font: var(--type-micro) var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+.viewbar #frame-time[data-live="true"] {
+  color: var(--success);
+  font: 600 var(--type-caption) var(--font-ui);
 }
 .viewbar .text-button {
   font-size: var(--type-caption);
   min-height: 26px;
-  padding: 3px 7px;
+  padding: 3px 5px;
+  white-space: nowrap;
 }
 .canvas {
   flex: 1;
@@ -80,6 +90,18 @@
   width: 100%;
   height: 100%;
   pointer-events: none;
+}
+#live-screen {
+  cursor: default;
+}
+#live-screen[aria-disabled="false"] {
+  cursor: pointer;
+}
+#live-screen[aria-disabled="false"]:active {
+  cursor: grabbing;
+}
+#live-screen[aria-busy="true"] {
+  cursor: progress;
 }
 .no-frame {
   display: grid;
@@ -152,7 +174,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.viewer:has(.screen:not([hidden])) .mini-dot {
+.viewer:has(#live-screen:not([hidden])) .mini-dot {
   background: var(--success);
 }
 #geometry {
@@ -169,6 +191,14 @@
 }
 .manual h2 {
   font-size: var(--type-body);
+}
+.manual[data-live="true"] {
+  padding: 0 var(--space-1);
+  background: none;
+  border: 0;
+}
+.manual[data-live="true"] > :not(#manual-hint, #manual-record-label) {
+  display: none;
 }
 .seg {
   display: inline-flex;

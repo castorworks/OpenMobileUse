@@ -17,6 +17,8 @@ import {
 } from '../../storage/run-store.js';
 import { NativeServiceDrivers, type ServiceDrivers } from '../devices/drivers.js';
 import { DeviceRegistry } from '../devices/registry.js';
+import { LiveControls, type TouchInput } from '../devices/live-controls.js';
+import { NativeGestures } from '../devices/native-gestures.js';
 import { RunScheduler } from '../scheduler/scheduler.js';
 import { serviceVersion } from '../version.js';
 import { RunCaptures } from './capture.js';
@@ -47,6 +49,8 @@ export class RunService {
   private readonly limits: RunLimits;
   private readonly scheduler: RunScheduler;
   private readonly devices: DeviceRegistry;
+  private readonly controls = new LiveControls();
+  private readonly touches: NativeGestures;
   private readonly commentOrigins = new Map<string, CommentVideo>();
   private hostLock?: DatabaseSync;
   private interval?: NodeJS.Timeout;
@@ -93,25 +97,30 @@ export class RunService {
 
     const resources = options.resources ?? {};
     this.sessions = new RunSessions(this.db, this.devices, this.drivers, this.limits.defaultTimeoutMs, deviceId => {
+      const touching = this.touches.owner(deviceId);
+      if (touching) return touching;
       const running = this.scheduler.current(deviceId);
       return running && !terminal(this.store.head(running).status) ? running : undefined;
     });
+    this.touches = new NativeGestures(this.devices, this.sessions, this.drivers);
     const captures = new RunCaptures(this.db, this.artifacts, this.limits.observationTtlMs,
       ({ row, request }, evidence, observedAt) => {
         this.checkAuthorization(json<ServicePrincipal>(row.principal), request);
         this.sessions.reconcile(row.deviceId, row.owner, evidence, observedAt);
-      });
+      }, (id, blocked) => this.touches.screen(id, blocked));
     this.results = new RunResults(options.data, this.store, resources, this.artifacts, this.devices);
     this.execution = new RunExecution(this.profiles, resources, captures, this.artifacts, this.results);
     this.submissions = new RunSubmission({
       data: options.data,
       store: this.store,
       devices: this.devices,
+      controls: this.controls,
       resources,
       profiles: this.profiles,
       limits: this.limits,
       checkAuthorization: (principal, request) => this.checkAuthorization(principal, request),
       hasPending: id => this.sessions.hasPending(id),
+      touching: id => !!this.touches.owner(id),
       accepting: () => this.ready && !this.draining,
       schedule: () => this.scheduler.schedule(),
     });
@@ -157,7 +166,9 @@ export class RunService {
     this.draining = true;
     clearInterval(this.interval);
     await this.scheduler.drain();
+    await this.touches.close();
     await Promise.allSettled([this.devices.scanning, this.retention]);
+    await this.sessions.closeIdle();
     await this.drivers.close();
     this.hostLock?.close();
     this.hostLock = undefined;
@@ -177,7 +188,7 @@ export class RunService {
 
   // Claim the idle interval synchronously with submit's in-transaction draining check.
   beginIdleShutdown() {
-    if (!this.ready || this.draining || this.scheduler.busy ||
+    if (!this.ready || this.draining || this.scheduler.busy || this.touches.busy ||
         this.db.prepare(`SELECT 1 FROM service_runs WHERE status IN ${active} LIMIT 1`).get()) return false;
     this.draining = true;
     return true;
@@ -185,6 +196,38 @@ export class RunService {
 
   listDevices(refresh = false) { return this.devices.listDevices(refresh); }
   getDevice(id: string) { return this.devices.getDevice(id); }
+  previewSource(id: string, signal: AbortSignal, stillOnly: boolean, principal: ServicePrincipal,
+    notify?: (ready: boolean) => void) {
+    const target = this.devices.transport(id);
+    if (!target.available) throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
+    if (!this.drivers.preview) throw new ServiceError(503, 'LIVE_PREVIEW_UNAVAILABLE');
+    const network = target.platform !== 'ios' && this.devices.getDevice(id).connection === 'network';
+    const control = this.controls.open(id, target, principal, signal, stillOnly ? undefined : notify);
+    return {
+      frames: this.drivers.preview(target, signal, stillOnly, control.bind),
+      // A TCP address can be reassigned between two independent captures.
+      // Revalidate before exposing an image or a new video sequence.
+      verifyNetwork: network ? async (deviceRestricted: boolean) => {
+        await this.devices.scan(target.platform);
+        this.devices.assertRoute(id, target);
+        if (deviceRestricted && !this.devices.deviceRow(id).hardware) throw Error('DEVICE_IDENTITY_CONFLICT');
+      } : undefined,
+      control,
+      checkAccess: (owner?: string) => {
+        this.devices.assertRoute(id, target);
+        const activeRun = this.scheduler.current(id);
+        if (owner && activeRun && this.store.getRunOwner(activeRun) !== owner)
+          throw new ServiceError(409, 'DEVICE_BUSY');
+      },
+    };
+  }
+  touch(id: string, principal: ServicePrincipal, input: TouchInput) {
+    if (this.draining) throw new ServiceError(503, 'SERVICE_DRAINING');
+    const target = this.devices.transport(id);
+    if (!target.available) throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
+    const channel = this.controls.touch(id, principal, input, target);
+    return this.touches.event(id, target, channel, input);
+  }
   listTasks() { return this.submissions.listTasks(); }
   getTask(id: string) { return this.submissions.getTask(id); }
   listPendingActions(id: string) { return this.sessions.listPendingActions(id); }
@@ -228,7 +271,10 @@ export class RunService {
     let result: Result;
     try {
       this.checkAuthorization(principal, request);
-      await this.devices.scan();
+      const livePlatform = request.input.livePreview !== undefined ? this.devices.deviceRow(row.deviceId).platform : undefined;
+      // Both the iPhone stream and XCUITest are bound directly to its UDID.
+      // Avoid a multi-second Xcode enumeration while the stream is open.
+      if (livePlatform !== 'ios') await this.devices.scan(livePlatform);
       signal.throwIfAborted();
       if (row.queueUntil !== null && row.queueUntil <= Date.now()) throw Error('QUEUE_TIMEOUT');
       const target = this.devices.transport(row.deviceId);
@@ -279,7 +325,11 @@ export class RunService {
     } finally {
       clearTimeout(expiry);
     }
-    if (signal.aborted && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
+    // A chat may have collected verified evidence up to the service deadline.
+    // Preserve its timeout report even if the expiry timer fired during cleanup.
+    const timedOutChat = request.kind === 'chat' && signal.aborted && reason(signal.reason) === 'RUN_TIMEOUT' &&
+      result.reason === 'TIME_BUDGET' && result.status === 'needs_review';
+    if (signal.aborted && !timedOutChat && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
       result = { ...result, ...failed(signal, result.reason), cleanupError: result.cleanupError };
     }
     if (!terminal(this.store.head(row.id).status)) await this.results.publishAndFinish(row, result);
@@ -306,6 +356,7 @@ export class RunService {
     const check = () => {
       signal.throwIfAborted();
       this.devices.assertRoute(row.deviceId, target);
+      this.controls.check(request, principal, target, row.createdAt);
       const claim = activeClaim.get(row.id);
       if (!claim) throw Error('CANCELLED');
       if (claim.deadlineAt && Date.parse(String(claim.deadlineAt)) <= Date.now()) throw Error('RUN_TIMEOUT');
@@ -332,7 +383,12 @@ export class RunService {
     const probes: Record<string, unknown>[] = [{ stage: 'connection', ok: true }];
     let result: Result;
     let cleanupError: string | undefined;
+    let reusable = false;
     try {
+      check();
+      const cached = await this.sessions.takeIdle(row.id, row.deviceId, guardedDispatch,
+        this.controls.viewer(request, principal, target));
+      opened = cached;
       check();
       if (request.kind === 'diagnose' && this.drivers.toolchain) {
         stage = 'toolchain';
@@ -341,10 +397,10 @@ export class RunService {
         stage = 'session';
         check();
       }
-      opened = await this.drivers.open(target, guardedDispatch, mode, signal,
+      opened ??= await this.drivers.open(target, guardedDispatch, mode, signal,
         request.kind === 'chat' ? conversationTimeLimitMs / 1000 + 30 : undefined);
       if (target.platform === 'android') opened.device.commentOrigin = this.commentOrigins.get(row.deviceId);
-      this.sessions.rememberDriverSession(row.id, row.deviceId, opened.owned);
+      if (!cached) this.sessions.rememberDriverSession(row.id, row.deviceId, opened.owned);
       check();
       probes.push({ stage, ok: true });
       this.store.markRunning(row.id);
@@ -356,12 +412,20 @@ export class RunService {
           kind: 'diagnose', controllable: true, probes, pendingActions: this.listPendingActions(row.deviceId),
         } };
       } else {
+        // A slow driver startup may have outlasted the frame the user saw.
+        // Keep a healthy transport ready for a new gesture, never retry this one.
+        this.controls.check(request, principal, target);
         result = await this.execution.execute({
           row, request, job, platform: target.platform, device: opened.device, signal,
         }, check, script, task);
+        reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
+        if (request.input.livePreview && result.status === 'succeeded') this.touches.screen(row.deviceId);
+        if (result.reason && ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(result.reason))
+          this.touches.screen(row.deviceId, result.reason);
       }
     } catch (error) {
       const code = reason(error);
+      reusable = code === 'STALE_OBSERVATION';
       if (request.kind === 'diagnose' && !signal.aborted) {
         probes.push({ stage, ok: false, error: code === 'DEVICE_ERROR' ? diagnose(error) : code });
         result = { status: 'succeeded', result: {
@@ -377,7 +441,10 @@ export class RunService {
           else this.commentOrigins.delete(row.deviceId);
         }
         try {
-          await this.sessions.closeDriverSession(row.id, row.deviceId, opened);
+          const viewer = reusable && opened.rebind && opened.owned && !signal.aborted &&
+            this.controls.viewer(request, principal, target);
+          if (viewer) this.sessions.keepIdle(row.id, row.deviceId, opened, viewer);
+          else await this.sessions.closeDriverSession(row.id, row.deviceId, opened);
         } catch {
           cleanupError = 'DEVICE_SESSION_CLOSE_FAILED';
         }

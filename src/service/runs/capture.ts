@@ -34,6 +34,7 @@ export class RunCaptures {
     private readonly artifacts: ArtifactStore,
     private readonly observationTtlMs: number,
     private readonly reconcile: (run: LiveRun, evidence: string, observedAt: number) => void,
+    private readonly screen?: (deviceId: string, blocked?: string) => void,
   ) {}
 
   requireForStep(id: string, deviceId: string, step: CommandStep) {
@@ -75,6 +76,7 @@ export class RunCaptures {
       blockedReason = reason(error);
     }
     signal.throwIfAborted();
+    this.screen?.(row.deviceId, blockedReason);
     const stable = !metadata.controlsChangedDuringCapture;
     const token = stable ? randomUUID() : undefined;
     const gestureToken = !stable && platform === 'android' ? 'gesture-' + randomUUID() : undefined;

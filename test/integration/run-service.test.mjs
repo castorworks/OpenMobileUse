@@ -278,6 +278,7 @@ test('a chat reuses only a fresh terminal read and still checks the screen after
         name: 'ask_user', arguments: JSON.stringify({ observationId, message: 'Which item?' }),
       },
     }] } } : { finish_reason: 'stop', message: { role: 'assistant', content: 'No item selected.' } };
+    ask = true;
     return Response.json({ choices: [reply] });
   });
   async function chat() {
@@ -311,7 +312,8 @@ test('a chat reuses only a fresh terminal read and still checks the screen after
   moving = false;
   const plain = await chat();
   assert.equal(plain.status, 'needs_review');
-  assert.equal(reads, 3); // initial, two new samples after the model returned without a guard
+  assert.equal(plain.result.modelCalls, 2);
+  assert.equal(reads, 4); // ignore ungrounded prose, reobserve and verify the follow-up question
 
   ask = true;
   let now = 0;

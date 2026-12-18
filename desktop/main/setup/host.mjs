@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { hdcToolchain } from '../../../dist/host/toolchain.js';
+import { hasHosSdk, installHosSdk } from '../../../dist/service/devices/hos-sdk.js';
 import { androidSetupStatus, androidToolchain, applyAndroidToolchain } from './android-sdk.mjs';
 const exec = promisify(execFile);
 const first = (...paths) => paths.find((p) => p && existsSync(p));
@@ -35,6 +36,16 @@ async function signingTeams() {
     return [];
   }
 }
+export async function setupHosSdk() {
+  if (!hdcToolchain().available) throw Error('HDC_REQUIRED');
+  try {
+    await installHosSdk();
+  } catch (error) {
+    if (error instanceof TypeError || error.name === 'TimeoutError') throw Error('HOSCRCPY_DOWNLOAD_FAILED');
+    throw error;
+  }
+}
+
 export async function configureHost(env = process.env, language) {
   const tools = androidToolchain();
   applyAndroidToolchain(tools, env);
@@ -51,5 +62,6 @@ export async function configureHost(env = process.env, language) {
     androidSetup,
     ios: !!developer,
     harmony: hdcToolchain().available,
+    hosSdkInstalled: hasHosSdk(),
   };
 }

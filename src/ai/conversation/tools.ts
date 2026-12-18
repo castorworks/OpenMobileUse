@@ -5,6 +5,8 @@ import type { deviceCapabilities } from '../../perception/layout/native.js';
 import type { singleSwipeRequest } from '../../features/video/single-swipe.js';
 import type { screenControls, inspectFrame } from './perception.js';
 import { launchIdPattern } from '../../skills/application.js';
+import type { Control } from '../../devices/types.js';
+import type { RankedSearch } from './item-request.js';
 
 function textTool(
   token: string,
@@ -22,7 +24,6 @@ function textTool(
 }
 
 type DecisionState = {
-  wrappingUp: boolean;
   tryAlternative: boolean;
   capabilities: ReturnType<typeof deviceCapabilities>;
 };
@@ -31,7 +32,7 @@ export function conversationTools(
   token: string, platform: Platform,
   nativeControls: ReturnType<typeof screenControls>, captured: Awaited<ReturnType<typeof inspectFrame>>,
   { swipeRequest, player, form, sendImage, inspectScreen, useNativeView, swipeSpent, skillEvidence,
-    capabilities, wrappingUp, tryAlternative }:
+    capabilities, tryAlternative }:
     DecisionState & {
       swipeRequest: ReturnType<typeof singleSwipeRequest>; player: boolean; form: boolean;
       sendImage: boolean; inspectScreen: boolean; useNativeView: boolean; swipeSpent: boolean; skillEvidence: boolean;
@@ -147,10 +148,38 @@ export function conversationTools(
   if (swipeRequest?.reportOnly) {
     tools = tools.filter(t => ['swipe', 'wait', 'inspect_screen', 'read_screen_text', 'finish', 'finish_visual', 'ask_user'].includes(t.function.name));
   }
-  if (wrappingUp) {
-    tools = tools.filter((t) => ['ask_user', 'finish', 'finish_visual'].includes(t.function.name));
-    tools.push(textTool(token, 'report_partial',
-      'Describe what is still missing. Saved findings will be included automatically.', 'message', 1000));
-  }
   return tools;
+}
+
+// A ranked plan authorizes navigation in one app. The model can change the
+// route, but only the verified search and ordered row reader can enter text,
+// submit a query, attribute a title to a rank or declare completion.
+export function rankedRecoveryTools(tools: Tool[], plan: RankedSearch, inApp: boolean,
+  searched: boolean, seekEarlier: boolean, native: ReturnType<typeof screenControls>, entry?: Control) {
+  return tools.filter(({ function: fn }) => {
+    const fields = fn.parameters.properties;
+    if (['wait', 'inspect_screen', 'read_screen_text'].includes(fn.name)) return true;
+    if (!inApp) {
+      const key = fn.name === 'launch_app' && launchIdPattern.test(plan.app) ? 'app' :
+        fn.name === 'open_app_by_name' ? 'name' : undefined;
+      if (!key) return false;
+      fields[key] = { type: 'string', enum: [plan.app] };
+      return true;
+    }
+    if (fn.name === 'swipe') {
+      fields.direction = { type: 'string', enum: seekEarlier ? ['down'] : ['up', 'down'] };
+      return true;
+    }
+    if (!searched && fn.name === 'verified_search') {
+      fields.next = { type: 'string', enum: ['continue'] };
+      return true;
+    }
+    if (fn.name === 'tap' && entry && !searched && fields.target.type === 'string') {
+      const refs = fields.target.enum?.filter(ref => native.targets.get(ref)?.node === entry);
+      if (!refs?.length) return false;
+      fields.target.enum = refs;
+      return true;
+    }
+    return !seekEarlier && (fn.name === 'back' || fn.name === 'dismiss_keyboard');
+  });
 }

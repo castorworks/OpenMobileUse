@@ -23,6 +23,7 @@ import { activeTaskDevice } from '../../skills/readiness.js';
 import type { ArtifactStore } from '../../storage/artifact-store.js';
 import type { RunResult as Result } from '../../storage/run-store.js';
 import type { ServiceDevice } from '../devices/drivers.js';
+import { checkLiveGeometry } from '../devices/live-controls.js';
 import type { RunCaptures } from './capture.js';
 import { json, type LiveRun, type ModelProfile, type RunResources, type ServicePrincipal } from './contracts.js';
 import { failed, type RunResults } from './results.js';
@@ -176,14 +177,16 @@ export class RunExecution {
       const activity = (message: string) => this.results.event(row.id, 'run.progress', { name: 'activity', message });
       const language = conversationLanguage([{ user: previous?.request ?? message }]);
       const deadline = Math.min(Date.now() + conversationTimeLimitMs, row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
-      const task = await extractChatTask(message, previous, decide, deadline, check,
-        () => activity(conversationText(language, 'planningTask')));
+      const task = await extractChatTask(message, previous, decide, deadline, check, () => {
+        // Planning can time out before the first device observation. Save
+        // only the user's request until the host has verified a plan.
+        if (!previous) this.resources.checkpoint?.(conversation.id, row.id, { request: message });
+        activity(conversationText(language, 'planningTask'));
+      }, signal);
       const chat: ConversationResult = task.reason ? {
-        status: task.reason === 'TASK_PLAN_UNVERIFIED' ? 'needs_review' : 'failed',
+        status: task.reason === 'TIME_BUDGET' ? 'needs_review' : 'failed',
         reason: task.reason, modelCalls: 0,
-        ...(task.reason === 'TASK_PLAN_UNVERIFIED' && {
-          answer: conversationText(language, 'invalidTaskPlan'), replyRequested: true,
-        }),
+        ...(task.reason === 'TIME_BUDGET' && { answer: conversationText(language, 'timeLimit') }),
       } : await runConversation(
         watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: message, collection: task.collection }],
         decide ?? (async () => { throw Error('MODEL_PROFILE_UNAVAILABLE'); }), signal,
@@ -204,7 +207,7 @@ export class RunExecution {
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
       // captureView still takes a new PNG and validates it against a second read.
-      const initialView = (chat.status === 'succeeded' || chat.status === 'needs_review') &&
+      const initialView = chat.reason !== 'TIME_BUDGET' && (chat.status === 'succeeded' || chat.status === 'needs_review') &&
         performance.now() - lastViewAt < 500 ? lastView : undefined;
       if (initialView && !signal.aborted) check();
       return {
@@ -282,6 +285,15 @@ export class RunExecution {
     let frame: { frame?: Record<string, unknown>; captureError?: string } | undefined;
     try {
       let proof: CommentCloseProof | undefined;
+      if (input.livePreview !== undefined) {
+        // A video frame has no control tree. Sample the current target under
+        // the device lock, then verify it again at dispatch without a PNG.
+        const reference = await device.snapshot();
+        signal.throwIfAborted();
+        checkLiveGeometry(input.livePreview, reference);
+        screenAvailable(reference);
+        guard = guardObservation(identity, reference, step, screenAvailable);
+      }
       const result = await executeStep(device, identity, step, capture, signal,
         step.kind === 'tap' ? { commentClosed: value => { proof = value; } } : screenAvailable);
       if (job.conversation && step.kind === 'waitFor') {

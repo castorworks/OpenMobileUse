@@ -100,7 +100,8 @@ async function modelServer() {
     let name, args;
     if (observation.observationId === 'plan') {
       plans.push({ messages, tools, observation });
-      [name, args] = plan ? ['ranked_search', plan] : ['other_task', {}];
+      const selected = typeof plan === 'function' ? plan() : plan;
+      [name, args] = selected ? ['ranked_search', selected] : ['other_task', {}];
     } else {
       dialogue = JSON.parse(messages[1].content).dialogue;
       const isTask = tools.some((tool) => tool.function.name === 'act');
@@ -428,10 +429,10 @@ test('an incomplete ranked search resumes with its verified prefix and saved pla
   await wait((await accepted('step', { step: action })).id);
   model.plan = { app, query: '书店', limit: 3, format: 'json' };
   const message = `在 ${app} 搜索书店，按顺序给我前 3 家的名称，返回 JSON 数组`;
-  const run = await wait((await accepted('chat', { message })).id);
+  const run = await wait((await accepted('chat', { message }, randomUUID(), { timeoutMs: 2000 })).id);
   assert.equal(run.status, 'needs_review', JSON.stringify(run));
-  assert.equal(run.reason, 'FINDINGS_INCOMPLETE');
-  assert.equal(run.result.modelCalls, 1);
+  assert.equal(run.reason, 'TIME_BUDGET');
+  assert.ok(run.result.modelCalls > 1);
   assert.equal(run.result.items, undefined);
   assert.deepEqual(run.result.partialItems.map(item => item.title), titles);
   const { conversationId } = run;
@@ -445,16 +446,24 @@ test('an incomplete ranked search resumes with its verified prefix and saved pla
   assert.equal(model.plans.length, 1);
 });
 
-test('a search term invented by the planner cannot authorize a device action', async t => {
-  const { accepted, wait, model, actions } = await setup(t);
-  model.plan = { app, query: '咖啡店', limit: 2, format: 'json' };
+test('the planner can correct invented search terms before any search action is dispatched', async t => {
+  const { accepted, wait, model, actions, afterTap } = await setup(t);
+  const titles = bookstoreResults(afterTap);
+  await wait((await accepted('step', { step: action })).id);
+  const beforePlan = [];
+  model.plan = () => {
+    beforePlan.push(actions.slice());
+    return { app, query: beforePlan.length < 3 ? '咖啡店' : '书店', limit: 2, format: 'json' };
+  };
   const message = `在 ${app} 搜索书店，列出前 2 家店名，返回 JSON 数组`;
   const run = await wait((await accepted('chat', { message })).id);
-  assert.equal(run.status, 'needs_review', JSON.stringify(run));
-  assert.equal(run.reason, 'TASK_PLAN_UNVERIFIED');
-  assert.equal(run.result.modelCalls, 1);
-  assert.equal(run.result.items, undefined);
-  assert.deepEqual(actions, []);
+  assert.equal(run.status, 'succeeded', JSON.stringify(run));
+  assert.equal(run.result.modelCalls, 3);
+  assert.deepEqual(beforePlan, [['tap'], ['tap'], ['tap']]);
+  assert.deepEqual(actions, ['tap', 'swipe']);
+  assert.deepEqual(run.result.items.map(item => item.title), titles);
+  assert.deepEqual(model.plans.map(p => p.observation.message), [message, message, message]);
+  assert.ok(model.plans.every(p => !JSON.stringify(p.messages).includes('咖啡店')));
 });
 
 test('HTTP drives the shared device, recording and script services without Desktop', async (t) => {

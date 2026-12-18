@@ -151,7 +151,8 @@
         <button id="review-action" class="outline" aria-describedby="notice" hidden></button>
         <section class="viewer">
           <div class="viewbar">
-            <span id="frame-time">No capture yet</span>
+            <span id="frame-time" role="status">No capture yet</span>
+            <button id="live-toggle" class="text-button" aria-describedby="manual-hint" hidden></button>
             <button id="refresh" class="text-button" data-i18n="refreshScreen">↻ Refresh screen</button>
           </div>
           <div class="canvas" id="canvas">
@@ -164,6 +165,7 @@
               <div id="outline" hidden></div>
               <span id="point" hidden></span>
             </div>
+            <canvas class="screen" id="live-screen" role="img" aria-label="Live device screen" data-i18n-aria-label="liveScreen" aria-describedby="manual-hint" hidden></canvas>
           </div>
           <div class="viewfoot">
             <span class="mini-dot"></span>
@@ -171,7 +173,7 @@
             <span id="geometry"></span>
           </div>
         </section>
-        <section class="manual">
+        <section class="manual" id="manual-controls">
           <div class="section-head">
             <h2 data-i18n="manualControls">Manual controls</h2>
             <button id="prepare-device" class="primary" aria-describedby="manual-hint" hidden></button>

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { previewMediaType } from './preview.js';
 
 export const defaultApiURL = 'http://127.0.0.1:18765';
 export type RunKind = 'capture' | 'diagnose' | 'step' | 'script' | 'chat' | 'agent';
@@ -124,7 +125,7 @@ export class ApiClient {
     }
     if (options.body !== undefined) headers.set('Content-Type', 'application/json');
     const body = options.body === undefined ? undefined : JSON.stringify(options.body);
-    const stream = headers.get('Accept') === 'text/event-stream';
+    const stream = headers.get('Accept') === 'text/event-stream' || headers.get('Accept') === previewMediaType;
     const timeout = stream ? undefined : AbortSignal.timeout(30000);
     const signal = options.signal && timeout
       ? AbortSignal.any([options.signal, timeout])

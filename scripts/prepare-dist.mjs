@@ -1,4 +1,5 @@
-import { copyFile, lstat, mkdir, readdir, unlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { copyFile, lstat, mkdir, readFile, readdir, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { distRoot, projectRoot, ocrData } from '../dist/paths.js';
@@ -19,6 +20,21 @@ async function prune(relative = '') {
   }
 }
 await prune();
+// Ship only the source helper. The Java runtime and HOScrcpy SDK are optional
+// host dependencies, so ordinary builds do not need a JDK or a network.
+const hos = join('service', 'devices', 'hos');
+await mkdir(join(distRoot, hos), { recursive: true });
+await copyFile(join(projectRoot, 'src', hos, 'HosPreview.java'), join(distRoot, hos, 'HosPreview.java'));
+// Both npm and the macOS app ship dist. Keep the Android helper and its
+// license together. Builds and device connections work offline.
+const scrcpy = join(projectRoot, 'vendor', 'scrcpy');
+const server = 'scrcpy-server-v5.1';
+const digest = createHash('sha256').update(await readFile(join(scrcpy, server))).digest('hex');
+if (digest !== '7adb82c9634e015df3b34d7eef44a2a0fde4cd2a5d302a886e438e47f15c1739')
+  throw Error('Unexpected scrcpy-server checksum');
+await mkdir(join(distRoot, 'scrcpy'), { recursive: true });
+for (const name of [server, 'LICENSE', 'README.md'])
+  await copyFile(join(scrcpy, name), join(distRoot, 'scrcpy', name));
 await mkdir(ocrData, { recursive: true });
 await Promise.all(['eng', 'chi_sim', 'chi_tra'].map((language) => {
   const filename = `${language}.traineddata.gz`;

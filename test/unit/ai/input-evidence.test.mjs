@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { InputEvidence } from '../../../dist/ai/conversation/input-evidence.js';
 
@@ -40,18 +41,25 @@ async function run(ending) {
     if (ending === 'plain') return { role: 'assistant', content: '已填写。', tool_calls: [] };
     return reply('finish', { evidence: ending === 'field' ? ref : 'foreground', message: '已填写。' });
   };
+  const deadline = Date.now() + 3000;
   const result = await runConversation(device, 'android:test', 'android', [{ user: '在备注里填入' + text }],
     decide, new AbortController().signal, async step => records.push(step),
-    (_name, status) => events.push(status), () => true);
+    (_name, status) => events.push(status), () => true,
+    undefined, false, undefined, undefined, undefined, undefined, deadline);
   assert.equal(writes, 1);
   assert.equal(events[0], 'INPUT_NOT_VERIFIED');
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'INPUT_NOT_VERIFIED');
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.equal(Date.now(), deadline);
+  assert.ok(result.modelCalls > 3);
   assert.doesNotMatch(result.answer, /已填写/);
   assert.deepEqual(records, []);
 }
 
-test('a field with the same 160-character preview cannot support a success claim', async () => {
+test('a matching short preview prompts new reads until timeout, without repeating the input', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.method(timers, 'setTimeout', async ms => { now += ms; });
   for (const ending of ['field', 'foreground', 'plain']) await run(ending);
 });
 

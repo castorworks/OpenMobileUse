@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { app } = require('electron');
+const { app, nativeImage } = require('electron');
 
 app.disableHardwareAcceleration();
 app.dock?.hide();
@@ -12,6 +12,13 @@ async function smoke() {
   await app.whenReady();
   const calls = [];
   const errors = [];
+  const acknowledged = [];
+  const gestures = [];
+  const touches = [];
+  const firstTap = Promise.withResolvers();
+  const firstDown = Promise.withResolvers();
+  const size = { width: 320, height: 640 };
+  let liveId;
   let scans = 0, captures = 0;
   let service = {
     endpoint: 'https://example.com/v1', model: 'model-a', hasKey: true, allowImages: false,
@@ -22,6 +29,23 @@ async function smoke() {
     image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     observedAt: new Date().toISOString(), controls: [], observationId: 'token',
   });
+  function sendPicture(shade, format = 'png') {
+    const pixels = Buffer.alloc(size.width * size.height * 4, Buffer.from([shade, shade, shade, 255]));
+    const picture = nativeImage.createFromBitmap(pixels, size);
+    window.webContents.send('omu:live-preview', {
+      type: 'livePreview', device: 'phone', streamId: liveId, format,
+      data: format === 'png' ? picture.toPNG() : picture.toJPEG(95),
+    });
+  }
+  function sendVideo(lighter) {
+    // Two 64 × 128 solid gray H.264 IDRs (x264 baseline, SEI omitted).
+    // Decode via the actual Electron WebCodecs path used for native control.
+    const data = Buffer.from('000000016742c00ad90411b011000003000100000300328f1226480000000168cb83cb2000000165888404bc98a000' +
+      (lighter ? '2b11' : '21bf') + '2727275d75d75d75d75d75d75d75d75d75d75d75d75d75d780', 'hex');
+    window.webContents.send('omu:live-preview', {
+      type: 'livePreview', device: 'phone', streamId: liveId, format: 'h264', keyFrame: true, data,
+    });
+  }
   // Exercise the production window, IPC handlers, preload and renderer without
   // discovering the user's daemon, devices, saved settings or shortcuts.
   const replies = {
@@ -47,11 +71,44 @@ async function smoke() {
     history: () => ({ history: [
       { id: 'script', mode: 'script', title: 'Example', status: 'succeeded', summaryOnly: true },
     ] }),
+    livePreview(device, streamId, stillOnly) {
+      if (!device) {
+        assert.equal(streamId, liveId);
+        liveId = undefined;
+        return;
+      }
+      assert.equal(device, 'phone');
+      assert.equal(stillOnly, false);
+      assert.ok(streamId);
+      liveId = streamId;
+      sendPicture(40);
+    },
+    async liveAction(device, streamId, step, width, height, chatId, revision, displayedFrame) {
+      assert.equal(device, 'phone');
+      assert.equal(streamId, liveId);
+      assert.deepEqual({ width, height }, size);
+      assert.equal(chatId, undefined);
+      assert.equal(revision, undefined);
+      assert.equal(displayedFrame, gestures.length === 0 ? 1 : 2);
+      gestures.push(step);
+      if (gestures.length === 1) await firstTap.promise;
+      return { result: { action: step.action, status: 'succeeded' } };
+    },
+    async liveTouch(device, streamId, input) {
+      assert.equal(device, 'phone');
+      assert.equal(streamId, liveId);
+      assert.equal(input.width, 64);
+      assert.equal(input.height, 128);
+      assert.ok(input.gestureId);
+      touches.push(input);
+      if (touches.length === 1) await firstDown.promise;
+      return {};
+    },
     refresh() {
       captures++;
       return { frame: {
         ...frame(), blockedReason: 'DEVICE_LOCKED',
-        ...(captures > 1 && { screenState: { power: 'asleep', lock: 'swipe' } }),
+        ...(captures > 2 && { screenState: { power: 'asleep', lock: 'swipe' } }),
       } };
     },
     action(...args) {
@@ -96,9 +153,15 @@ async function smoke() {
     calls.push(name);
     return respond(...args);
   }]));
+  workbench.live = {
+    ack(id) { acknowledged.push(id); },
+    stop() { liveId = undefined; },
+  };
+  let hosInstalls = 0;
   const window = createWorkbenchWindow({
     workbench,
-    configureHost: () => ({ android: true, harmony: true, androidSetup: { supported: true } }),
+    configureHost: () => ({ android: true, harmony: true, hosSdkInstalled: hosInstalls > 0, androidSetup: { supported: true } }),
+    setupHosSdk() { hosInstalls++; },
     updateMenu() {},
     errorCode(error) { errors.push(error); return 'UNEXPECTED_SMOKE_REQUEST'; },
   });
@@ -107,15 +170,31 @@ async function smoke() {
   const evaluate = code => window.webContents.executeJavaScript(
     `(() => { const $ = id => document.getElementById(id); ${code} })()`,
   );
-  const check = async code => {
+  const check = async (code, ready = () => true) => {
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       if (errors.length) throw errors[0];
-      if (await evaluate(`return (${code});`)) return;
+      if (ready() && await evaluate(`return (${code});`)) return;
       await sleep(50);
     }
     throw Error('Workbench renderer failed check ' + code + ' IPC calls ' + JSON.stringify(calls));
   };
+  const checkPicture = (shade, count) => check(`
+    !$('live-screen').hidden && $('screen').hidden && $('back').disabled &&
+    !$('control').getClientRects().length && $('manual-hint').getClientRects().length &&
+    !$('live-toggle').disabled && $('refresh').hidden &&
+    Math.abs($('live-screen').getContext('2d').getImageData(0, 0, 1, 1).data[0] - ${shade}) < 10
+  `, () => captures > 0 && acknowledged.length === count);
+  const gesture = (button, fromX, fromY, toX = fromX, toY = fromY, ctrlKey = false) => evaluate(`
+    const canvas = $('live-screen'), rect = canvas.getBoundingClientRect();
+    const send = (type, x, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true,
+      button: ${button}, buttons, ctrlKey: ${ctrlKey},
+      clientX: rect.left + x * rect.width, clientY: rect.top + y * rect.height,
+    }));
+    send('pointerdown', ${fromX}, ${fromY}, ${button === 2 ? 2 : 1});
+    send('pointerup', ${toX}, ${toY}, 0);
+  `);
   await check(`
       typeof window.omu?.devices === 'function' &&
       typeof window.require === 'undefined' &&
@@ -135,6 +214,17 @@ async function smoke() {
   assert.equal(scans, 1);
   connection(undefined, true);
   await check("!$('service-warning').textContent");
+  await checkPicture(40, 1);
+  const firstLiveId = liveId;
+  sendPicture(225, 'jpeg');
+  await checkPicture(225, 2);
+  await check("$('foreground').textContent === 'MJPEG' && $('frame-time').textContent === 'Live'");
+  assert.deepEqual(acknowledged, [firstLiveId, firstLiveId]);
+  assert.equal(captures, 1);
+  await evaluate("$('live-toggle').click()");
+  await check("$('live-screen').hidden && !$('screen').hidden && !$('refresh').hidden && !$('live-toggle').disabled && $('control').getClientRects().length");
+  assert.equal(liveId, undefined);
+  assert.equal(captures, 2);
   await check("$('manual-hint').textContent.includes('DEVICE_LOCKED') && $('back').disabled && !$('refresh').disabled");
   await check("$('prepare-device').hidden");
   await check("!$('scan').disabled");
@@ -148,6 +238,99 @@ async function smoke() {
   await evaluate("$('prepare-device').click()");
   await check("!$('back').disabled && $('prepare-device').hidden && $('notice').textContent.includes('phone is ready')");
   assert.equal(calls.filter(name => name === 'action').length, 1);
+  await evaluate("$('live-toggle').click()");
+  await checkPicture(40, 3);
+  assert.notEqual(liveId, firstLiveId);
+  assert.equal(acknowledged.at(-1), liveId);
+  const resumed = liveId;
+  const received = count => check(`
+    !$('live-toggle').disabled && !$('live-screen').hidden && $('live-screen').getAttribute('aria-disabled') === 'false'
+  `, () => gestures.length === count);
+  const close = (actual, expected) => assert.ok(Math.abs(actual - expected) < 0.01, `${actual} vs ${expected}`);
+  await gesture(0, 0.25, 0.75);
+  await check("$('live-toggle').disabled", () => gestures.length === 1);
+  assert.equal(gestures[0].action, 'tap');
+  close(gestures[0].x, 0.25);
+  close(gestures[0].y, 0.75);
+  // The image must keep advancing while a gesture is pending. Extra clicks
+  // during that interval must not be queued against the next screen.
+  await gesture(0, 0.5, 0.5);
+  sendPicture(170, 'jpeg');
+  await check("$('live-screen').getContext('2d').getImageData(0, 0, 1, 1).data[0] > 160",
+    () => acknowledged.length === 4);
+  firstTap.resolve();
+  await received(1);
+  await gesture(0, 0.3, 0.8, 0.7, 0.2);
+  await received(2);
+  assert.equal(gestures[1].action, 'swipe');
+  close(gestures[1].fromX, 0.3);
+  close(gestures[1].fromY, 0.8);
+  close(gestures[1].toX, 0.7);
+  close(gestures[1].toY, 0.2);
+  await gesture(2, 0.5, 0.5);
+  await received(3);
+  assert.deepEqual(gestures[2], { action: 'back' });
+  await gesture(0, 0.5, 0.5, 0.5, 0.5, true); // macOS Control-click
+  await received(4);
+  assert.deepEqual(gestures[3], { action: 'back' });
+  await evaluate(`
+    const canvas = $('live-screen'), rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120,
+      clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2 }));
+  `);
+  await received(5);
+  assert.equal(gestures[4].action, 'swipe');
+  assert.ok(gestures[4].fromY > gestures[4].toY);
+  assert.equal(liveId, resumed);
+  assert.equal(calls.filter(name => name === 'livePreview').length, 3);
+  assert.equal(captures, 3);
+  const nativeTouch = enabled => window.webContents.send('omu:live-preview', {
+    type: 'livePreview', device: 'phone', streamId: liveId, nativeTouch: enabled,
+  });
+  const pointer = (type, x, y) => evaluate(`
+    const canvas = $('live-screen'), rect = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent('${type}', {
+      bubbles: true, cancelable: true, pointerId: 2, pointerType: 'mouse', isPrimary: true,
+      button: ${type === 'pointermove' ? -1 : 0}, buttons: ${type === 'pointerup' ? 0 : 1},
+      clientX: rect.left + ${x} * rect.width, clientY: rect.top + ${y} * rect.height,
+    }));
+  `);
+  nativeTouch(true);
+  sendVideo(false);
+  await checkPicture(120, 5);
+  await check("$('foreground').textContent === 'H.264' && $('manual-hint').textContent.includes('hold or drag')");
+  // Each phase must reach the main process before release, even when the
+  // down response is still pending. The picture can change under the drag.
+  await pointer('pointerdown', 0.2, 0.85);
+  await check('true', () => touches.length === 1);
+  await pointer('pointermove', 0.4, 0.6);
+  await check('true', () => touches.length === 2);
+  assert.deepEqual(touches.map(item => item.phase), ['down', 'move']);
+  sendVideo(true);
+  await checkPicture(190, 6);
+  firstDown.resolve();
+  await pointer('pointerup', 0.75, 0.2);
+  await check('true', () => touches.length === 3);
+  assert.deepEqual(touches.map(item => item.phase), ['down', 'move', 'up']);
+  assert.deepEqual(touches.map(item => item.frame), [3, 3, 4]);
+  assert.ok(touches.every(item => item.gestureId === touches[0].gestureId));
+  for (const [i, [x, y]] of [[0.2, 0.85], [0.4, 0.6], [0.75, 0.2]].entries()) {
+    close(touches[i].x, x);
+    close(touches[i].y, y);
+  }
+  await pointer('pointerdown', 0.5, 0.5);
+  await check('true', () => touches.length === 4);
+  nativeTouch(false);
+  await check('true', () => touches.length === 5);
+  assert.equal(touches[4].phase, 'cancel');
+  assert.equal(touches[4].gestureId, touches[3].gestureId);
+  assert.notEqual(touches[3].gestureId, touches[0].gestureId);
+  await pointer('pointerup', 0.5, 0.5);
+  sendPicture(40);
+  await checkPicture(40, 7);
+  assert.equal(touches.length, 5);
+  assert.equal(gestures.length, 5);
+  assert.equal(liveId, resumed);
   await evaluate("$('chats').value = 'chat'; $('chats').dispatchEvent(new Event('change'))");
   await check("!$('older-turns').hidden && !!$('transcript').querySelector('[data-status=needs_review]')");
   assert.ok(!calls.includes('runDetails'));
@@ -168,6 +351,11 @@ async function smoke() {
   `);
   await evaluate("$('model-settings').click()");
   await check("$('dialog').open && !$('model-content').hidden && $('platforms').children.length === 2");
+  await evaluate("$('host-setup').open = true");
+  await check(`
+    $('platforms').lastElementChild.textContent.includes('18 MB') &&
+    $('platforms').lastElementChild.querySelector('button').textContent === 'Install HOScrcpy'
+  `);
   await check("!$('service-editor').hidden && $('service-model').value === 'model-a' && !$('service-key').value");
   await evaluate("$('use-images').click()");
   await check("$('save-key').disabled && $('save-restart').disabled && $('images-hint').dataset.tone === 'warning'");
@@ -181,11 +369,24 @@ async function smoke() {
   await evaluate("$('display-language').value = 'zh-CN'; $('display-language').dispatchEvent(new Event('change'))");
   await check(`
     $('dialog-title').textContent === '工作台设置' &&
+    $('live-toggle').textContent === '暂停并操作' && $('frame-time').textContent === '自动刷新' &&
     $('service-model').value === 'model-b' && $('save-restart').textContent === '保存并重启服务' &&
     $('dialog').scrollWidth <= $('dialog').clientWidth &&
     $('script-list').querySelector('[data-skill-id="omu.open-settings"] h3').textContent === '打开设置' &&
     $('script-list').querySelector('[data-skill-id="omu.bluetooth"] h3').textContent === '查看蓝牙页面并返回设置'
   `);
+  await check("$('platforms').lastElementChild.querySelector('button').textContent === '安装 HOScrcpy'");
+  assert.equal(hosInstalls, 0);
+  await evaluate(`
+    $('platforms').lastElementChild.querySelector('button').click();
+    $('platforms').lastElementChild.querySelector('button').click();
+  `);
+  await check(`
+    $('platforms').lastElementChild.textContent.includes('已安装 HOScrcpy') &&
+    !$('platforms').lastElementChild.querySelector('button') &&
+    $('settings-status').textContent.includes('恢复实时')
+  `);
+  assert.equal(hosInstalls, 1);
   await evaluate("$('save-restart').click()");
   await check(`
     $('settings-status').dataset.tone === 'success' && $('use-images').checked &&

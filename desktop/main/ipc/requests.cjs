@@ -2,7 +2,7 @@ const { dialog, ipcMain, shell } = require('electron');
 const { basename } = require('node:path');
 const { writeFile } = require('node:fs/promises');
 
-function registerRequests({ window, pageURL, workbench, text, updateMenu, configureHost, chooseAndroidSdk, errorCode }) {
+function registerRequests({ window, pageURL, workbench, text, updateMenu, configureHost, chooseAndroidSdk, setupHosSdk, errorCode }) {
   const resources = {
     android: 'https://developer.android.com/studio',
     ios: 'https://apps.apple.com/app/xcode/id497799835',
@@ -12,6 +12,9 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'devices',
     'probe',
     'refresh',
+    'livePreview',
+    'liveAction',
+    'liveTouch',
     'acknowledgeAction',
     'action',
     'start',
@@ -39,14 +42,13 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'platformSetup',
     'chooseAndroidSdk',
   ];
+  const trusted = event => window && !window.isDestroyed() && event.sender === window.webContents &&
+    event.senderFrame === window.webContents.mainFrame && event.senderFrame?.url === pageURL;
+  ipcMain.on('omu:live-preview-ack', (event, streamId) => {
+    if (trusted(event)) workbench.live?.ack(streamId);
+  });
   ipcMain.handle('omu:request', async (event, name, ...args) => {
-    if (
-      !window ||
-      event.sender !== window.webContents ||
-      event.senderFrame !== window.webContents.mainFrame ||
-      event.senderFrame.url !== pageURL ||
-      !methods.includes(name)
-    )
+    if (!trusted(event) || !methods.includes(name))
       throw Error('Invalid workbench request');
     try {
       if (name === 'setLanguage') {
@@ -60,8 +62,10 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
       }
       if (name === 'platformSetup') {
         workbench.assertLocalHost();
-        if (!Object.hasOwn(resources, args[0])) throw Error('INVALID_PLATFORM');
-        if (args[0] === 'android' && ['win32', 'darwin'].includes(process.platform))
+        if (args.length !== 1 || typeof args[0] !== 'string') throw Error('INVALID_PLATFORM');
+        if (args[0] === 'hoscrcpy') await setupHosSdk();
+        else if (!Object.hasOwn(resources, args[0])) throw Error('INVALID_PLATFORM');
+        else if (args[0] === 'android' && ['win32', 'darwin'].includes(process.platform))
           await workbench.emulator.ensure();
         else await shell.openExternal(resources[args[0]]);
         return { ok: true };

@@ -5,7 +5,7 @@ import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { extractChatTask } from '../../../dist/ai/conversation/task-plan.js';
 import { screenControls } from '../../../dist/ai/conversation/perception.js';
 import { existingResult, CollectionSession } from '../../../dist/ai/conversation/collection-session.js';
-import { reviewControls } from '../../../dist/ai/conversation/collection-route.js';
+import { reviewControls, searchEntry } from '../../../dist/ai/conversation/collection-route.js';
 import { conversationTools } from '../../../dist/ai/conversation/tools.js';
 import { conversationContext } from '../../../dist/ai/conversation/context.js';
 import { validateCall } from '../../../dist/ai/tools/definitions.js';
@@ -60,6 +60,7 @@ const review = i => (ref, obs) => {
   return ['save_item', { target: 'active_item', reviews: [ref(body[i])] }];
 };
 const open = i => [tap(title[i]), tap('评价(418)'), review(i)];
+function timeout() { throw Error('TIME_BUDGET'); }
 async function run(device, user, choices, options = {}) {
   const outcomes = [], recorded = [], seen = [];
   let state;
@@ -76,17 +77,17 @@ async function run(device, user, choices, options = {}) {
   };
   const result = await runConversation(device, 'test', options.platform ?? 'harmony', [{ user, collection: options.collection }], decide,
     AbortSignal.timeout(8000), async step => recorded.push(step), (_, status) => outcomes.push(status),
-    () => true, undefined, false, undefined, options.ocr, undefined,
+    () => true, options.activity, false, undefined, options.ocr, undefined,
     { previous: options.previous, save: s => { state = structuredClone(s); } }, options.deadline);
   return { result, recorded, state, outcomes, seen };
 }
 
 test('a verified result list, detail tabs without titles and continuation keep rank and body evidence', async () => {
   const device = mock();
-  const first = await run(device, task, [save(0), save(1), ...open(0), finish, finish, finish]);
-  assert.equal(first.result.reason, 'FINDINGS_INCOMPLETE');
+  const first = await run(device, task, [save(0), save(1), ...open(0), finish, finish, finish, timeout]);
+  assert.equal(first.result.reason, 'TIME_BUDGET');
   assert.equal(first.result.replyRequested, false);
-  assert.equal(first.outcomes.filter(code => code === 'FINDINGS_INCOMPLETE').length, 2);
+  assert.equal(first.outcomes.filter(code => code === 'FINDINGS_INCOMPLETE').length, 3);
   assert.match(first.result.answer, /枕芯很软/);
   assert.deepEqual(first.state.goals.completed, ['搜索「枕头」']);
   assert.equal(first.state.goals.count.collected, 1);
@@ -218,12 +219,17 @@ test('a different page without overlap cannot complete or reorder the requested 
       assert.equal(step.kind, 'swipe');
       if (step.from.y > step.to.y) view.controls = next;
     };
-    const { result } = await run(device, 'Display text only', [], { collection, platform: 'android' });
-    assert.equal(result.reason, 'COLLECTION_ORDER_UNVERIFIED', JSON.stringify(result));
+    const { result } = await run(device, 'Display text only', [(_ref, obs, tools) => {
+      assert.equal(obs.lastBlocker.outcome, 'COLLECTION_ORDER_UNVERIFIED');
+      const swipe = tools.find(t => t.function.name === 'swipe');
+      assert.deepEqual(swipe.function.parameters.properties.direction.enum, ['down']);
+      timeout();
+    }], { collection, platform: 'android' });
+    assert.equal(result.reason, 'TIME_BUDGET', JSON.stringify(result));
     assert.equal(result.status, 'needs_review');
     assert.equal(result.items, undefined);
     assert.deepEqual(result.partialItems.map(i => i.title), title);
-    assert.equal(result.modelCalls, 0);
+    assert.equal(result.modelCalls, 1);
   }
 });
 
@@ -287,13 +293,13 @@ test('an overshoot permits one short reverse gesture and requires a newly verifi
       }
       moves.push(down ? 'down' : 'up');
     };
-    const { result } = await run(device, 'Literal request', [], { platform: 'android', collection });
+    const { result } = await run(device, 'Literal request', recovered ? [] : [timeout], { platform: 'android', collection });
     assert.deepEqual(moves, ['down', 'up', 'down']);
     if (recovered) {
       assert.equal(result.status, 'succeeded');
       assert.deepEqual(result.items.map(i => i.title), [...title, '第三个枕头']);
     } else {
-      assert.equal(result.reason, 'COLLECTION_ORDER_UNVERIFIED');
+      assert.equal(result.reason, 'TIME_BUDGET');
       assert.deepEqual(result.partialItems.map(i => i.title), title);
     }
   }
@@ -325,7 +331,128 @@ test('a structured query is typed literally into the unique search form without 
   assert.equal(recorded.find(step => step.action === 'verifiedSearch').query, collection.query);
 });
 
-test('scrolling for ranked JSON names reads a nested list and verifies clipped names on their detail pages', async () => {
+function homeSearch() {
+  const bar = { ...text('app:id/title_search_bar', '搜索', 66, 'android.widget.RelativeLayout', 10, 400), clickable: false };
+  const body = { ...text('', '', 66, 'android.view.View', 52, 275), clickable: true };
+  const button = { ...text('', '搜索', 66, 'android.widget.TextView', 337, 70), clickable: true };
+  return [bar, body, button];
+}
+
+test('a home search bar and its trailing submit open the editor before searching the requested words', async () => {
+  const device = regularList('android');
+  const { view } = device;
+  const collection = { app: view.app, query: '枕头', limit: 2, format: 'text' };
+  const results = view.controls;
+  const [bar, body, submit] = homeSearch();
+  view.controls = [bar, body, submit];
+  const field = { ...text('search_input', '', 10, 'EditText'), editable: true, focused: true, value: '推荐词' };
+  device.perform = async (step, _before, node) => {
+    device.actions.push(step.kind === 'input' ? step.text : node.id);
+    if (step.kind === 'input') field.value = step.text;
+    else if (node.id === bar.id) view.controls = [field, { ...submit, bounds: { ...submit.bounds, y: 10 } }];
+    else {
+      assert.equal(field.value, collection.query);
+      view.controls = results;
+    }
+  };
+  const snapshot = device.snapshot;
+  let reads = 0;
+  device.snapshot = async () => {
+    const current = await snapshot();
+    if (++reads === 2) current.controls.push(text('second_search_box', '搜索框', 125));
+    return current;
+  };
+  const { result, recorded, outcomes } = await run(device, '搜枕头，给我前两个结果', [], { platform: 'android', collection });
+  assert.ok(outcomes.includes('STALE_OBSERVATION'));
+  assert.equal(result.status, 'succeeded', JSON.stringify(result));
+  assert.deepEqual(device.actions, [bar.id, collection.query, '']);
+  assert.deepEqual(result.items.map(i => i.title), title);
+  assert.equal(recorded[0].id, bar.id);
+  assert.equal(recorded.find(step => step.action === 'verifiedSearch').query, collection.query);
+});
+
+test('after a scoped search the model can dismiss the editor and return to the app list without resubmitting', async () => {
+  const device = regularList('android');
+  const { view, actions } = device;
+  const collection = { app: view.app, query: '枕头', limit: 2 };
+  const results = view.controls;
+  const editor = [
+    { ...text('search_input', '', 10, 'EditText'), editable: true, focused: true, value: '枕头' },
+    text('search_button', '搜索', 10, 'Button', 310, 80),
+  ];
+  view.window = 'scoped';
+  view.controls = editor;
+  device.perform = async step => {
+    if (step.kind === 'swipe') {
+      actions.push('seek');
+      return;
+    }
+    actions.push(step.kind);
+    view.controls = [text('subheading', '本店推荐', 150)];
+  };
+  device.dismissKeyboard = async () => {
+    actions.push('dismiss');
+    throw Error('KEYBOARD_DISMISS_UNVERIFIED');
+  };
+  device.back = async () => {
+    actions.push('back');
+    if (view.window === 'scoped' && view.controls !== editor) view.controls = editor;
+    else if (view.window === 'scoped') {
+      view.window = 'detail';
+      view.controls = [text('', '搜索', 12, 'Button', 300, 35), text('shop', '店铺详情', 120)];
+    } else {
+      view.window = 'list';
+      view.controls = results;
+    }
+  };
+  const choices = [['back', {}], (_ref, obs, tools) => {
+    assert.ok(!tools.some(t => ['verified_search', 'input_text', 'tap'].includes(t.function.name)));
+    return ['dismiss_keyboard', {}];
+  }, (_ref, obs, tools) => {
+    assert.equal(obs.lastBlocker.outcome, 'KEYBOARD_DISMISS_UNVERIFIED');
+    assert.ok(!tools.some(t => t.function.name === 'dismiss_keyboard'));
+    return ['back', {}];
+  }, ['back', {}]];
+  const { result, outcomes } = await run(device, '搜索并读取前两件', choices, { platform: 'android', collection });
+  assert.equal(result.status, 'succeeded', JSON.stringify({ result, actions, outcomes }));
+  assert.deepEqual(result.items.map(i => i.title), title);
+  assert.deepEqual(actions, ['tap', 'back', 'dismiss', 'back', 'back', 'seek']);
+});
+
+test('separate search entries, a submit covering the center and a second bar remain ambiguous', () => {
+  const { view } = regularList('android');
+  const [bar, body, button] = homeSearch();
+  const entry = (...controls) => searchEntry({ ...view, controls });
+  assert.equal(entry(button, body, bar), bar);
+  assert.equal(entry({ ...bar, enabled: false }, body, button), undefined);
+  assert.equal(entry(bar, body, { ...button, bounds: { ...button.bounds, y: 113 } }), undefined);
+  assert.equal(entry(bar, body, { ...button, bounds: { ...button.bounds, x: 172 } }), undefined);
+  assert.equal(entry(bar, body, { ...button, id: 'other_search_box' }), undefined);
+  assert.equal(entry(bar, body, button, text('search_entry', '搜索栏', 120)), undefined);
+  assert.equal(entry(bar, body, button, { ...body, secret: true }), undefined);
+});
+
+test('an additional search entry appearing at dispatch invalidates a previously unique bar', async () => {
+  const device = regularList('android');
+  const { view } = device;
+  const collection = { app: view.app, query: '枕头', limit: 2 };
+  view.controls = homeSearch();
+  const snapshot = device.snapshot;
+  let reads = 0;
+  device.snapshot = async () => {
+    if (++reads === 2) view.controls.push(text('second_search_box', '搜索框', 125));
+    return snapshot();
+  };
+  const { result, outcomes } = await run(device, '搜枕头，取前两个结果', [(_ref, _obs, tools) => {
+    assert.ok(!tools.some(t => t.function.name === 'tap'));
+    timeout();
+  }], { platform: 'android', collection });
+  assert.ok(outcomes.includes('STALE_OBSERVATION'));
+  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.deepEqual(device.actions, []);
+});
+
+for (const stale of [false, true]) test('ranked JSON names preserve verified items across detail navigation, stale Back = ' + stale, async () => {
   const app = 'com.dianping.v1';
   const query = '羊肉粉';
   const clipped = '老巷羊肉粉(南城';
@@ -347,12 +474,20 @@ test('scrolling for ranked JSON names reads a nested list and verifies clipped n
     next: list(titles.slice(1)),
   };
   let page = 'form';
+  let backChecks = 0, changeWindow = false;
+  const activity = action => {
+    if (stale && action === 'back' && ++backChecks <= 2) changeWindow = true;
+  };
   const actions = [];
   const device = {
     foregroundApp: async () => app,
     async snapshot() {
       const layout = `<hierarchy>${pages[page]}</hierarchy>`;
-      return { app, window: page, width: 420, height: 860, rotation: 0, layout,
+      // The detail has already been read twice. Only the dispatch guard
+      // sees the transition, as happens when the page finishes loading.
+      const changed = changeWindow;
+      changeWindow = false;
+      return { app, window: changed ? 'transition' : page, width: 420, height: 860, rotation: 0, layout,
         controls: xmlControls('android', layout, app, 420, 860) };
     },
     async perform(step, _view, control) {
@@ -379,9 +514,19 @@ test('scrolling for ranked JSON names reads a nested list and verifies clipped n
   }, Date.now() + 5000, () => {}, () => {});
   assert.equal(plan.modelCalls, 1);
   assert.ok(plan.collection);
-  const { result, recorded } = await run(device, message, [], { platform: 'android', collection: plan.collection });
+  const recover = (_ref, obs, tools) => {
+    assert.equal(obs.lastBlocker.outcome, 'STALE_OBSERVATION');
+    assert.equal(obs.taskProgress.collection.items[0].title, titles[0]);
+    assert.ok(tools.some(t => t.function.name === 'back'));
+    assert.ok(!tools.some(t => ['finish', 'ask_user', 'input_text', 'save_item'].includes(t.function.name)));
+    return ['back', {}];
+  };
+  const { result, recorded, outcomes, seen } = await run(device, message, stale ? [recover] : [],
+    { platform: 'android', collection: plan.collection, activity });
+  assert.equal(outcomes.filter(code => code === 'STALE_OBSERVATION').length, stale ? 2 : 0,
+    JSON.stringify({ actions, outcomes, backChecks, seen: seen.map(o => o.lastBlocker) }));
   assert.equal(result.status, 'succeeded', JSON.stringify({ result, actions }));
-  assert.equal(result.modelCalls, 0);
+  assert.equal(result.modelCalls, stale ? 1 : 0);
   assert.deepEqual(JSON.parse(result.answer), titles);
   assert.deepEqual(result.items, titles.map(title => ({ title, details: [], reviews: [] })));
   assert.deepEqual(actions, ['搜索', clipped, 'back', 'scroll']);
@@ -496,7 +641,7 @@ test('a new verified reading supersedes a missed exploratory swipe, never a requ
       return ['swipe', { direction: 'down' }];
     };
     const request = '列出前两件商品的信息' + (required ? '，还要向下滑动' : '');
-    const { result, outcomes } = await run(device, request, [miss, save(0), save(1), finish]);
+    const { result, outcomes } = await run(device, request, [miss, save(0), save(1), finish, timeout]);
     assert.ok(outcomes.includes('STALE_OBSERVATION'));
     assert.equal(result.status, required ? 'needs_review' : 'succeeded', result.reason);
     if (required) assert.match(result.answer, /向下滑动/);
@@ -557,7 +702,7 @@ test('a shorter service deadline leaves time for a resumable reply and the last 
   const device = mock();
   const deadline = Date.now() + 300_000;
   const { result, state } = await run(device, task, [save(0), (_ref, _obs, _tools, limit) => {
-    assert.ok(limit <= deadline - 10_000);
+    assert.equal(limit, deadline);
     throw Error('TIME_BUDGET');
   }], { deadline });
   assert.equal(result.reason, 'TIME_BUDGET');
@@ -628,8 +773,8 @@ test('a distant OCR price cannot be attributed to the first item on an unstructu
   const ocr = async () => [title[0], '¥101', title[1], '¥100'].map((text, i) => ({
     text, x: 0.3, y: 0.1 + i * 0.2, confidence: 0.98,
   }));
-  const { result, outcomes, recorded } = await run(device, '提取前两件商品的价格', [save(0), finish, finish, finish], { ocr });
-  assert.equal(result.reason, 'FINDINGS_INCOMPLETE');
+  const { result, outcomes, recorded } = await run(device, '提取前两件商品的价格', [save(0), finish, finish, finish, timeout], { ocr });
+  assert.equal(result.reason, 'TIME_BUDGET');
   assert.ok(outcomes.includes('FINDING_UNVERIFIED'));
   assert.deepEqual(recorded, []);
 });
