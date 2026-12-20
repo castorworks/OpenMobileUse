@@ -1,14 +1,18 @@
 import { DesktopEmulator } from '../setup/emulator.mjs';
+import { draftFromConversation, validatePortableSkill } from '../../../dist/automation/workflows/portable.js';
+import { exportSkillFile, importSkillFile } from './skill-files.mjs';
 import { isSkillArguments } from '../../../dist/automation/workflows/parameters.js';
 import { nativeText } from '../i18n.mjs';
 import { Preferences } from '../preferences/preferences.mjs';
 import { WorkbenchConnection } from './connection.mjs';
-import { chatOverview, conversationPath, readConversation } from './history.mjs';
+import {
+  conversationTag as conversationETag, deleteConversation, libraryPage, readConversation,
+  renameConversation, conversationPath,
+} from './history.mjs';
 import { blockedReason, formatFrame, readImage } from './preview.mjs';
 import { devicePath, errorCode, listItems } from './requests.mjs';
 import { RunTracker } from './runs.mjs';
 import { LivePreview } from './live-preview.mjs';
-import { ScriptLibrary } from './scripts.mjs';
 
 export { errorCode };
 
@@ -46,6 +50,13 @@ export class Workbench {
   saveSettings(options) { return this.service.saveSettings(options); }
   diagnoseService() { return this.service.diagnoseService(); }
   devices() { return this.service.devices(); }
+  async antiIdle(change) {
+    const { api, signal } = this.context();
+    if (this.capabilities?.antiIdle !== true) throw Error('ANTI_IDLE_UNAVAILABLE');
+    return api.json('/api/anti-idle', {
+      signal, ...(change === undefined ? {} : { method: 'PUT', body: change }),
+    });
+  }
   livePreview(device, streamId, images) {
     if (!device) return this.live.stop(streamId);
     this.live.start(this.context(), device, streamId, images);
@@ -55,11 +66,12 @@ export class Workbench {
     return this.live.touch(device, streamId, input);
   }
 
-  async liveAction(deviceId, streamId, step, width, height, conversationId, revision, displayedFrame) {
-    if (!['tap', 'swipe', 'back'].includes(step?.action)) throw Error('INVALID_STEP');
+  async liveAction(deviceId, streamId, step, width, height, conversationId, revision, displayedFrame, recordSkill = false) {
+    if (!['tap', 'swipe', 'back'].includes(step?.action) && !(recordSkill && step?.action === 'longPress')) throw Error('INVALID_STEP');
     const { api, signal } = this.context();
     const livePreview = this.live.reference(deviceId, streamId, width, height, displayedFrame);
     const input = { step, livePreview };
+    if (recordSkill) input.recordSkill = true;
     if (conversationId) {
       input.conversationId = conversationId;
       input.conversationETag = revision ?? await this.conversationTag(api, signal, conversationId, deviceId);
@@ -83,10 +95,9 @@ export class Workbench {
     return this.emulator.start();
   }
 
-  async library(id) {
+  async library(id, cursor) {
     const { api, signal } = this.context();
-    const rows = await listItems(api, '/api/conversations', { query: { deviceId: id }, signal });
-    return rows.map(chatOverview);
+    return libraryPage(api, signal, id, cursor);
   }
 
   async conversation(id, chatId, cursor) {
@@ -94,57 +105,36 @@ export class Workbench {
     return readConversation(api, signal, id, chatId, cursor);
   }
 
+  async renameConversation(id, chatId, title) {
+    const { api, signal } = this.context();
+    return renameConversation(api, signal, id, chatId, title);
+  }
+
+  async deleteConversation(id, chatId) {
+    const { api, signal } = this.context();
+    return deleteConversation(api, signal, id, chatId);
+  }
+
   async conversationTag(api, signal, id, deviceId) {
-    const response = await api.request(conversationPath(id), { signal });
-    const etag = response.headers.get('etag');
-    const value = await response.json();
-    if (!etag) throw Error('API_INVALID_RESPONSE');
-    if (value.deviceId !== deviceId) throw Error('UNKNOWN_CONVERSATION');
-    return etag;
+    return conversationETag(api, signal, id, deviceId);
   }
 
-  scriptLibrary() {
+  async skills() {
     const { api, signal } = this.context();
-    return new ScriptLibrary(api, signal);
+    return listItems(api, '/api/skills', { signal });
   }
 
-  scripts(includeArchived = false, includeSkills = false) {
-    return this.scriptLibrary().list(includeArchived, includeSkills);
-  }
-
-  async importScript(title, text) {
-    if (typeof text !== 'string' || Buffer.byteLength(text) > 8 * 1024 * 1024) throw Error('INVALID_FILE');
-    return (await this.scriptLibrary().create({ source: 'document', title, script: JSON.parse(text) })).id;
-  }
-
-  async saveRecording(conversationId, title) {
-    return (await this.scriptLibrary().create({ source: 'conversationRecording', conversationId, title })).id;
-  }
-
-  async continueRecording(deviceId, sourceScriptId, sourceScriptETag) {
+  async draftSkill({ conversationId, title } = {}) {
+    if (typeof conversationId !== 'string' || !conversationId.trim() || typeof title !== 'string')
+      throw Error('INVALID_SKILL');
     const { api, signal } = this.context();
-    return api.json('/api/conversations', { method: 'POST', signal, body: { deviceId, sourceScriptId, sourceScriptETag } });
+    const recording = await api.json(conversationPath(conversationId) + '/recording', { signal });
+    return draftFromConversation(recording, title);
   }
 
-  scriptInfo(id) {
-    return this.scriptLibrary().entry(id);
-  }
-
-  renameScript(id, title, revision) {
-    return this.scriptLibrary().patch(id, { title }, revision);
-  }
-
-  removeScript(id, revision) {
-    return this.scriptLibrary().patch(id, { archived: true }, revision);
-  }
-
-  restoreRecording(id, revision) {
-    return this.scriptLibrary().patch(id, { archived: false }, revision);
-  }
-
-  exportScript(id) {
-    return this.scriptLibrary().export(id);
-  }
+  importSkill(bytes) { return importSkillFile(bytes); }
+  exportSkill(skill, format) { return exportSkillFile(skill, format); }
+  validateSkill(skill) { return validatePortableSkill(skill); }
 
   submit(api, signal, body) { return this.runs.submit(api, signal, body); }
   invoke(api, signal, body) { return this.runs.invoke(api, signal, body); }
@@ -191,18 +181,20 @@ export class Workbench {
     });
   }
 
-  async action(id, step, observationId, conversationId, revision) {
+  async action(id, step, observationId, conversationId, revision, recordSkill = false) {
     const { api, signal } = this.context();
     // Preparation rechecks the live screen and never belongs to a recording.
     const preparing = step.action === 'ensureDeviceReady';
     const input = preparing ? { step: { action: 'ensureDeviceReady' } } : { step, observationId };
+    if (recordSkill && !preparing) input.recordSkill = true;
     if (!preparing && conversationId) {
       input.conversationId = conversationId;
       input.conversationETag = revision ?? await this.conversationTag(api, signal, conversationId, id);
     }
     let run;
     try {
-      run = await this.invoke(api, signal, { deviceId: id, kind: 'step', input, preview: true });
+      run = await this.invoke(api, signal, { deviceId: id, kind: 'step', input,
+        preview: !input.recordSkill || !!observationId, ...(input.recordSkill && { onBusy: 'reject' }) });
     } catch (error) {
       const reason = errorCode(error);
       if (reason === 'PENDING_ACTION_REVIEW_REQUIRED') run = { status: 'needs_review', reason, artifacts: [] };
@@ -213,6 +205,7 @@ export class Workbench {
     }
     const { frame, captureError, ...receipt } = run.result ?? { action: step.action };
     const result = { ...receipt, status: run.status, ...(run.reason && { reason: run.reason }) };
+    if (input.recordSkill && !observationId) return { result };
     try {
       if (['ACTION_OUTCOME_UNKNOWN', 'PENDING_ACTION_REVIEW_REQUIRED'].includes(run.reason))
         return preparing ? { result } : { result, ...await this.refresh(id) };
@@ -256,8 +249,14 @@ export class Workbench {
         input.conversationETag = choice.revision ?? await this.conversationTag(api, signal, choice.chatId, id);
       }
       display = { user: message, title: message.slice(0, 64) };
-    } else if (kind === 'script' && choice && typeof choice === 'object' &&
-        ('skillId' in choice || 'skillVersion' in choice || 'skillArgs' in choice)) {
+    } else if (kind === 'script' && choice?.skill) {
+      const { skill, skillArgs } = choice;
+      const summary = await validatePortableSkill(skill);
+      if (skillArgs !== undefined && !isSkillArguments(skillArgs)) throw Error('INVALID_SKILL_ARGUMENTS');
+      input = { skill, ...(skillArgs && { skillArgs }) };
+      display = { title: summary.title + ' · ' + summary.id + ' v' + summary.version };
+    } else if (kind === 'script') {
+      if (!choice || typeof choice !== 'object') throw Error('INVALID_SKILL');
       const { skillId, skillVersion, skillArgs, title } = choice;
       if (typeof skillId !== 'string' || !skillId.trim() || !Number.isSafeInteger(skillVersion) ||
           skillVersion < 1 || 'id' in choice) throw Error('INVALID_SKILL');
@@ -265,14 +264,9 @@ export class Workbench {
       input = { skillId, skillVersion, ...(skillArgs && { skillArgs }) };
       const reference = skillId + ' v' + skillVersion;
       display = { title: typeof title === 'string' && title.trim() ? title + ' · ' + reference : reference };
-    } else if (kind === 'script') {
-      const scriptId = typeof choice === 'string' ? choice : choice?.id;
-      if (!scriptId) throw Error('UNKNOWN_SCRIPT');
-      input = { scriptId };
-      display = { title: typeof choice?.title === 'string' ? choice.title : undefined };
     } else throw Error('UNKNOWN_TASK');
     const maxTimeout = this.capabilities?.limits?.maximumTimeoutMs;
-    const run = await this.submit(api, signal, { deviceId: id, kind, input, preview: true,
+    const run = await this.submit(api, signal, { deviceId: id, kind, input, preview: !input.skill,
       ...(kind === 'chat' && maxTimeout ? { timeoutMs: Math.min(10 * 60_000, maxTimeout) } : {}) });
     this.watch(api, signal, run, display);
     return run.id;

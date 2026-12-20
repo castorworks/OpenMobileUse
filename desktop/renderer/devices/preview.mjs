@@ -119,5 +119,5 @@ export function createPreview(ui, { renderFrame, render, status }) {
     });
   }
 
-  return { busy, markFrame, refresh, requireReview, showRefresh };
+  return { busy, markFrame, refresh, refreshFrame, requireReview, showRefresh };
 }

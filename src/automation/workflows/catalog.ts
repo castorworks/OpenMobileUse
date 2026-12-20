@@ -6,8 +6,9 @@ import type { Platform } from '../../devices/types.js';
 import { isScriptPlatform, maxScriptSteps } from '../scripts/document.js';
 import { object } from '../../shared/validation.js';
 import { parseSkillInvocation, selectCandidates } from './discovery.js';
+import { operationRequest, popupAction } from './operation-request.js';
 import {
-  parameterBinding, skillParameters, validateSkillArguments, type SkillArguments, type SkillParameters,
+  isGestureSkill, operationBindings, parameterBindings, skillParameters, validateSkillArguments, type SkillArguments, type SkillParameters,
 } from './parameters.js';
 
 export type SkillSummary = {
@@ -18,8 +19,10 @@ export type SkillCandidate = SkillSummary & {
   keywords?: string[];
   /** Host-only digest of this exact manifest. Never include in a model prompt. */
   fingerprint?: string;
-  /** Bound on the host from the current user's explicit invocation only. */
+  /** Host-bound arguments. Only bundled gestures can receive screen coordinates from chat. */
   skillArgs?: SkillArguments;
+  /** Explicit device command parsed locally, independent of installed workflows. */
+  localCommand?: { action: 'dismissPopup' | 'skipAd' } | { action: 'handoffText'; appName: string; label: string };
 };
 type Metadata = { stamp: string; candidate: SkillCandidate; compatible: Platform[] };
 const manifestFields = new Set([
@@ -68,7 +71,7 @@ function metadataFields(raw: Record<string, unknown>) {
   return result;
 }
 
-function parseStep(value: unknown, parameters?: SkillParameters) {
+function parseStep(value: unknown, parameters?: SkillParameters, builtin?: string, portable = false) {
   if (!object(value)) invalid();
   const { platforms, ...command } = value;
   if (platforms !== undefined && !validPlatforms(platforms)) invalid();
@@ -79,7 +82,7 @@ function parseStep(value: unknown, parameters?: SkillParameters) {
   }
   if (typeof command.action !== 'string' || !command.action.trim() || 'observation' in command || 'command' in command)
     invalid();
-  return { platforms, command, binding: parameterBinding(command, parameters) };
+  return { platforms, command, bindings: parameterBindings(command, parameters, builtin, portable) };
 }
 
 async function readFileBytes(directory: string, filename: string) {
@@ -102,34 +105,42 @@ async function readFileBytes(directory: string, filename: string) {
   }
 }
 
-async function readSkill(directory: string, id: string, version: number, expected?: string) {
+export function parseSkillManifest(text: string, builtin?: string, portable = false) {
+  const raw: unknown = JSON.parse(text, (key, value) => {
+    if (key === '__proto__' || key === 'prototype' || key === 'constructor') invalid();
+    return value;
+  });
+  if (!object(raw) || raw.schemaVersion !== 1 || !validId(raw.id) || !validVersion(raw.version) ||
+      Object.keys(raw).some(key => !manifestFields.has(key)) || typeof raw.title !== 'string' || !raw.title.trim() ||
+      !validPlatforms(raw.platforms) || !Array.isArray(raw.steps) || !raw.steps.length ||
+      raw.steps.length > maxScriptSteps) invalid();
+  const { id, version } = raw;
+  const parameters = skillParameters(raw.parameters);
+  if (builtin && (!parameters || raw.steps.length !== 1)) invalid();
+  const steps = raw.steps.map(step => parseStep(step, parameters, builtin, portable));
+  const summary: SkillSummary = { id, version, title: raw.title, platforms: raw.platforms };
+  if (parameters) {
+    // A platform branch must not silently discard a required value.
+    for (const platform of summary.platforms) {
+      const used = new Set(steps.filter(step => !step.platforms || step.platforms.includes(platform))
+        .flatMap(step => step.bindings?.map(binding => binding.name) ?? []));
+      if (Object.keys(parameters).some(key => !used.has(key))) invalid();
+    }
+    summary.parameters = parameters;
+  }
+  return { summary, ...metadataFields(raw), steps };
+}
+
+async function readSkill(directory: string, id: string, version: number, builtin?: string, expected?: string) {
   if (!validId(id) || !validVersion(version)) invalid();
   try {
     const data = await readFileBytes(directory, id + '@' + version + '.json');
     const fingerprint = createHash('sha256').update(data).digest('hex');
     if (expected !== undefined && expected !== fingerprint) throw Error('SKILL_CHANGED');
     const text = new TextDecoder('utf8', { fatal: true }).decode(data);
-    const raw: unknown = JSON.parse(text, (key, value) => {
-      if (key === '__proto__' || key === 'prototype' || key === 'constructor') invalid();
-      return value;
-    });
-    if (!object(raw) || raw.schemaVersion !== 1 || raw.id !== id || raw.version !== version ||
-        Object.keys(raw).some(key => !manifestFields.has(key)) || typeof raw.title !== 'string' || !raw.title.trim() ||
-        !validPlatforms(raw.platforms) || !Array.isArray(raw.steps) || !raw.steps.length ||
-        raw.steps.length > maxScriptSteps) invalid();
-    const parameters = skillParameters(raw.parameters);
-    const steps = raw.steps.map(step => parseStep(step, parameters));
-    const summary: SkillSummary = { id, version, title: raw.title, platforms: raw.platforms };
-    if (parameters) {
-      // A platform branch must not silently discard a required value.
-      for (const platform of summary.platforms) {
-        const used = new Set(steps.filter(step => !step.platforms || step.platforms.includes(platform))
-          .map(step => step.binding?.name));
-        if (Object.keys(parameters).some(key => !used.has(key))) invalid();
-      }
-      summary.parameters = parameters;
-    }
-    return { summary, ...metadataFields(raw), fingerprint, steps, bytesRead: data.length };
+    const skill = parseSkillManifest(text, builtin);
+    if (skill.summary.id !== id || skill.summary.version !== version) invalid();
+    return { ...skill, fingerprint, bytesRead: data.length };
   } catch (error) {
     if (expected !== undefined) throw Error('SKILL_CHANGED');
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw Error('UNKNOWN_SKILL');
@@ -137,12 +148,12 @@ async function readSkill(directory: string, id: string, version: number, expecte
   }
 }
 
-async function readMetadata(directory: string, id: string, version: number, cached?: Metadata): Promise<Metadata> {
+async function readMetadata(directory: string, id: string, version: number, builtin?: string, cached?: Metadata): Promise<Metadata> {
   const file = await lstat(join(directory, id + '@' + version + '.json'), { bigint: true });
   if (!file.isFile() || file.size > maxFileBytes) invalid();
   const stamp = [file.dev, file.ino, file.size, file.mtimeNs, file.ctimeNs].join('/');
   if (cached?.stamp === stamp) return cached;
-  const { summary, steps, description, keywords, fingerprint } = await readSkill(directory, id, version);
+  const { summary, steps, description, keywords, fingerprint } = await readSkill(directory, id, version, builtin);
   // Old titles have no length restriction. Bound only the discovery projection.
   const title = summary.title.trim().slice(0, 120).replace(/\p{Cs}$/u, '').replace(/\s+/g, ' ');
   const candidate = { ...summary, title, fingerprint, ...(description && { description }), ...(keywords && { keywords }) };
@@ -153,17 +164,24 @@ async function readMetadata(directory: string, id: string, version: number, cach
 
 export class SkillCatalog {
   private readonly directory: string;
-  private readonly bundled?: string;
+  private readonly bundled?: string | false;
   private metadata = new Map<string, Metadata>();
 
-  constructor(directory: string, bundled?: string) {
+  constructor(directory: string, bundled?: string | false) {
     // POSIX lstat follows a directory symlink when the path ends in '/'.
     this.directory = resolve(directory);
-    if (bundled !== undefined) this.bundled = resolve(bundled);
+    // A service with no presets still reserves omu.*. A standalone file
+    // catalog (undefined) can inspect those IDs without privileged bindings.
+    this.bundled = typeof bundled === 'string' ? resolve(bundled) : bundled;
   }
 
   private root(id: string) {
     return this.bundled !== undefined && id.startsWith('omu.') ? this.bundled : this.directory;
+  }
+
+  // A same-named user file in a standalone catalog has no extra binding privileges.
+  private builtinBinding(id: string, version: number) {
+    if (this.bundled && version === 1 && (isGestureSkill(id) || operationBindings.has(id) || id === 'omu.edit-menu')) return id;
   }
 
   private async *entries() {
@@ -183,7 +201,7 @@ export class SkillCatalog {
   async list(): Promise<SkillSummary[]> {
     const result: SkillSummary[] = [];
     for await (const { directory, id, version } of this.entries()) {
-      const skill = await readSkill(directory, id, version).catch(() => undefined);
+      const skill = await readSkill(directory, id, version, this.builtinBinding(id, version)).catch(() => undefined);
       if (skill) result.push(skill.summary);
     }
     return result.sort((a, b) => a.id === b.id ? b.version - a.version : a.id < b.id ? -1 : 1);
@@ -192,27 +210,33 @@ export class SkillCatalog {
   async discover(platform: Platform, query: string): Promise<SkillCandidate[]> {
     if (!isScriptPlatform(platform) || typeof query !== 'string') invalid();
     if (!query.trim()) return [];
-    const invocation = parseSkillInvocation(query);
+    const invocation = parseSkillInvocation(query) ?? (this.bundled ? operationRequest(query) : undefined);
     if (invocation) {
       const { id, version, skillArgs } = invocation;
-      const entry = await readMetadata(this.root(id), id, version).catch(() => undefined);
+      const directory = this.root(id);
+      if (!directory) return [];
+      const builtin = this.builtinBinding(id, version);
+      const entry = await readMetadata(directory, id, version, builtin).catch(() => undefined);
       if (!entry?.compatible.includes(platform)) return [];
-      validateSkillArguments(entry.candidate.parameters, skillArgs);
+      validateSkillArguments(entry.candidate.parameters, skillArgs, builtin);
       return [{ ...entry.candidate, ...(skillArgs && { skillArgs }) }];
     }
     const candidates: SkillCandidate[] = [];
     const refreshed = new Map<string, Metadata>();
     for await (const { directory, id, version } of this.entries()) {
       const key = id + '@' + version;
-      const entry = await readMetadata(directory, id, version, this.metadata.get(key)).catch(() => undefined);
+      const entry = await readMetadata(directory, id, version, this.builtinBinding(id, version), this.metadata.get(key))
+        .catch(() => undefined);
       if (!entry) continue;
       if (refreshed.size < maxCachedManifests) refreshed.set(key, entry);
-      if (entry.compatible.includes(platform)) candidates.push(entry.candidate);
+      // Only explicit local requests may get the scoped dialog exemption.
+      // Never rank a popup action mentioned inside a question or prohibition.
+      if (entry.compatible.includes(platform) && !(this.bundled && popupAction(id))) candidates.push(entry.candidate);
     }
     // Cache only validated metadata. No steps, referenced workflows or compiled
     // plans are retained. Callers cannot mutate future rankings through a result.
     this.metadata = refreshed;
-    return structuredClone(selectCandidates(candidates, query));
+    return structuredClone(selectCandidates(candidates, query, !!this.bundled));
   }
 
   async resolve(id: string, version: number, platform: Platform, fingerprint?: string, skillArgs?: SkillArguments): Promise<unknown> {
@@ -226,15 +250,17 @@ export class SkillCatalog {
     const expand = async (name: string, revision: number): Promise<void> => {
       const key = name + '@' + revision;
       if (stack.size >= maxDepth || stack.has(key)) invalid();
-      const skill = cache.get(key) ?? await readSkill(this.root(name), name, revision,
+      const directory = this.root(name);
+      if (!directory) throw Error('UNKNOWN_SKILL');
+      const builtin = this.builtinBinding(name, revision);
+      const skill = cache.get(key) ?? await readSkill(directory, name, revision, builtin,
         stack.size === 0 ? fingerprint : undefined);
       cache.set(key, skill);
       bytes += skill.bytesRead;
       if (bytes > maxExpandedBytes) invalid();
       if (!skill.summary.platforms.includes(platform)) throw Error('SKILL_PLATFORM_MISMATCH');
       // A dependency has its own scope. Never forward user values implicitly.
-      const args = stack.size === 0 ? skillArgs : undefined;
-      validateSkillArguments(skill.summary.parameters, args);
+      const args = validateSkillArguments(skill.summary.parameters, stack.size === 0 ? skillArgs : undefined, builtin);
       stack.add(key);
       const start = steps.length;
       for (const step of skill.steps) {
@@ -242,12 +268,14 @@ export class SkillCatalog {
         if (step.reference) await expand(step.reference.skillId, step.reference.skillVersion);
         else {
           if (steps.length >= maxScriptSteps) invalid();
-          if (step.binding) {
-            const value = args![step.binding.name];
+          const command = { ...step.command };
+          for (const { field, name } of step.bindings) {
+            const value = args![name];
             bytes += Buffer.byteLength(JSON.stringify(value));
             if (bytes > maxExpandedBytes) invalid();
-            steps.push({ ...step.command, [step.binding.field]: value });
-          } else steps.push(step.command);
+            command[field] = value;
+          }
+          steps.push(command);
         }
       }
       stack.delete(key);

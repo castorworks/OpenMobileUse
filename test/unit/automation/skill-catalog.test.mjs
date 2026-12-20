@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { skillFixtures } from '../../helpers/skill-fixtures.mjs';
 import { compileScript } from '../../../dist/automation/runner.js';
 import { SkillCatalog } from '../../../dist/automation/workflows/catalog.js';
 
@@ -26,14 +26,20 @@ async function fixture(t) {
 
 test('bundled workflows compile for every declared phone platform', async t => {
   const { directory } = await fixture(t);
-  const bundled = fileURLToPath(new URL('../../../examples/skills/', import.meta.url));
-  const catalog = new SkillCatalog(directory, bundled);
+  const catalog = new SkillCatalog(directory, skillFixtures);
   const skills = await catalog.list();
   assert.ok(skills.some(skill => skill.id === 'omu.open-settings'));
   assert.ok(skills.some(skill => skill.id === 'omu.bluetooth'));
+  const samples = {
+    x: '0.2', y: '0.4', fromX: '0.5', fromY: '0.8', toX: '0.5', toY: '0.25',
+    durationMs: '325', command: 'selectAll', text: 'example',
+    label: 'Test', appName: 'Notes', checked: 'true', percent: '50', option: 'Example', labels: 'One|Two',
+  };
   for (const skill of skills) {
+    const args = skill.parameters && Object.fromEntries(Object.keys(skill.parameters).map(key =>
+      [key, key === 'direction' ? skill.id === 'omu.find-in-list' ? 'up' : 'left' : samples[key]]));
     for (const platform of skill.platforms) {
-      const doc = await catalog.resolve(skill.id, skill.version, platform);
+      const doc = await catalog.resolve(skill.id, skill.version, platform, undefined, args);
       const plan = await compileScript(doc, platform);
       assert.ok(plan.steps.length);
       if (skill.id === 'omu.bluetooth') assert.equal(plan.kind, 'bluetooth');
@@ -101,6 +107,10 @@ test('bundled namespace has no override or implicit fallback between roots', asy
   assert.deepEqual(await catalog.resolve('app.flow', 1, 'android'), { platform: 'android', steps: [home] });
   for (const id of ['omu.shadow', 'hidden']) await assert.rejects(catalog.resolve(id, 1, 'ios'), /UNKNOWN_SKILL/);
   assert.deepEqual((await new SkillCatalog(directory).resolve('omu.home', 1, 'android')).steps, [{ action: 'back' }]);
+  const service = new SkillCatalog(directory, false);
+  assert.deepEqual((await service.list()).map(skill => skill.id), ['app.flow']);
+  assert.deepEqual(await service.discover('android', 'run omu.home@1'), []);
+  for (const id of ['omu.home', 'app.flow']) await assert.rejects(service.resolve(id, 1, 'android'), /UNKNOWN_SKILL/);
 });
 
 test('catalog rejects paths, invalid revisions, prototype keys and ambiguous references', async t => {

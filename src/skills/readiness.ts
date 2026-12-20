@@ -46,7 +46,8 @@ async function observeTransition(screen: ScreenDriver, signal: AbortSignal, afte
   throw Error('DEVICE_LOCKED');
 }
 
-export async function ensureDeviceReady(device: StepDevice, signal: AbortSignal, recovering = false): Promise<View> {
+export async function ensureDeviceReady(device: StepDevice, signal: AbortSignal, recovering = false,
+  popup?: 'dismissPopup' | 'skipAd'): Promise<View> {
   signal.throwIfAborted();
   const screen = device.screen;
   let state: ScreenState | undefined;
@@ -67,7 +68,8 @@ export async function ensureDeviceReady(device: StepDevice, signal: AbortSignal,
     checkScreenState(state);
   }
   // Even a confirmed unlock can reveal a sensitive screen or a system dialog.
-  const view = await handleSystemDialog(device, await readObservation(() => device.snapshot(), signal), signal);
+  const initial = await readObservation(() => device.snapshot(), signal);
+  const view = popup ? initial : await handleSystemDialog(device, initial, signal);
   screenAvailable(view);
   await checkDeviceLock(device, state);
   signal.throwIfAborted();

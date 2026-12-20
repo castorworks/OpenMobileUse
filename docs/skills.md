@@ -2,9 +2,15 @@
 
 English · [简体中文](zh-CN/skills.md)
 
+## Export for external callers
+
+Use [Skill studio](desktop.md#skill-studio) to export JSON or a ZIP. [Call the API](api-design.md#run-a-skill-file) without installation. Include all steps in the file. References to host workflows are unsupported. Bind a whole `text` field on `input`, `inputFocused` or `fillField` or a `query` on `verifiedSearch` using `{"param":"name"}`. A file accepts up to eight string parameters of up to 200 characters each.
+
+Portable files also accept the same argument for `label` on `tap`, `waitFor`, `check`, `findInList`, `openListItem` and `waitForText`, for `within` on the first three actions, and for `reading.value` on `check`. The `text` field on `tapScreenText` and `checkScreenText` accepts up to 160 characters. App IDs, control IDs and coordinates stay fixed. Use labels that identify a unique target at runtime.
+
 ## Use a workflow in chat
 
-Try “Check whether Bluetooth is on and return to Settings” in desktop or CLI chat. The service matches the request and phone platform to installed workflows. The model can select `omu.bluetooth@1`, which reads Bluetooth state and returns to Settings. The model receives the result and a fresh phone observation before deciding how to proceed. It can still use individual actions such as taps and swipes.
+The service starts with an empty workflow catalog. After installing `demo.settings@1` below, try “Open settings from home”. The service matches installed workflows against the current message and phone platform. Chat can still use device actions such as taps, swipes and app launches.
 
 | Layer | Responsibility | Control |
 | --- | --- | --- |
@@ -12,12 +18,12 @@ Try “Check whether Bluetooth is on and return to Settings” in desktop or CLI
 | L2 individual actions | Tap, type, swipe, launch an app | The model chooses a tool offered for this view. The executor validates the action. |
 | L3 workflows | Versioned workflows and saved scripts | The model selects a candidate with `run_skill`. The service resolves, executes and records it. |
 
-- Discovery requires `scripts:read`. Chat still works without that permission. The service matches only the latest user message against IDs, titles, keywords and descriptions. It offers up to five compatible candidates, using the latest compatible version per ID. Name a version such as `omu.bluetooth@1` to pin it.
+- Discovery requires `scripts:read`. Chat still works without that permission. The service matches only the latest user message against IDs, titles and keywords. Custom skills can also match by description. It offers up to five compatible candidates, using the latest compatible version per ID. Name a version such as `demo.settings@1` to pin it.
 - To replay a personal script, say “Run my script 'Morning check'”. Only active, compatible scripts owned by your account qualify. If titles collide, specify `run script:<script UUID>`. Ordinary requests do not send your script library to the model.
 - Candidate summaries sent to the model contain the ID, version, title and optional description. Only a selected workflow is expanded and compiled. The model cannot supply arbitrary steps. The service rechecks permissions, the root manifest fingerprint or script revision, and the phone observation. It reuses the chat session, device lock, cancellation signal and timeout.
 - Each workflow can run once per turn. A failed workflow stops execution. Completed phone actions cannot be rolled back automatically. With recording enabled, a successful workflow is saved as self-contained steps for the current platform. Replay does not require the original workflow file. Agent tasks retain their own restricted tools.
 
-For an exact local invocation, write `run omu.open-settings@1`. The host looks up just this revision and runs it without a model. An unavailable workflow or invalid argument stops the request. The manual controls below also accept exact versions.
+For an exact local invocation, write `run demo.settings@1`. The host looks up just this revision and runs it without a model. An unavailable workflow or invalid argument stops the request. The manual controls below also accept exact versions.
 
 ## Prepare a phone
 
@@ -29,21 +35,18 @@ The workbench, CLI and HTTP API use the same device skills. Each capture reports
 | HarmonyOS | Send one power key after confirming sleep. Check the lock service, focused window and lock controls before swiping. | Verify the focused SceneBoard desktop window. |
 | iOS | The driver cannot distinguish a swipe-only lock from an authentication challenge. Unlock on the phone. Connecting an iPhone requires a Mac with Xcode. | Verify unlocked SpringBoard with home screen icons. |
 
-Chat, scripts and agents prepare the phone at startup. To prepare it separately, use the workbench wake or swipe control, or run `omu prepare --device "$DEVICE" --json`. Preparation sends at most one wake command and one swipe and then checks the result. Refreshing, diagnosing and ordinary single steps leave the lock screen in place. Handle passcodes, biometrics and persistent dialogs on the phone. Preparation stays out of recordings.
+Chat, scripts and agents prepare the phone at startup. To prepare it separately, use the workbench wake or swipe control, or run `omu prepare --device "$DEVICE" --json`. Preparation sends at most one wake command and one swipe and then checks the result. Refreshing, diagnosing and ordinary single steps leave the lock screen in place. Handle passcodes and biometrics on the phone. Persistent dialogs remain available to the task. Preparation stays out of recordings.
 
 Device skills also cover launching and switching apps, navigating back, identifying the foreground app, listing installed apps and hiding the keyboard. On transient observation errors, `recoverDevice` retries reads up to twice. It never repeats a dispatched gesture or text entry. Keyboard dismissal checks the result and never falls back to submitting a form.
 
 ## Run a workflow
 
-Open **Scripts and skills** in the workbench, search by ID or title and choose a compatible version. For the CLI, follow [setup](cli.md#setup) and use the device ID from `devices`.
+In **Skills**, select **Installed** and search by ID or title. Install the example below before running these commands. Follow [CLI setup](cli.md#setup) and use the device ID from `devices`.
 
 ```sh
 node dist/cli.js skills --json
-node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json
-node dist/cli.js run --device "$DEVICE" --skill omu.bluetooth@1 --json
+node dist/cli.js run --device "$DEVICE" --skill demo.settings@1 --json
 ```
-
-[Open Settings](../examples/skills/omu.open-settings@1.json) runs on its own. The [Bluetooth workflow](../examples/skills/omu.bluetooth@1.json) calls it, checks the Bluetooth page and returns to Settings without toggling Bluetooth.
 
 ## Install a workflow
 
@@ -60,7 +63,7 @@ On the service host, save the following UTF-8 file as `demo.settings@1.json` und
   "platforms": ["android", "harmony", "ios"],
   "steps": [
     { "action": "goHome" },
-    { "skillId": "omu.open-settings", "skillVersion": 1 }
+    { "action": "launchApp", "app": "settings" }
   ]
 }
 ```
@@ -76,8 +79,8 @@ Page through `GET /api/skills`. Submit `kind: "script"` with `input: {"skillId":
 
 Copy [demo.search@1.json](../examples/skill-templates/demo.search@1.json) into the service host's `skills` folder to install this optional example. On a test phone, open the intended app's search page with a visible, uniquely identifiable search field and Search button. This example **submits a real search** using the supplied text and leaves the results unopened. Add an `inApp` check to the step to restrict it to one app.
 
-- In **Scripts and skills**, select **Run**, check the target phone, fill in the query and select **Run** again. Cancelling discards the field values.
-- In chat, enter `run demo.search@1 {"query":"books"}`. The host parses this explicit invocation locally. Workflows requiring values are excluded from automatic matching. The model cannot provide or change the values.
+- In **Skills** → **Installed**, select **Run**, check the target phone, fill in the query and select **Run** again. Cancelling discards the field values.
+- In chat, enter `run demo.search@1 {"query":"books"}`. The host parses this explicit invocation locally. Custom workflows requiring values are excluded from automatic matching. The model cannot provide or change the values.
 - In the CLI (PowerShell 7.3+ or a macOS shell), use `node dist/cli.js run --device "$DEVICE" --skill demo.search@1 --skill-args '{"query":"books"}' --json`.
 - The `GET /api/skills` response lists each workflow's optional `parameters` schema. For a script run, send `{"skillId":"demo.search","skillVersion":1,"skillArgs":{"query":"books"}}` as the `input` object.
 

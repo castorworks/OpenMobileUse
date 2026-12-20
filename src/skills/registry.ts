@@ -10,7 +10,7 @@ export function deviceSkills(device: StepDevice) {
   const launchApp = device.launch?.bind(device);
   const getForegroundApp = device.foregroundApp?.bind(device);
   return {
-    ensureDeviceReady: (signal: AbortSignal) => ensureDeviceReady(device, signal),
+    ensureDeviceReady: (signal: AbortSignal, popup?: 'dismissPopup' | 'skipAd') => ensureDeviceReady(device, signal, false, popup),
     recoverDevice: (signal?: AbortSignal) => recoverDevice(device, signal),
     handleSystemDialog: (view: View, signal: AbortSignal) => handleSystemDialog(device, view, signal),
     getLockState: screen && (() => getLockState(screen)),

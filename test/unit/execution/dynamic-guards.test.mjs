@@ -150,17 +150,16 @@ test('Back still checks page identity, actions, focus, sensitive fields and over
     v => { v.controls[5].clickable = true; },
     v => { v.controls[5].editable = true; },
     v => { v.controls[6].id = 'other-action'; },
+    v => { v.controls[5].role = 'AlertDialog'; },
     v => { v.controls.push(node('Button', 'overlay', v.controls[5].bounds, '新操作', true)); },
   ]) {
     const fresh = detail(true);
     change(fresh);
     assert.throws(() => validate(fresh), /STALE_OBSERVATION/, String(change));
   }
-  for (const change of [n => { n.secret = true; }, n => { n.role = 'AlertDialog'; }]) {
-    const fresh = detail(true);
-    change(fresh.controls[5]);
-    assert.throws(() => validate(fresh), /SENSITIVE_OR_BLOCKED_SCREEN/);
-  }
+  const sensitive = detail(true);
+  sensitive.controls[5].secret = true;
+  assert.throws(() => validate(sensitive), /SENSITIVE_OR_BLOCKED_SCREEN/);
 });
 
 test('a rotating label must be inside a small carousel on an independently identifiable page', () => {

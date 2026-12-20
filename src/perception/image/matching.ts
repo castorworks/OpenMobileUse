@@ -336,6 +336,28 @@ function locateImage(frame: Pixels, target: ImageTarget) {
   };
 }
 
+export type NavigationAnchor = { label: string; anchor: ImageTarget };
+
+// Reuse only generic navigation controls. Do not import arbitrary model
+// labels, text entered on another turn, or coordinates from an old screen.
+export function navigationAnchor(step: unknown): NavigationAnchor | undefined {
+  if (!object(step) || step.action !== 'tapImage' || typeof step.label !== 'string' || !isImageTarget(step.anchor)) return;
+  const label = step.label.normalize('NFKC').trim().replace(/(?:按钮|图标|入口|\(放大镜\)| icon| button)$/i, '').trim();
+  if (!/^(搜索|查找|放大镜|通讯录|联系人|设置|返回|首页|菜单|更多|search|contacts|settings|back|home|menu|more)$/i.test(label)) return;
+  return { label, anchor: step.anchor };
+}
+
+export async function matchNavigation(png: Buffer, candidates: NavigationAnchor[]) {
+  const frame = await pixels(png);
+  const matches = new Map<string, NavigationAnchor & Point>();
+  for (const candidate of candidates) {
+    if (matches.has(candidate.label)) continue;
+    const point = locateImage(frame, candidate.anchor);
+    if (point && point !== 'ambiguous') matches.set(candidate.label, { ...candidate, ...point });
+  }
+  return [...matches.values()];
+}
+
 export async function executeImageTarget(
   device: StepDevice,
   identity: string,

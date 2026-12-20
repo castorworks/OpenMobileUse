@@ -1,34 +1,112 @@
-import { t, nice, counted, describe } from '../i18n/index.mjs';
+import { t, nice, counted, describe, uiMessages } from '../i18n/index.mjs';
 import { renderButtons } from '../components/buttons.mjs';
 import { element } from '../components/dom.mjs';
+import { createStudio } from './studio.mjs';
+import { createRecorder } from './recorder.mjs';
+import { editCommands, skillFields } from './skill-fields.mjs';
 
-const builtinScriptNames = {
-  '145ff830-1c70-40f8-9373-e840e047d239': 'builtinBluetooth',
-  'aafae2cd-e08b-46be-a005-9125b9e9b1e8': 'builtinSearch',
-};
 const builtinSkillNames = {
   'omu.open-settings@1': 'skillOpenSettings',
   'omu.bluetooth@1': 'skillBluetooth',
+  'omu.home@1': 'skillHome',
+  'omu.back@1': 'skillBack',
+  'omu.dismiss-keyboard@1': 'skillDismissKeyboard',
+  'omu.notifications@1': 'skillNotifications',
+  'omu.control-center@1': 'skillControlCenter',
+  'omu.control-center-button@1': 'skillControlCenterButton',
+  'omu.app-drawer@1': 'skillAppDrawer',
+  'omu.system-search@1': 'skillSystemSearch',
+  'omu.settings-search@1': 'skillSettingsSearch',
+  'omu.pull-to-refresh@1': 'skillPullToRefresh',
+  'omu.long-press@1': 'skillLongPress',
+  'omu.double-tap@1': 'skillDoubleTap',
+  'omu.place-cursor@1': 'skillPlaceCursor',
+  'omu.drag@1': 'skillDrag',
+  'omu.precise-swipe@1': 'skillPreciseSwipe',
+  'omu.local-scroll@1': 'skillLocalScroll',
+  'omu.append-text@1': 'skillAppendText',
+  'omu.replace-text@1': 'skillReplaceText',
+  'omu.clear-text@1': 'skillClearText',
+  'omu.edit-menu@1': 'skillEditMenu',
+  'omu.find-in-list@1': 'skillFindInList',
+  'omu.scroll-to-top@1': 'skillScrollToTop',
+  'omu.scroll-to-bottom@1': 'skillScrollToBottom',
+  'omu.open-list-item@1': 'skillOpenListItem',
+  'omu.swipe-row@1': 'skillSwipeRow',
+  'omu.expand-section@1': 'skillExpandSection',
+  'omu.collapse-section@1': 'skillCollapseSection',
+  'omu.set-checked@1': 'skillSetChecked',
+  'omu.select-multiple@1': 'skillSelectMultiple',
+  'omu.open-picker@1': 'skillOpenPicker',
+  'omu.choose-option@1': 'skillChooseOption',
+  'omu.pick-option@1': 'skillPickOption',
+  'omu.set-slider@1': 'skillSetSlider',
+  'omu.fill-field@1': 'skillFillField',
+  'omu.dismiss-popup@1': 'skillDismissPopup',
+  'omu.skip-ad@1': 'skillSkipAd',
+  'omu.wait-for-text@1': 'skillWaitForText',
+  'omu.switch-app@1': 'skillSwitchApp',
+  'omu.handoff-text@1': 'skillHandoffText',
+  'omu.recent-apps@1': 'skillRecentApps',
 };
+const skillSearchTerms = {
+  skillFindInList: ['在列表里找'],
+  skillScrollToTop: ['回到列表顶部', '滑到顶部'],
+  skillScrollToBottom: ['滑到底部'],
+  skillOpenListItem: ['点击列表项'],
+  skillSwipeRow: ['左滑列表项', '右滑列表项'],
+  skillExpandSection: ['展开列表'],
+  skillCollapseSection: ['折叠列表'],
+  skillSetChecked: ['取消勾选', '设置开关', 'set checkbox'],
+  skillSelectMultiple: ['多选'],
+  skillOpenPicker: ['打开下拉框', 'dropdown'],
+  skillChooseOption: ['选择选项', '选择日期', '选择时间', 'date', 'time'],
+  skillPickOption: ['下拉框中选择', '选择下拉选项', 'dropdown'],
+  skillSetSlider: ['调节滑块', '滑块调到'],
+  skillFillField: ['填写表单', '填写输入框'],
+  skillDismissPopup: ['关闭弹窗', '关闭提示弹窗', 'close popup'],
+  skillSkipAd: ['跳过开屏广告', 'skip advertisement'],
+  skillWaitForText: ['等待文本'],
+  skillSwitchApp: ['切换到', 'switch to app'],
+  skillHandoffText: ['跨应用复制'],
+  skillRecentApps: ['打开最近任务', '最近应用', '打开多任务界面', 'open app switcher', 'recent tasks'],
+};
+function scriptTitleKey(entry) {
+  if (!entry.skill) return builtinSkillNames[entry.id + '@' + entry.version];
+}
 function scriptTitle(entry) {
-  const key = entry.source === 'skill'
-    ? builtinSkillNames[entry.id + '@' + entry.version]
-    : entry.source === 'builtin' && builtinScriptNames[entry.id];
+  const key = scriptTitleKey(entry);
   return key ? t(key) : entry.title;
 }
 
 const skillReference = (entry) => entry.id + ' v' + entry.version;
 
-export function createLibrary(ui, { status, busy, switchMode, refreshLibrary, setJournal }) {
+export function createLibrary(ui, { status, busy, switchMode, setJournal, preview }) {
   const { $, api, state } = ui;
-  const { message, feedback, setStatus } = status;
-  let scripts = [], scriptsVersion = 0, managedScript = null;
+  const { message, feedback } = status;
+  let installed = [], local = [], scriptsVersion = 0, scope = 'mine';
+  const scopes = ['mine', 'installed'];
+  const studio = createStudio(ui, (skill, original, exported) => {
+    if (ui.recorder.active && !original && ui.workspaceMode === 'script') ui.recorder.reset();
+    const entry = { ...skill, skill, stepCount: skill.steps.length };
+    local = [entry, ...local.filter(item => item !== original)];
+    $('script-search').value = '';
+    switchMode('script');
+    selectScope('mine');
+    $('script-list').children[0]?.focus();
+    feedback('script-feedback', () => t(exported ? 'skillExported' : 'skillReady', { name: skill.title }), 'success');
+  }, requestParameters);
+  ui.recorder = createRecorder(ui, { studio, busy, switchMode, preview });
 
   function resetScripts() {
-    scripts = [];
-    managedScript = null;
+    ui.recorder.reset();
+    installed = [];
+    local = [];
     if ($('skill-dialog').open) $('skill-dialog').close();
+    if ($('skill-studio').open) $('skill-studio').close();
     scriptsVersion++;
+    $('script-search').value = '';
+    setScope('mine');
     $('script-list').replaceChildren();
   }
 
@@ -42,18 +120,7 @@ export function createLibrary(ui, { status, busy, switchMode, refreshLibrary, se
     }
     $('skill-title').textContent = title + ' · ' + skillReference(entry);
     $('skill-target').textContent = $('script-target').textContent;
-    const inputs = specs.map(([key, spec]) => {
-      const name = key === 'query' ? t('skillParameterQuery') : key;
-      const label = element('label', t('skillParameter', { name, max: spec.maxLength }));
-      const input = element('input');
-      input.required = true;
-      input.spellcheck = false;
-      input.oninput = () => input.setCustomValidity(input.value.trim() && input.value.length <= spec.maxLength
-        ? '' : describe('INVALID_SKILL_ARGUMENTS'));
-      label.append(input);
-      fields.append(label);
-      return [key, input];
-    });
+    const inputs = skillFields(fields, entry, specs);
     $('skill-cancel').onclick = () => dialog.close();
     dialog.onclose = () => {
       fields.replaceChildren();
@@ -72,44 +139,45 @@ export function createLibrary(ui, { status, busy, switchMode, refreshLibrary, se
 
   function drawScripts() {
     const query = $('script-search').value.trim().toLocaleLowerCase();
-    const rows = scripts
+    const entries = scope === 'mine' ? local : installed;
+    $('skill-note').hidden = scope === 'installed' || !entries.length;
+    $('skill-note').textContent = t('skillLocalNote');
+    const rows = entries
       .filter((entry) => {
-        const names = [scriptTitle(entry), entry.title];
-        if (entry.source === 'skill') names.push(t('skill'), skillReference(entry));
+        const titleKey = scriptTitleKey(entry);
+        const names = [entry.title, entry.description ?? '', ...(entry.keywords ?? []), ...(uiMessages[titleKey] ?? [])];
+        names.push(t('skill'), skillReference(entry), entry.id + '@' + entry.version,
+          entry.id.replaceAll('-', ' '), ...(skillSearchTerms[titleKey] ?? []));
+        if (titleKey === 'skillEditMenu') names.push(...Object.values(editCommands).flatMap(key => uiMessages[key]));
         return names.some(name => name.toLocaleLowerCase().includes(query));
       })
       .map((entry) => {
         const title = scriptTitle(entry);
-        const skill = entry.source === 'skill';
         const row = element('article', undefined, 'script-row');
-        if (skill) {
-          row.dataset.skillId = entry.id;
-          row.dataset.skillVersion = entry.version;
-        } else row.dataset.id = entry.id;
+        row.dataset.skillId = entry.id;
+        row.dataset.skillVersion = entry.version;
         row.tabIndex = -1;
         const body = element('div', undefined, 'script-info');
         const platformText =
           entry.platforms.length === 3 ? t('allPlatforms') : entry.platforms.map(nice).join(' / ');
-        const meta = skill
-          ? [t('skill'), skillReference(entry), platformText]
-          : [t(entry.source === 'builtin' ? 'builtin' : 'saved'), platformText, counted('stepCount', entry.stepCount)];
-        if (entry.archived) meta.push(t('archived'));
+        const meta = [t(entry.skill ? 'skillMine' : 'skillInstalled'), skillReference(entry), platformText];
+        if (entry.skill) meta.push(counted('stepCount', entry.stepCount));
         body.append(element('h3', title), element('p', meta.join(' · '), 'muted'));
-        const run = element('button', t('run'), 'outline run-script');
+        const icon = element('span', undefined, 'script-glyph');
+        icon.setAttribute('aria-hidden', 'true');
+        const run = element('button', t(entry.skill ? 'testSkill' : 'run'), 'outline run-script');
         run.dataset.platforms = entry.platforms.join(',');
-        run.dataset.archived = String(entry.archived);
-        run.setAttribute('aria-label', t('runNamedScript', { title: skill ? title + ' · ' + skillReference(entry) : title }));
+        run.setAttribute('aria-label', t('runNamedScript', { title: title + ' · ' + skillReference(entry) }));
         run.onclick = () => {
           const id = ui.selected;
           if (!id) return;
           const submit = skillArgs => busy(id, async () => {
-            const choice = skill ? {
-              skillId: entry.id, skillVersion: entry.version, title, ...(skillArgs && { skillArgs }),
-            } : { id: entry.id, title };
+            const choice = { ...(entry.skill ? { skill: entry.skill } : { skillId: entry.id, skillVersion: entry.version }),
+              title, ...(skillArgs && { skillArgs }) };
             await api.start(id, 'script', choice);
             if (id === ui.selected) setJournal(true);
           });
-          if (!skill || entry.parameters === undefined) return submit();
+          if (entry.parameters === undefined) return submit();
           requestParameters(entry, title, args => {
             if (id !== ui.selected || !run.isConnected || run.disabled || ui.workspaceMode !== 'script') {
               feedback('script-feedback', () => t('skillTargetChanged'), 'error');
@@ -118,151 +186,81 @@ export function createLibrary(ui, { status, busy, switchMode, refreshLibrary, se
             submit(args);
           });
         };
-        const icon = element('span', undefined, 'script-glyph');
-        icon.setAttribute('aria-hidden', 'true');
         row.append(icon, body, run);
-        if (skill) return row;
-        const manage = element('button', t('manage'), 'outline');
-        manage.setAttribute('aria-label', t('manageNamedScript', { title }));
-        manage.onclick = async () => {
-          const version = scriptsVersion;
-          manage.disabled = true;
-          try {
-            const script = await api.scriptInfo(entry.id);
-            if (version !== scriptsVersion || ui.workspaceMode !== 'script' || $('script-dialog').open) return;
-            managedScript = script;
-            $('continue-recording').hidden = !script.canContinueRecording ||
-              !script.platforms.includes(ui.devices.find(device => device.id === ui.selected)?.platform);
-            $('script-name').value = scriptTitle(managedScript);
-            $('script-name').readOnly = managedScript.source === 'builtin';
-            $('save-name').hidden = managedScript.source === 'builtin';
-            $('remove-script').hidden = managedScript.source === 'builtin' || managedScript.archived;
-            $('restore-script').hidden = !managedScript.archived;
-            $('remove-confirm').hidden = true;
-            setStatus('manage-feedback', '');
-            $('script-dialog').showModal();
-          } catch (error) {
-            feedback('script-feedback', () => describe(error.message), 'error');
-          } finally {
-            manage.disabled = false;
-          }
-        };
-        row.append(manage);
+        if (entry.skill) {
+          const edit = element('button', t('editSkill'), 'outline');
+          edit.onclick = () => studio.open(entry.skill, entry);
+          row.append(edit);
+        }
         return row;
       });
-    $('script-list').replaceChildren(
-      ...(rows.length ? rows : [element('p', t('noScripts'), 'muted')]),
-    );
+    const empty = scope === 'mine' ? 'noLocalSkills' : 'noInstalledSkills';
+    $('script-list').replaceChildren(...(rows.length ? rows : [element('p', t(query ? 'noScripts' : empty), 'muted')]));
     renderButtons(ui);
   }
 
-  async function refreshScripts(focusId) {
+  async function refreshScripts() {
     const version = ++scriptsVersion;
+    if (scope === 'mine') return drawScripts();
     try {
-      const rows = await api.scripts($('show-archived').checked, true);
+      const rows = await api.skills();
       if (version !== scriptsVersion) return;
-      scripts = rows;
+      installed = rows;
       drawScripts();
-      if (focusId && ui.workspaceMode === 'script')
-        Array.from($('script-list').children)
-          .find((r) => r.dataset.id === focusId)
-          ?.focus();
     } catch (e) {
+      if (version !== scriptsVersion) return;
+      drawScripts();
       feedback('script-feedback', () => describe(e.message), 'error');
     }
   }
 
+  function setScope(next) {
+    scope = next;
+    for (const name of scopes) $('skills-' + name).setAttribute('aria-pressed', String(name === next));
+    $('script-feedback').textContent = '';
+  }
+
+  function selectScope(next) {
+    setScope(next);
+    if (next !== 'mine') drawScripts();
+    return refreshScripts();
+  }
+
+  for (const name of scopes) $('skills-' + name).onclick = () => selectScope(name);
   $('script-search').oninput = drawScripts;
-  $('show-archived').onchange = () => refreshScripts();
-  $('import-script').onclick = () => $('script-file').click();
-  $('script-file').onchange = async () => {
-    const file = $('script-file').files[0];
-    $('script-file').value = '';
+  $('new-skill').onclick = () => {
+    const platform = ui.devices.find(d => d.id === ui.selected)?.platform;
+    studio.open({ id: 'mobile-' + crypto.randomUUID().slice(0, 8), version: 1, title: '',
+      platforms: platform ? [platform] : ['android', 'harmony', 'ios'], steps: [] });
+  };
+  $('import-skill').onclick = () => $('skill-file').click();
+  $('skill-file').onchange = async () => {
+    const file = $('skill-file').files[0];
+    $('skill-file').value = '';
     if (!file) return;
-    $('import-script').disabled = true;
+    $('import-skill').disabled = true;
     try {
       if (file.size > 8 * 1024 * 1024) throw Error('INVALID_FILE');
-      const name = file.name.replace(/\.json$/i, '').slice(0, 100) || t('importedScript');
-      const id = await api.importScript(name, await file.text());
-      $('script-search').value = '';
-      feedback('script-feedback', () => t('scriptImported', { name }), 'success');
-      await refreshScripts(id);
+      studio.open(await api.importSkill(new Uint8Array(await file.arrayBuffer())));
     } catch (e) {
       feedback('script-feedback', () => describe(e.message), 'error');
     } finally {
-      $('import-script').disabled = false;
+      $('import-skill').disabled = false;
     }
   };
-
   $('open-recording').onclick = async () => {
-    const id = ui.selected, chat = state(id).chat;
+    const id = ui.selected, chat = state().chat;
     if (!chat?.recordingId) return;
     $('open-recording').disabled = true;
     try {
-      const scriptId = await api.saveRecording(chat.id, chat.title || t('chatRecording'));
-      if (id !== ui.selected) return;
-      $('script-search').value = '';
-      switchMode('script');
-      await refreshScripts(scriptId);
-      feedback('script-feedback', () => t('recordingSaved'), 'success');
-    } catch (e) {
-      message(id, () => describe(e.message));
+      const draft = await api.draftSkill({ conversationId: chat.id, title: chat.title || t('chatRecording') });
+      if (id === ui.selected && state(id).chat?.id === chat.id) studio.open(draft);
+    } catch (error) {
+      message(id, () => describe(error.message));
     } finally {
       renderButtons(ui);
     }
   };
-
-  async function manageScript(action) {
-    const entry = managedScript;
-    if (!entry || $('script-dialog').dataset.busy) return;
-    $('script-dialog').dataset.busy = 'true';
-    try {
-      if (action === 'continue') {
-        const id = ui.selected;
-        const chat = await api.continueRecording(id, entry.id, entry.revision);
-        $('script-dialog').close();
-        if (ui.selected === id) {
-          switchMode('chat');
-          await refreshLibrary(id, chat.id);
-        }
-        return;
-      }
-      if (action === 'rename') await api.renameScript(entry.id, $('script-name').value, entry.revision);
-      if (action === 'remove') await api.removeScript(entry.id, entry.revision);
-      if (action === 'restore') await api.restoreRecording(entry.id, entry.revision);
-      if (action === 'export' && !(await api.exportScript(entry.id))) return;
-      $('script-dialog').close();
-      feedback(
-        'script-feedback',
-        () => t({
-          rename: 'scriptRenamed',
-          remove: 'scriptArchived',
-          restore: 'scriptRestored',
-          export: 'scriptExported',
-        }[action]),
-        'success',
-      );
-      await refreshScripts(action === 'remove' ? undefined : entry.id);
-    } catch (e) {
-      feedback('manage-feedback', () => describe(e.message), 'error');
-    } finally {
-      delete $('script-dialog').dataset.busy;
-    }
-  }
-
-  $('save-name').onclick = () => manageScript('rename');
-  $('restore-script').onclick = () => manageScript('restore');
-  $('export-script').onclick = () => manageScript('export');
-  $('continue-recording').onclick = () => manageScript('continue');
-  $('remove-script').onclick = () => {
-    $('remove-question').textContent = t('confirmArchive', { title: managedScript.title });
-    $('remove-confirm').hidden = false;
-    $('cancel-remove').focus();
-  };
-  $('cancel-remove').onclick = () => {
-    $('remove-confirm').hidden = true;
-  };
-  $('confirm-remove').onclick = () => manageScript('remove');
 
   return { drawScripts, refreshScripts, resetScripts };
 }

@@ -7,7 +7,7 @@ import { apiSpec, distRoot, projectRoot } from '../paths.js';
 // must keep reporting its original build after the files on disk are replaced.
 function fingerprint() {
   const hash = createHash('sha256');
-  const modules = readdirSync(distRoot, { recursive: true, encoding: 'utf8' }).filter(name => /\.(js|java)$/.test(name))
+  const modules = readdirSync(distRoot, { recursive: true, encoding: 'utf8' }).filter(name => /\.(js|java|dex)$/.test(name))
     .map(name => name.replaceAll('\\', '/')).sort();
   for (const name of modules) {
     hash.update(name).update('\0').update(readFileSync(join(distRoot, name))).update('\0');

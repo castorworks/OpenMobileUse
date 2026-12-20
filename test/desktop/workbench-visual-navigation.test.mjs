@@ -59,7 +59,7 @@ async function phone(channelsFirst) {
 
 test('chat opens the correct More button and its recording follows the section when rows move', async () => {
   const live = await phone(false);
-  const decide = async (messages, _tools, _deadline, count) => {
+  const decide = async (messages, tools, _deadline, count) => {
     count();
     const current = messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
     const { observationId, controls, savedNotes, lastBlocker } = JSON.parse(current.content);
@@ -67,7 +67,12 @@ test('chat opens the correct More button and its recording follows the section w
     if (lastBlocker) {
       name = 'ask_user';
       args = { message: 'Cannot open the Channels section: ' + lastBlocker.outcome };
+    } else if (!controls.length && tools.some(t => t.function.name === 'inspect_screen')) {
+      // The duplicated More labels need a visual check of the section.
+      name = 'inspect_screen';
+      args = {};
     } else if (!controls.length) {
+      assert.ok(tools.some(t => t.function.name === 'tap_visual'));
       name = 'tap_visual';
       args = { x: buttonX / (width - 1), y: secondY / (height - 1), label: 'More in Channels' };
     } else if (controls[0].id === 'item1') {

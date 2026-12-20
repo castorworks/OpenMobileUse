@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.dismiss-popup",
+  "version": 1,
+  "title": "Dismiss an in-app popup",
+  "description": "点击普通应用内弹窗唯一的关闭或稍后按钮，保留权限和敏感弹窗。 Dismiss an ordinary in-app popup without granting permissions.",
+  "keywords": ["关闭弹窗", "关闭应用内弹窗", "关闭提示弹窗", "dismiss popup", "close popup"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    {
+      "action": "dismissPopup"
+    }
+  ]
+}

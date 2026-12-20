@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.recent-apps",
+  "version": 1,
+  "title": "Show recent apps",
+  "description": "调出最近任务，核对卡片后再决定下一步，不关闭应用。 Show the app switcher without closing any apps. Check for task cards.",
+  "keywords": ["打开最近任务", "查看最近任务", "最近应用", "打开多任务", "多任务界面", "show recent apps", "open app switcher", "recent tasks"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    {
+      "action": "recentApps"
+    }
+  ]
+}

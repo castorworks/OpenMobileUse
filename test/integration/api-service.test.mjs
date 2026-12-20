@@ -187,6 +187,44 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
   return { directory, get, request, device, drivers, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
 }
 
+test('anti-idle writes require control and cannot escape the authorized device scope', async t => {
+  const { directory, get, request, device, drivers } = await setup(t);
+  const path = '/api/anti-idle';
+  drivers.keepAwake = async (_, signal, report) => {
+    report('active');
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+  };
+  const data = new ApiData(join(directory, 'api'));
+  const viewer = data.issueToken('viewer', ['devices:read'], [device.id]);
+  const operator = data.issueToken('operator', ['devices:read', 'devices:control'], [device.id]);
+  const other = data.issueToken('other', ['devices:read', 'devices:control'], [randomUUID()]);
+  data.close();
+  const put = (body, grant) => request(path, { method: 'PUT', body, token: grant?.token });
+  const change = { deviceId: device.id, mode: 'on' };
+  assert.equal((await get('/api/capabilities')).antiIdle, true);
+  assert.deepEqual((await get(path)).devices, [{ id: device.id, mode: 'inherit', status: 'off' }]);
+  assert.equal((await put(change, viewer)).status, 403);
+  assert.equal((await put(change, other)).status, 404);
+  assert.deepEqual((await (await request(path, { token: other.token })).json()).devices, []);
+  assert.equal((await put({ mode: 'on' }, operator)).status, 403);
+  assert.equal((await put({ mode: 'inherit' })).status, 400);
+  assert.equal((await put({ mode: 'on', deviceId: '' })).status, 400);
+  assert.equal((await put({ mode: 'on', target: 'all' })).status, 400);
+  const result = await put(change, operator);
+  assert.equal(result.status, 200);
+  const saved = checkJsonResponse(result, 'PUT', await result.json());
+  assert.equal(saved.canEdit, true);
+  assert.equal(saved.canEditGlobal, false);
+  assert.equal(saved.enabled, false);
+  assert.equal(saved.devices[0].mode, 'on');
+  assert.equal((await get(path)).devices[0].status, 'active');
+  assert.equal((await put({ mode: 'on' })).status, 200);
+  assert.equal((await put({ ...change, mode: 'off' }, operator)).status, 200);
+  assert.equal((await get(path)).devices[0].status, 'off');
+  assert.equal((await put({ ...change, mode: 'inherit' }, operator)).status, 200);
+  assert.equal((await get(path)).devices[0].status, 'active');
+});
+
 test('an unlock reply resumes only the last host-reported lock, including before the first checkpoint', async t => {
   const { accepted, wait, request, drivers, actions, model } = await setup(t);
   let lock = 'authentication';
@@ -252,7 +290,7 @@ test('continue after manual navigation restores verified goals and reads the new
   assert.equal(seen.length, 2);
   assert.ok(seen[1].obs.resumed);
   assert.equal(seen[1].obs.readOnly, true);
-  assert.equal(seen[1].tools.some(t => t.function.name === 'tap'), false);
+  assert.equal(seen[1].tools.some(t => t.function.name === 'tap'), true);
   assert.deepEqual(seen[1].obs.taskProgress.remaining, []);
   assert.deepEqual(actions, ['tap']);
   const recording = await get(path + '/recording');
@@ -263,15 +301,19 @@ test('continue after manual navigation restores verified goals and reads the new
 test('skills use script permissions and snapshot validated steps before joining a device queue', async t => {
   const { directory, request, get, submit, wait, accepted, device, actions, blockUntil } = await setup(t);
   const folder = join(directory, 'api', 'skills');
+  assert.deepEqual((await get('/api/skills')).items, []);
+  assert.equal((await submit('script', { skillId: 'omu.app-drawer', skillVersion: 1 })).status, 404);
   await mkdir(folder);
   const input = { skillId: 'demo', skillVersion: 2 };
   const summary = { id: 'demo', version: 2, title: 'Tap Settings', platforms: ['android'] };
   const save = steps => writeFile(join(folder, 'demo@2.json'), JSON.stringify({ schemaVersion: 1, ...summary, steps }));
   await save([action]);
+  const older = { ...summary, version: 1 };
+  await writeFile(join(folder, 'demo@1.json'), JSON.stringify({ schemaVersion: 1, ...older, steps: [action] }));
   const page = await get('/api/skills?limit=1');
   assert.deepEqual(page.items, [summary]);
   const rest = await get('/api/skills?cursor=' + page.nextCursor);
-  assert.ok(rest.items.some(item => item.id === 'omu.bluetooth' && item.version === 1));
+  assert.deepEqual(rest.items, [older]);
   const data = new ApiData(join(directory, 'api'));
   const { token } = data.issueToken('submit-only', ['runs:submit'], [device.id]);
   data.close();

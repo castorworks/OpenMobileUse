@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.append-text",
+  "version": 1,
+  "title": "Append text to the focused field",
+  "description": "在当前聚焦的普通输入框末尾追加文字，保留原文，核对内容后停下。 Append text to the focused non-secret field, verify the full value and stop without submitting.",
+  "keywords": ["追加文字", "追加文本", "末尾添加", "末尾追加", "继续输入", "接着输入", "append text", "append to field", "add at the end", "continue typing"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "text": { "type": "string", "maxLength": 200 }
+  },
+  "steps": [
+    { "action": "input", "text": { "param": "text" }, "replace": false }
+  ]
+}

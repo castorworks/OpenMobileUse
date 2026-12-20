@@ -79,6 +79,16 @@ export function canAct(ui) {
   return !!actionObservation(ui, 'tap');
 }
 
+export function controlSelector(controls, c) {
+  if (!c) return;
+  if (c.focusOnly) return { role: c.role };
+  if (c.cardSelector?.within) return c.cardSelector;
+  const peers = controls.filter(node => node.role === c.role);
+  if (c.id && peers.filter(node => node.id === c.id).length === 1) return { id: c.id, role: c.role };
+  const label = c.labels.find(text => peers.filter(node => node.labels.includes(text)).length === 1);
+  if (label) return { label, role: c.role };
+}
+
 // A review refers to exactly the capture the user saw. A moving gesture
 // preview is insufficient, even when it can be used for ordinary taps.
 export function canReview(ui) {

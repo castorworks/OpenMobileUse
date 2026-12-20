@@ -31,6 +31,15 @@ const labels = (...xs: (string | null | undefined)[]) => [
 function booleanAttribute(value: string | undefined) {
   return value === 'true' ? true : value === 'false' ? false : undefined;
 }
+function sliderValue(role: string, ...readings: (string | undefined)[]) {
+  if (!/(?:SeekBar|Slider)$/i.test(role)) return;
+  // Native progress may be on a custom scale. Only treat explicit
+  // percentages as percentages. Do not infer a value from the thumb.
+  for (const raw of readings) {
+    const percent = raw?.trim().match(/^(\d{1,3}(?:\.\d+)?)\s*[%％]$/u);
+    if (percent && Number(percent[1]) <= 100) return Number(percent[1]) + '%';
+  }
+}
 function iosClickable(role: string, hittable: string) {
   if (role === 'XCUIElementTypeButton') return booleanAttribute(hittable);
   // Hittable images and labels can be decorative. Only a non-hittable text backdrop is passive.
@@ -116,8 +125,9 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
         focused: a.focused === 'true' || (searchFocused && a.type === 'SearchField'),
         editable,
         secret,
-        checked: a.checkable === 'true' || a.type === 'Toggle' ? a.checked === 'true' : undefined,
-        value: editable ? a.text : undefined,
+        checked: a.checkable === 'true' || /^(?:Toggle|Checkbox|Radio|Switch)$/i.test(a.type)
+          ? booleanAttribute(a.checked) : undefined,
+        value: editable ? a.text : secret ? undefined : sliderValue(a.type, a.value, a.text, a.description),
       });
     }
     if (secret) return;
@@ -276,11 +286,11 @@ export function xmlControls(
     const control: Control = {
       navigation: navigation || undefined,
       checked: ios
-        ? role === 'XCUIElementTypeSwitch'
-          ? value === '1'
+        ? /^XCUIElementType(?:Switch|CheckBox|RadioButton)$/i.test(role)
+          ? value === '1' ? true : value === '0' ? false : booleanAttribute(value)
           : undefined
         : a('checkable') === 'true'
-          ? a('checked') === 'true'
+          ? booleanAttribute(a('checked'))
           : undefined,
       id: secret && ios ? '' : a(ios ? 'name' : 'resource-id'),
       labels: secret ? [] : ios
@@ -298,7 +308,7 @@ export function xmlControls(
           ? (ios && value === a('placeholderValue')) || (!ios && a('showing-hint') === 'true')
             ? ''
             : value
-          : undefined,
+          : secret ? undefined : sliderValue(role, a('value'), value, a('stateDescription'), a('content-desc')),
     };
     result.push(control);
     if (!ios) androidNodes.set(n, control);

@@ -27,6 +27,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
 
   function nativeTouch() {
     const stream = current();
+    if (ui.recorder?.recording(stream?.device)) return false;
     // Use the capture-checked path until a previously locked phone has been
     // confirmed accessible again. Do not start a native contact on a lock screen.
     return !!(stream?.nativeTouch && stream.format === 'h264' && !state().blockedReason &&
@@ -67,8 +68,9 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
       const chat = s.recordManual && ui.workspaceMode === 'chat' && s.chat;
       preview.markFrame(id, null);
       try {
-        const { result, chatId } = await api.liveAction(id, stream.id, step, canvas.width, canvas.height,
-          chat?.id, chat?.revision, stream.displayedFrame);
+        const send = (...args) => api.liveAction(id, stream.id, step, canvas.width, canvas.height,
+          chat?.id, chat?.revision, stream.displayedFrame, ...args);
+        const { result, chatId } = await (ui.recorder?.recording(id) ? ui.recorder.capture(id, send) : send());
         if (result.status !== 'succeeded') throw Error(result.reason || 'LIVE_ACTION_FAILED');
         s.blockedReason = undefined;
         s.diagnostic = { controllable: true };
@@ -182,7 +184,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     } catch (error) {
       if (error.name !== 'NotFoundError') throw error;
     }
-    press = { stream: current(), from, rect, pointer: event.pointerId, button: event.button,
+    press = { stream: current(), from, rect, pointer: event.pointerId, button: event.button, started: performance.now(),
       back: event.button === 2 || event.ctrlKey };
     if (!press.back && nativeTouch()) return startTouch(press);
   };
@@ -204,6 +206,8 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     release();
     if (held.gestureId) return touch(held, 'up', to);
     if (isDrag(held, event)) return held.back ? undefined : act(swipe(from, to));
+    if (!held.dragged && !held.back && ui.recorder?.recording(held.stream.device) &&
+        performance.now() - held.started >= 500) return act({ action: 'longPress', ...to });
     // A cancelled drag that returns to its origin must not turn into a tap.
     if (!held.dragged) return act(held.back ? { action: 'back' } : { action: 'tap', ...to });
   };

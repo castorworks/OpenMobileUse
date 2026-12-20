@@ -3,11 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { Target } from '../devices/types.js';
+import type { Step, Target } from './types.js';
 import type { Move } from '../features/bluetooth/navigation.js';
 
 export type Dispatch = (
-  kind: Move | 'touch' | 'swipe' | 'input' | 'launch' | 'goHome' | 'wakeScreen' | 'dismissLockScreen' | 'dismissKeyboard',
+  kind: Move | Step['kind'] | 'touch' | 'launch' | 'goHome' | 'wakeScreen' | 'dismissLockScreen' | 'dismissKeyboard',
   perform: () => Promise<unknown>,
   verify?: () => Promise<boolean>,
 ) => Promise<void>;

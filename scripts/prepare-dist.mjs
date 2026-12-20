@@ -25,6 +25,11 @@ await prune();
 const hos = join('service', 'devices', 'hos');
 await mkdir(join(distRoot, hos), { recursive: true });
 await copyFile(join(projectRoot, 'src', hos, 'HosPreview.java'), join(distRoot, hos, 'HosPreview.java'));
+const keepAwake = join(projectRoot, 'vendor', 'anti-idle', 'classes.dex');
+if (createHash('sha256').update(await readFile(keepAwake)).digest('hex') !==
+    '3b7d07edeacc16f3ed92e7a384179910be1cfaff1eb63b69ba027685dc7da91c')
+  throw Error('Unexpected KeepAwake checksum');
+await copyFile(keepAwake, join(distRoot, 'keep-awake.dex'));
 // Both npm and the macOS app ship dist. Keep the Android helper and its
 // license together. Builds and device connections work offline.
 const scrcpy = join(projectRoot, 'vendor', 'scrcpy');

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.select-multiple",
+  "version": 1,
+  "title": "Check multiple options",
+  "description": "按名称依次勾选可见复选框，名称用 | 分隔，最多 8 个。 Check up to eight visible checkboxes. Separate names with |.",
+  "keywords": ["勾选多个选项", "多选", "check multiple"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "labels": { "type": "string", "maxLength": 200 }
+  },
+  "steps": [
+    {
+      "action": "selectMultiple",
+      "labels": { "param": "labels" }
+    }
+  ]
+}

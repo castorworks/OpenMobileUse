@@ -12,6 +12,7 @@ type State = {
   requiredApp?: string;
   collectionReady?: boolean;
   unverifiedInput?: boolean;
+  lastInserted?: string;
   newLabelRefs?: string[];
   visualIconCenters?: unknown[];
   savedNotes: string[];
@@ -71,12 +72,29 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
   else if (names.has('input_text'))
     add('需要输入时对目标字段用 input_text。label 可能是占位提示，提交前核对 value 与原文一致。',
       'Use input_text for requested edits. The label may be a placeholder. Check the exact value before submitting.');
+  if (state.lastInserted)
+    add('lastInserted 只表示已输入且光标移动，核对本轮页面实际文字和接收对象后再提交。不要再输入一次。',
+      'lastInserted reports a cursor advance only. Check the actual text and recipient on this screen before submitting. Do not type it again.');
+  if (names.has('focus_editor'))
+    add('visibleEditor 是系统检测到的唯一可见输入框中心，坐标归一化。核对当前页面后用 focus_editor 聚焦，再整段输入。不要点击键盘或占位文字。',
+      'visibleEditor is the normalized centre of the only visible editor. Check the page, then use focus_editor before entering text. Avoid tapping keyboard keys or placeholders.');
+  if (names.has('input_focused'))
+    add('系统已定位当前输入框。核对页面和对象后用 input_focused 一次输入完整文字，不要逐键打字、切换输入法或点击候选字。按光标位置插入，不会清空或提交。输入后核对实际文字，勿重复输入。',
+      'The OS has a focused editor. Check the screen and recipient, then use input_focused once for the full text. Never type key-by-key, switch keyboards or tap suggestions. This inserts at the cursor without clearing or submitting. Check the visible result before proceeding.');
   if (names.has('run_skill'))
-    add('仅当工作流的全部效果符合本次意图时优先 run_skill。取同一项的 id 作 skillId、数字 version 作 skillVersion，核验后再继续。',
-      'Prefer run_skill only when all effects are requested. From one entry copy id to skillId and numeric version to skillVersion. Verify before continuing.');
+    add('仅当机型、当前界面和全部效果符合本次意图时优先 run_skill。取同一项的 id 作 skillId、数字 version 作 skillVersion。屏内滑动不能替代边缘手势。',
+      'Prefer run_skill when the device, starting screen and all effects match. Copy id as skillId and numeric version as skillVersion from one entry. In-app swipes cannot replace edge gestures.');
+  if (tools.some(t => t.function.name === 'run_skill' && ('x' in t.function.parameters.properties ||
+      'fromX' in t.function.parameters.properties)))
+    add('手势只填该技能的 gestureFields。坐标为 0 到 1，左上为原点。x,y 为控件中心，rect 为左上右下。局部滑动两端留在同一区域。看不清先看截图。',
+      'Supply exactly the gestureFields of that skill. Coordinates are 0 to 1 from top left. x,y mark the centre. rect is left,top,right,bottom. Scroll within one region. Inspect the screen if unsure.');
   if (state.lastSkill) {
-    add('勿重复已完成的工作流。lastSkill 是执行时的回执，仅当它仍在 evidence 选项中且能证明全部目标时引用。',
-      'Do not repeat a completed workflow. Cite lastSkill only when still offered as evidence and its receipt proves the whole goal.');
+    if (state.lastSkill.needsScreen)
+      add('手势已发出，勿重复。核对新画面的标题、列表或控件，确认到达目标后再完成。回执不能证明页面已打开。',
+        'Gesture sent. Do not repeat it. Verify the destination using the new title, list or controls before finishing. A receipt alone cannot prove the page opened.');
+    else
+      add('勿重复已完成的工作流。lastSkill 是执行时的回执，仅当它仍在 evidence 选项中且能证明全部目标时引用。',
+        'Do not repeat a completed workflow. Cite lastSkill only when still offered as evidence and its receipt proves the whole goal.');
     if (typeof state.lastSkill.bluetooth === 'boolean')
       add('lastSkill.bluetooth 为实际读数，false 表示关闭，true 表示开启。',
         'lastSkill.bluetooth is the measured state. false means off, true means on.');
@@ -100,8 +118,8 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
     add('列表已裁剪，勿推断缺失项不存在。', 'Lists may be shortened. Omission does not prove absence.');
   else {
     if (names.has('tap'))
-      add('优先选匹配的原生控件，再用识别文字。按所在区域区分同名项。目标缺失时先查看画面或换可见路径。',
-        'Prefer matching native controls, then OCR. Disambiguate by section. If missing, inspect the screen or try another visible route.');
+      add('优先选匹配的原生控件，其次是当前画面匹配的历史导航图标 matchedIcon 和识别文字。按所在区域区分同名项。目标缺失时先查看画面或换可见路径。',
+        'Prefer matching native controls, then matchedIcon navigation matches on the current screen and OCR. Disambiguate by section. If missing, inspect the screen or try another visible route.');
     if (names.has('open_app_by_name'))
       add('应用显示名用 open_app_by_name 精确查找。未匹配时查看图标，勿臆造包名。',
         'Use open_app_by_name for exact display names. If unresolved, look for a visible icon. Never invent an ID.');

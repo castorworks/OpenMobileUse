@@ -1,7 +1,7 @@
 import { t, nice, describe } from '../i18n/index.mjs';
 import { renderButtons } from '../components/buttons.mjs';
 import { withDetail } from '../components/status.mjs';
-import { actionObservation, canAct, applyBlockedStatus, preparation } from './access.mjs';
+import { actionObservation, canAct, applyBlockedStatus, preparation, controlSelector } from './access.mjs';
 
 export function bindManualControls(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts }) {
   const { $, api, state } = ui;
@@ -82,18 +82,8 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
 
   function selector(c) {
     if (!c) return {};
-    if (c.focusOnly) return { role: c.role };
-    if (c.cardSelector?.within) return c.cardSelector;
-    const peers = state().frame.controls.filter((node) => node.role === c.role);
-    if (c.id && peers.filter((node) => node.id === c.id).length === 1) return { id: c.id, role: c.role };
-    const uniqueLabel = c.labels.find(
-      (label) => peers.filter((node) => node.labels.includes(label)).length === 1,
-    );
-    return uniqueLabel
-      ? { label: uniqueLabel, role: c.role }
-      : c.id
-        ? { id: c.id, role: c.role }
-        : { label: c.labels[0], role: c.role };
+    return controlSelector(state().frame.controls, c) ??
+      (c.id ? { id: c.id, role: c.role } : { label: c.labels[0], role: c.role });
   }
 
   async function action(raw) {
@@ -117,7 +107,8 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
           );
           if (loc.within || hits.length === 1) raw = { action: 'tap', ...loc };
         }
-        r = await api.action(id, raw, observation, chatId || undefined, chatId ? s.chat.revision : undefined);
+        const send = (...args) => api.action(id, raw, observation, chatId || undefined, chatId ? s.chat.revision : undefined, ...args);
+        r = await (!preparing && ui.recorder?.recording(id) ? ui.recorder.capture(id, send) : send());
         if (['ACTION_OUTCOME_UNKNOWN', 'PENDING_ACTION_REVIEW_REQUIRED'].includes(r.result.reason)) {
           if (!r.unconfirmed) requireReview(id);
           if (preparing) {

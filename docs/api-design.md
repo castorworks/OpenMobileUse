@@ -51,6 +51,7 @@ Application routes use the `/api` prefix. The service exposes the same OpenAPI 3
 | `GET /api/capabilities` | Reports platforms, drivers, models, run kinds, limits, `version`, `buildId`, `protocolVersion` and `desktopManaged`. |
 | `POST /api/local/stop-if-idle` | For a desktop-managed loopback service only. Requires the `desktop-local` principal, an all-device administrator token and matching `X-OMU-Instance`. Returns `409` for an unfinished run or another active request, except read-only preview streams. Returns `204` on shutdown. |
 | `GET /api/devices`, `GET /api/devices/{deviceId}` | Returns authorized devices, connection routes, availability, and current usage. Pass `refresh=true` to refresh discovery when listing devices. |
+| `GET /api/anti-idle`, `PUT /api/anti-idle` | When capabilities include `antiIdle: true`, read the service default and authorized device statuses with `devices:read`. Writes also require `devices:control`. Send `{"mode":"on"}` or `{"mode":"off"}` for the default with all-device access. Include `deviceId` to override one Android or HarmonyOS phone or use `"mode":"inherit"` to remove its override. |
 | `GET /api/devices/{deviceId}/preview` | Streams frames until the viewer disconnects. The response includes an identifier for live gestures. Use `images=true` for a client without H.264 support. |
 | `POST /api/devices/{deviceId}/preview/touch` | Send a pointer event to a negotiated native control channel. Requires `devices:control` in addition to preview permissions. |
 | `GET /api/devices/{deviceId}/pending-actions` | Lists dispatched actions awaiting review. |
@@ -61,10 +62,10 @@ Application routes use the `/api` prefix. The service exposes the same OpenAPI 3
 | `POST /api/runs/{runId}/cancel` | Stops subsequent operations. Returns `202` while cancellation is in progress, or `200` and the current run when the run has already reached a terminal state. |
 | `GET /api/runs/{runId}/events` | Use `Accept: text/event-stream` to subscribe, or read paginated JSON events. |
 | `GET /api/runs/{runId}/artifacts/{artifactId}` | Downloads a PNG, recording JSON, or another registered artifact from the run. |
-| `GET /api/skills` | Lists [workflow skills](skills.md) with version and supported platforms. Listing and running a skill require `scripts:read`. |
+| `GET /api/skills` | Lists installed [workflows](skills.md) with version and supported platforms. New services start with an empty list. Listing and running installed skills by ID require `scripts:read`. |
 | `GET`, `POST /api/scripts` | Lists scripts or saves script JSON, a run recording, or a standalone copy of a conversation recording. |
 | `GET`, `PATCH`, `DELETE /api/scripts/{scriptId}` | Reads, edits, archives, restores, or deletes user scripts. Built-in scripts are read-only. |
-| `GET /api/scripts/{scriptId}/content` | Downloads script JSON for direct use with the CLI, workbench, or API. |
+| `GET /api/scripts/{scriptId}/content` | Downloads script JSON for direct use with the CLI or API. |
 | `GET`, `POST /api/conversations` | Lists conversations or creates an empty conversation with a device and title. |
 | `GET`, `PATCH`, `DELETE /api/conversations/{conversationId}` | Reads, renames, or deletes conversations. Each conversation is bound to a device when created. |
 | `GET /api/conversations/{conversationId}/turns` | Pages through user turns, newest first. Each summary retains the request, reply, status, reason and finish time. Manual recording steps have no user message and are omitted. |
@@ -83,8 +84,8 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 | --- | --- | --- |
 | `capture` | `includeLayout?` | `observedAt`, foreground app, screenshot and control coordinate dimensions, orientation, controls, stability, `observationId` when actions are allowed, and the PNG artifact. Raw layout requires diagnostic permission. |
 | `diagnose` | Empty object | Toolchain, `probes`, `controllable`, and a summary of actions awaiting review. |
-| `step` | `step`, `observationId?`, `livePreview?`, `conversationId?`, `conversationETag?` | Action result and verification. Confirmed actions can be added to the specified conversation recording. |
-| `script` | Choose `script`, `scriptId` with optional `scriptETag`, or `skillId` with `skillVersion` and any required `skillArgs`. `repeat` is optional. | Results for each round, step indices in the resolved script, `failedStep`, and the reason. |
+| `step` | `step`, `observationId?`, `livePreview?`, `recordSkill?`, `conversationId?`, `conversationETag?` | Action result and verification. Choose a temporary skill step or the specified conversation recording. |
+| `script` | Choose `skill` (the file contents), `script`, `scriptId` with optional `scriptETag`, or `skillId` with `skillVersion` and any required `skillArgs`. `repeat` is optional. | Results for each round, step indices in the resolved script, `failedStep`, and the reason. |
 | `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?` | `conversationId`, turn, `answer`, `replyRequested`, `modelCalls`, and the confirmed recording. Omitting the conversation ID creates a conversation. With `scripts:read` the model can select [matching workflows](skills.md#use-a-workflow-in-chat). |
 | `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Original task checkpoints, evidence, results for each round, and failure reasons. |
 
@@ -139,6 +140,37 @@ The example uses `Authorization: Bearer <token>`, `Content-Type: application/jso
 
 Run summaries include `id`, `deviceId`, `kind`, `status`, timestamps, and `lastEventId`. Run details also include `result`, `reason`, `cleanupError`, and artifact references. `reason` is a stable, machine-readable error code. Endpoint request errors use `application/problem+json` with the extension field `code`. A malformed request returns `400`. A script or action that fails semantic validation returns `422`, and a busy device or idempotency conflict returns `409`. Looking up an accepted run returns `200` even if that run failed. [HTTP 202](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.3) · [Problem Details](https://www.rfc-editor.org/rfc/rfc9457.html#section-3)
 
+### Run a skill file
+
+Load a [workbench export](desktop.md#skill-studio) and pass the complete JSON object in `input.skill`. To try the [search example](../examples/skill-templates/demo.search@1.json), save it as `skill.json`, open the search screen on a compatible device and set `OMU_API_URL`, `OMU_API_TOKEN` and `OMU_DEVICE_ID`. This Node.js example submits a search on the phone.
+
+```js
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+
+const { OMU_API_URL, OMU_API_TOKEN, OMU_DEVICE_ID } = process.env;
+const skill = JSON.parse(await readFile('skill.json', 'utf8'));
+const key = randomUUID();
+const response = await fetch(new URL('/api/runs', OMU_API_URL), {
+  method: 'POST',
+  headers: {
+    Authorization: 'Bearer ' + OMU_API_TOKEN,
+    'Content-Type': 'application/json',
+    'Idempotency-Key': key,
+  },
+  body: JSON.stringify({
+    deviceId: OMU_DEVICE_ID,
+    kind: 'script',
+    input: { skill, skillArgs: { query: 'OpenMobileUse' } },
+  }),
+});
+console.log(response.status, key, await response.json());
+```
+
+Submission requires `runs:submit` and access to the target device. Omit `skillArgs` if there are no parameters. After a 202 response, use `runs:read` to poll `GET /api/runs/{id}` for the outcome. Reuse the identical body and key for a transport retry. Use a new key for a new execution.
+
+An inline skill never enters the installed catalog. Its plan and bound arguments are held in memory for the run. A service restart interrupts queued inline jobs. The service still keeps the idempotency digest, run status and results. Original chat records and any explicitly requested screenshots follow their own retention rules. Files must be self-contained without references to other installed skills.
+
 ## Scheduling, cancellation, and recovery
 
 ```mermaid
@@ -175,7 +207,11 @@ For direct manual control, request the video stream with `X-OMU-Touch: 1` and a 
 
 Native input gives a human operator direct control of the screen. Grant this permission only to trusted operators. The service checks authorization, the stream and device lock, outstanding reviews and known blocked states. This path skips per-event control-tree capture. Each contact takes one lock and expires after 30 seconds. Disconnecting ends the contact. A successful response means the transport accepted an event. Check the picture for the result and never retry uncertain input automatically. Optionally include `conversationId` and the current `conversationETag` on `down` with `conversations:write`. The release response reports the recording revision or a recording error.
 
-For the checked fallback or system Back, send a separate `step` run using the same device and token. Set `input.livePreview` to `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}` using the displayed frame’s sequence number and decoded dimensions. Count picture records starting at one. Use normalized coordinates, omit `observationId`, keep `preview` off and use `onBusy: "reject"`. Text entry and control selection still use a verified capture.
+For the checked fallback or system Back, send a separate `step` run using the same device and token. Set `input.livePreview` to `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}` using the displayed frame’s sequence number and decoded dimensions. Count picture records starting at one. Use normalized coordinates, omit `observationId`, keep `preview` off and use `onBusy: "reject"`. A focused text input can be sent separately using the current native editor.
+
+To author a file, set `input.recordSkill` to `true` on each manual action. Omit conversation fields and use `onBusy: "reject"`. This also enables long presses on the live preview. In addition to run submission, the token needs the preview permissions `devices:read`, `runs:read` and `artifacts:read`.
+
+On success, read `result.skillStep` from `GET /api/runs/{id}` within 60 seconds. The optional `skillLaunch` suggests a direct launch, and `skillList` identifies actions on the same list. Keep only executable steps in the file. Add wait and check steps locally. These transient fields expire on restart. Normal status, idempotency and explicitly requested captures retain their usual lifetimes. If the receipt is missing, check the phone before any further action.
 
 Before taking input, the service verifies the stream, frame freshness and device route. The last frame on a static screen stays valid until superseded. Under the device lock, the service checks screen geometry, lock state and the current target. A stale gesture is dropped. After a capture or live gesture the service can reuse the Appium connection for up to 45 seconds of inactivity on the same stream. Each action acquires its own lock and permissions. Confirmed steps use the existing recording format.
 
@@ -185,9 +221,9 @@ SSE uses `Last-Event-ID`. JSON queries use `after` and `limit`. The service repl
 
 ## Data ownership
 
-The service is the sole writer for runs, conversations, and user scripts. The workbench loads history, edits titles, and saves recordings through the API. The service uses a local SQLite database on the host and stores artifacts in service-managed subdirectories. Database transactions update local state. Device and model I/O run outside those transactions.
+The service is the sole writer for runs, conversations, and user scripts. The workbench reads conversation history and confirmed steps through the API. The service uses a local SQLite database on the host and stores artifacts in service-managed subdirectories. Database transactions update local state. Device and model I/O run outside those transactions.
 
-When migrating existing workbench data, import local scripts through the service using the existing JSON format. Existing conversation files can be kept for reference or export. The service writes conversations and recordings created after migration. The CLI can download recordings and screenshots to user-selected local paths.
+Skill studio imports a complete skill JSON file or a ZIP package containing `assets/skill.json`. New conversations start empty. The workbench can build a skill from confirmed conversation steps. The caller keeps the exported file.
 
 | Data | Storage rules |
 | --- | --- |
@@ -198,7 +234,7 @@ When migrating existing workbench data, import local scripts through the service
 | Confirmed actions and artifacts | The recording callback must commit before the next action. Recordings include confirmed steps that were written successfully. Write failures return `RECORDING_WRITE_FAILED` and retain available confirmed artifacts. For binaries, the service writes a temporary file, publishes it atomically, then inserts the artifact record. Restart removes temporary and orphaned files that have no artifact record. |
 | Credentials | Revocable API tokens belong to subjects, and the service stores their digests. The host loads model credentials separately from its credential store or process environment. |
 
-Recording downloads return the original script JSON. A whole-conversation recording merges confirmed steps in submission order and fixes the export cutoff. Artifact metadata holds the run ID, timestamp, partial completion status, and file type. A run with no confirmed steps can omit the recording. User scripts and conversations are kept until deleted. By default, runs and their idempotency records are kept for 30 days, events for 7 days, screenshots for 24 hours, and coordinate observation IDs for 60 seconds. Set `runRetentionMs`, `eventRetentionMs`, `screenshotRetentionMs`, and `observationTtlMs` through the `OMU_API_LIMITS` JSON value. Accepted queue entries and unconfirmed action receipts remain until resolved. Expired artifacts return `410 ARTIFACT_EXPIRED`. [Recording generation](../src/automation/recording/recording.ts) · [Script validation](../src/automation/scripts/compiler.ts)
+Recording downloads return the original script JSON. A whole-conversation recording merges confirmed steps in submission order and fixes the export cutoff. Artifact metadata holds the run ID, timestamp, partial completion status, and file type. A run with no confirmed steps can omit the recording. User scripts and conversations are kept until deleted. By default, runs and their idempotency records are kept for 30 days, events for 7 days, screenshots for 24 hours, and coordinate observation IDs for 60 seconds. Runs also form a per-device ring buffer: each device keeps only its newest `runHistoryLimit` runs, 256 by default. Active runs and runs holding an open device session are never evicted. After a run is evicted, its conversation still keeps the recorded turns, replies and outcomes; run details return `404` and the workbench shows them as expired. Set `runRetentionMs`, `eventRetentionMs`, `screenshotRetentionMs`, `observationTtlMs`, and `runHistoryLimit` through the `OMU_API_LIMITS` JSON value. Accepted queue entries and unconfirmed action receipts remain until resolved. Expired artifacts return `410 ARTIFACT_EXPIRED`. [Recording generation](../src/automation/recording/recording.ts) · [Script validation](../src/automation/scripts/compiler.ts)
 
 ## Access and deployment
 

@@ -53,6 +53,11 @@ function json<T>(value: string): T {
 }
 
 export class RunStore {
+  // Inline skill bodies and expanded parameter values never enter the
+  // persistent request/job columns. Only live jobs need their execution plan.
+  readonly inlineSkills = new Map<string, unknown>();
+  readonly manualInputs = new Map<string, unknown>();
+  private readonly manualReceipts = new Map<string, Record<string, unknown>>();
   private readonly db: DatabaseSync;
   private readonly tx: RunData['transaction'];
 
@@ -62,6 +67,9 @@ export class RunStore {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS service_devices (
         id TEXT PRIMARY KEY, platform TEXT NOT NULL, hardware TEXT, UNIQUE(platform, hardware)
+      );
+      CREATE TABLE IF NOT EXISTS service_anti_idle (
+        scope TEXT PRIMARY KEY, enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
       );
       CREATE TABLE IF NOT EXISTS service_routes (
         deviceId TEXT NOT NULL REFERENCES service_devices(id), platform TEXT NOT NULL, alias TEXT NOT NULL,
@@ -143,11 +151,13 @@ export class RunStore {
 
   getRun(id: string) {
     const row = this.runRow(id);
+    const result = row.result ? json<Record<string, unknown>>(row.result) : undefined;
+    if (result) Object.assign(result, this.manualReceipts.get(id));
     const artifacts = this.db.prepare('SELECT metadata FROM service_artifacts WHERE runId = ? ORDER BY rowid')
       .all(id).map((item) => json<Artifact>(String(item.metadata)));
     return {
       ...this.summary(row),
-      result: row.result ? json<Record<string, unknown>>(row.result) : undefined,
+      result,
       reason: row.reason ?? undefined, cleanupError: row.cleanupError ?? undefined, artifacts,
     };
   }
@@ -222,14 +232,23 @@ export class RunStore {
     if (!row || terminal(row.status as RunStatus)) return false;
     if (row.cancelRequestedAt && result.status !== 'failed')
       result = { ...result, status: 'cancelled', reason: 'CANCELLED' };
+    // The authoring window owns the only draft. Never archive typed values
+    // or sampled image patches with the run, even when the window disconnects.
+    const { skillStep, skillList, skillLaunch, ...receipt } = result.result ?? {};
     const changed = this.db.prepare(`
       UPDATE service_runs SET status=?,finishedAt=?,result=?,reason=?,cleanupError=?
       WHERE id=? AND status IN ${active}
-    `).run(result.status, clock(), result.result ? JSON.stringify(result.result) : null,
+    `).run(result.status, clock(), result.result ? JSON.stringify(receipt) : null,
       result.reason ?? null, result.cleanupError ?? null, id).changes;
     if (!changed) return false;
     publish(result);
     this.event(id, 'run.status', { status: result.status, reason: result.reason });
+    this.inlineSkills.delete(id);
+    this.manualInputs.delete(id);
+    if (skillStep && result.status === 'succeeded') {
+      this.manualReceipts.set(id, { skillStep, skillList, skillLaunch });
+      setTimeout(() => this.manualReceipts.delete(id), 60_000).unref();
+    }
     return true;
   }
 

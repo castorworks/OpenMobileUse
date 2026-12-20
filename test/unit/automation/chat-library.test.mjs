@@ -26,6 +26,20 @@ async function library(t) {
   };
 }
 
+test('literal phone commands still work without presets and do not install callable skill IDs', async t => {
+  const { find, resolve } = await library(t);
+  for (const [message, step] of [
+    ['关闭弹窗', { action: 'dismissPopup' }],
+    ['跳过广告', { action: 'skipAd' }],
+    ['把当前输入框的文字填入「地图」的「搜索」输入框', { action: 'handoffText', appName: '地图', label: '搜索' }],
+  ]) {
+    const [candidate] = await find(message);
+    assert.deepEqual(await resolve(candidate), { platform: 'harmony', steps: [step] });
+    assert.deepEqual(await find('run ' + candidate.id + '@1'), []);
+    assert.deepEqual(await find(message, { permissions: [] }), []);
+  }
+});
+
 test('recording discovery requires a user-supplied name, ownership, read scope and compatible platform', async t => {
   const { create, find, resolve } = await library(t);
   const saved = create('早间检查');

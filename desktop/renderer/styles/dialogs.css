@@ -1,4 +1,4 @@
-/* Settings and script management */
+/* Settings and skill management */
 dialog {
   width: min(468px, 86vw);
   max-height: 88dvh;
@@ -46,6 +46,18 @@ dialog input:not([type='checkbox']) {
   width: 100%;
   min-width: 0;
 }
+#skill-fields select {
+  margin-top: 5px;
+}
+#skill-fields.gesture-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: var(--space-3);
+}
+.gesture-fields .hint,
+.gesture-fields label:has(input[inputmode='numeric']) {
+  grid-column: 1 / -1;
+}
 dialog input[readonly] {
   color: var(--text-secondary);
   background: var(--surface-panel);
@@ -61,15 +73,6 @@ dialog p {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
-}
-#remove-script {
-  margin-left: auto;
-}
-#remove-confirm {
-  margin-top: var(--space-3);
-  padding: var(--space-3);
-  border-radius: var(--radius-control);
-  background: var(--danger-bg);
 }
 #dialog:has(#model-content:not([hidden])) {
   width: min(600px, 90vw);

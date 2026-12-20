@@ -87,13 +87,18 @@ node dist/cli.js launch --device "$DEVICE" --app com.apple.calculator --json
 node dist/cli.js inspect --device "$DEVICE" --output "$HOME/omu-captures"
 ```
 
-请使用设备画面显示的控件名称。按名称定位时可加 `--role` 区分同名控件。坐标以当前方向的整张截图为准，左上角为 `(0, 0)`，右下角为 `(1, 1)`。坐标点击和滑动需要传入该次 `inspect` 返回的 `observationId`。画面变化或观察过期时返回 `STALE_OBSERVATION`，重新采集后即可继续。
+请使用设备画面显示的控件名称。按名称定位时可加 `--role` 区分同名控件。坐标以当前方向的整张截图为准，左上角为 `(0, 0)`，右下角为 `(1, 1)`。每次执行坐标手势或 `editMenu` 都需要传入本次 `inspect` 返回的 `observationId`。画面变化或观察过期时返回 `STALE_OBSERVATION`，重新采集后即可继续。
 
 ```sh
 node dist/cli.js tap --device "$DEVICE" --id "$CONTROL_ID"
 node dist/cli.js tap --device "$DEVICE" --label '蓝牙'
 node dist/cli.js tap --device "$DEVICE" --x 0.50 --y 0.35 --observation "$OBSERVATION_ID"
 node dist/cli.js swipe --device "$DEVICE" --from-x 0.5 --from-y 0.8 --to-x 0.5 --to-y 0.25 --duration-ms 400 --observation "$OBSERVATION_ID"
+node dist/cli.js longPress --device "$DEVICE" --x 0.5 --y 0.4 --observation "$OBSERVATION_ID"
+node dist/cli.js doubleTap --device "$DEVICE" --x 0.5 --y 0.4 --observation "$OBSERVATION_ID"
+node dist/cli.js drag --device "$DEVICE" --from-x 0.3 --from-y 0.6 --to-x 0.7 --to-y 0.4 --observation "$OBSERVATION_ID"
+node dist/cli.js placeCursor --device "$DEVICE" --x 0.45 --y 0.35 --observation "$OBSERVATION_ID"
+node dist/cli.js editMenu --device "$DEVICE" --command-name copy --observation "$OBSERVATION_ID"
 node dist/cli.js input --device "$DEVICE" --id "$FIELD_ID" --replace --text '手机 Open Mobile'
 printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 ```
@@ -102,9 +107,15 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 ## 脚本和条件等待
 
-用 `node dist/cli.js skills --json` 查看可用版本。用 `node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json` 运行[业务技能](skills.md)。每次运行从 `--script` 和 `--skill` 中选一项。
+用 `node dist/cli.js skills --json` 查看服务上已安装的[业务技能](skills.md)，列表默认为空。使用 `--skill-file` 直接运行导出的 JSON。每次从 `--script`、`--skill-file` 和 `--skill` 中选一项。
 
 带参数的技能使用 `--skill-args` 传入一个 JSON 对象。例如[搜索模板](skills.md)接受 `{"query":"猫咪"}`。录制可能保存传入的文本，请勿传入凭据。
+
+将搜索模板另存为 `skill.json`，在测试手机上打开搜索页。下例会提交一次搜索。
+
+```sh
+node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json --skill-args '{"query":"OpenMobileUse"}' --json
+```
 
 `run` 按顺序执行 JSON 脚本，不调用模型。加 `--repeat <次数>` 可连续执行 1 到 100 轮，加 `--output <目录>` 会为每次运行保存一份 JSON 报告。下例使用 [examples/scripts/settings-search.json](../../examples/scripts/settings-search.json)，它在三端的系统设置中搜索并退出，按简体中文界面编写。
 
@@ -113,7 +124,7 @@ node dist/cli.js run --device "$DEVICE" --script examples/scripts/settings-searc
 node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
 ```
 
-手写脚本和新对话录制使用同一种 JSON。CLI 也可以直接重放已有的 V2 录制。顶层包含 `steps`，每一步把 `action` 和参数写在同一个对象里。可在顶层用 `platform` 限定手机平台，或用 `targets` 定义按平台选择的控件，再通过步骤中的 `target` 引用。`platforms` 可限定某一步适用的手机平台。
+旧版手写脚本和对话录制使用同一种 JSON。CLI 也可以直接重放已有的 V2 录制。顶层包含 `steps`，每一步把 `action` 和参数写在同一个对象里。可在顶层用 `platform` 限定手机平台，或用 `targets` 定义按平台选择的控件，再通过步骤中的 `target` 引用。`platforms` 可限定某一步适用的手机平台。
 
 录制中的 `goHome` 会核对 Android、HarmonyOS 或 iOS 的主屏幕，`pauseVideoCenter` 会核对同一作品的暂停状态，`verifiedSearch` 会核对实际搜索词和请求的结果。
 
@@ -123,17 +134,17 @@ node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visib
 
 通用脚本按名称或标识操作控件时，遇到定位失败会在原页面重新核对目标，最多尝试三次。已指定 `observation` 的步骤会严格核对该次采集。步骤失败后，报告中的 `failedStep` 指出失败的是第几步（从 1 开始），并附错误码。退出码 0 表示成功，1 表示执行失败，2 表示参数或脚本无效。
 
-`run --script` 可直接运行工作台导出或 `chat` 保存的对话录制。录制步骤带有 `inApp`，部分步骤还会检查 `reading` 或 `screen`。选择相同手机平台的兼容设备，并先恢复起始界面。涉及画面文字的步骤使用本机识别。 [录制条件](desktop.md#脚本库)
+`run --skill-file` 可直接运行工作台导出或 `chat` 保存的技能 JSON，参数通过 `--skill-args` 提供。已有脚本仍可用 `run --script`。录制步骤带有 `inApp`，部分步骤还会检查 `reading` 或 `screen`。选择相同手机平台的兼容设备，并先恢复起始界面。涉及画面文字的步骤使用本机识别。 [录制条件](desktop.md#技能制作)
 
 ## 自由对话
 
-`chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 可把已确认的步骤下载为新脚本文件，供 CLI 重放或导入工作台。
+`chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 可把已确认的步骤导出为独立的 API 技能文件，供 CLI 重放或导入工作台。
 
 若返回 `DEVICE_LOCKED`，请在手机上解锁后重新运行命令。对话可以按应用显示名称查找已安装应用。设备未提供名称或有同名应用时，可在指令中写明包名或 bundle ID。单步 `launch --app` 和脚本仍使用应用标识或 `settings`。
 
 ```sh
-node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./recording.json
-node dist/cli.js run --device "$DEVICE" --script ./recording.json
+node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./skill.json
+node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json
 ```
 
 ## Agent 自主导航

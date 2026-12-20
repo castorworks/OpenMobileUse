@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.double-tap",
+  "version": 1,
+  "title": "Double tap a point",
+  "description": "在同一可见目标上快速双击一次，核对画面变化。 Double tap one visible point in a single gesture. Check the result before continuing.",
+  "keywords": ["双击", "连点两下", "连续点击两次", "轻点两下", "点按两下", "快速点两下", "double tap", "double click", "tap twice"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "x": { "type": "string", "maxLength": 20 },
+    "y": { "type": "string", "maxLength": 20 }
+  },
+  "steps": [
+    { "action": "doubleTap", "x": { "param": "x" }, "y": { "param": "y" } }
+  ]
+}

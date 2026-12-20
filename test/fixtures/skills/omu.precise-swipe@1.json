@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.precise-swipe",
+  "version": 1,
+  "title": "Swipe between two points",
+  "description": "指定手指起点、终点与时长（100 至 3000 毫秒），直线滑动一次。 Swipe once between two visible points in 100 to 3000 ms. Check the result.",
+  "keywords": ["精准滑动", "精确滑动", "定点滑动", "指定位置滑动", "短滑", "慢速滑动", "快速滑动", "滑动到", "precise swipe", "swipe from", "slow swipe", "short swipe"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "fromX": { "type": "string", "maxLength": 20 },
+    "fromY": { "type": "string", "maxLength": 20 },
+    "toX": { "type": "string", "maxLength": 20 },
+    "toY": { "type": "string", "maxLength": 20 },
+    "durationMs": { "type": "string", "maxLength": 4 }
+  },
+  "steps": [
+    {
+      "action": "swipe",
+      "fromX": { "param": "fromX" }, "fromY": { "param": "fromY" },
+      "toX": { "param": "toX" }, "toY": { "param": "toY" },
+      "durationMs": { "param": "durationMs" }
+    }
+  ]
+}

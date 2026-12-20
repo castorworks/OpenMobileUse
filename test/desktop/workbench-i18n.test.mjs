@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { translatePage, t, counted, describe } from '../../desktop/renderer/i18n/index.mjs';
+import { translatePage, t, counted, describe, nice } from '../../desktop/renderer/i18n/index.mjs';
 import { turnAnswer, turnStatusText } from '../../desktop/renderer/chat/timeline.mjs';
 import { awaitingReply } from '../../desktop/renderer/chat/continuation.mjs';
 
@@ -47,6 +47,33 @@ test('The workbench translates its markup, accessible labels and messages when t
   }
 });
 
+test('phone operations and their stop reasons have localized journal and chat messages', () => {
+  const actions = [
+    'findInList', 'scrollToEdge', 'openListItem', 'swipeRow', 'expandSection', 'collapseSection',
+    'setChecked', 'selectMultiple', 'openPicker', 'chooseOption', 'pickOption', 'setSlider', 'fillField',
+    'dismissPopup', 'skipAd', 'waitForText', 'switchByName', 'handoffText', 'recentApps',
+  ];
+  const reasons = [
+    'LIST_LAYOUT_UNAVAILABLE', 'LIST_CONTEXT_CHANGED', 'LIST_NO_PROGRESS', 'LIST_ITEM_NOT_FOUND', 'LIST_SCROLL_LIMIT',
+    'HANDOFF_SAME_APP', 'HANDOFF_TARGET_NOT_EMPTY', 'HANDOFF_FIELD_UNAVAILABLE', 'INVALID_INPUT_TEXT',
+    'APP_NAME_UNRESOLVED', 'AMBIGUOUS_APP_NAME', 'APP_ID_NOT_LISTED', 'ORDINARY_EDITABLE_FIELD_REQUIRED', 'CHECKBOX_UNAVAILABLE',
+    'POPUP_TARGET_UNAVAILABLE', 'POPUP_DISMISS_UNVERIFIED', 'SECTION_STATE_UNVERIFIED', 'WAIT_TIMEOUT',
+    'FORM_CONTROL_UNSUPPORTED', 'FORM_RESULT_UNVERIFIED',
+  ];
+  for (const language of ['zh-CN', 'en']) {
+    translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
+    const pattern = language === 'en' ? /[a-z]/ : /\p{Script=Han}/u;
+    for (const name of [...actions, ...reasons]) {
+      assert.notEqual(nice(name), name);
+      assert.match(nice(name), pattern);
+    }
+    for (const reason of reasons) {
+      assert.match(describe(reason), pattern);
+      assert.ok(describe(reason).endsWith('(' + reason + ')'));
+    }
+  }
+});
+
 test('Turn labels distinguish an unverified result from a missing action in both languages', () => {
   const review = { status: 'needs_review', replyRequested: false, reason: 'INPUT_NOT_VERIFIED' };
   for (const language of ['en', 'zh-CN']) {
@@ -55,6 +82,7 @@ test('Turn labels distinguish an unverified result from a missing action in both
     for (const reason of [
       'INPUT_NOT_VERIFIED', 'INPUT_ALREADY_ATTEMPTED', 'SEARCH_RESULTS_UNVERIFIED',
       'APP_NOT_FOREGROUND', 'BLUETOOTH_STATE_UNVERIFIED', 'SWITCH_STATE_UNVERIFIED',
+      'SECTION_STATE_UNVERIFIED', 'POPUP_DISMISS_UNVERIFIED', 'FORM_RESULT_UNVERIFIED',
       'SWIPE_RESULT_UNCONFIRMED', 'VIDEO_PAUSE_UNCONFIRMED', 'COMMENT_CLOSE_UNCONFIRMED',
       'KEYBOARD_DISMISS_UNVERIFIED', 'ACTION_OUTCOME_UNKNOWN',
     ]) assert.equal(turnStatusText({ ...review, reason }), zh ? '结果待核实' : 'Result unconfirmed', reason);

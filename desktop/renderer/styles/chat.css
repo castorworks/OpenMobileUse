@@ -22,9 +22,21 @@
   padding: 4px 7px;
   background: var(--surface-panel);
 }
+.chat-history input[type='search'] {
+  width: auto;
+  max-width: 180px;
+  min-height: 30px;
+  padding: 4px 7px;
+  border-color: var(--line);
+  background: var(--surface-panel);
+}
 #open-recording {
   margin-left: auto;
   min-height: 30px;
+}
+#chat-rename-dialog input {
+  width: 100%;
+  min-width: 0;
 }
 .chat-stream {
   display: flex;

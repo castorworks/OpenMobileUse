@@ -12,12 +12,10 @@ export function conversationRoutes(data: ApiData, runs: RunService): Record<stri
       send(200, pageResult(items, parameters, scope, newest));
     },
     createConversation({ grant, body, send }) {
-      const input = body as { deviceId: string; title?: string; sourceScriptId?: string; sourceScriptETag?: string };
+      const input = body as { deviceId: string; title?: string };
       requireDevice(grant!, input.deviceId);
       const device = runs.getDevice(input.deviceId);
-      const result = input.sourceScriptId
-        ? data.continueRecording(grant!, device, input.sourceScriptId, input.sourceScriptETag!, input.title)
-        : data.createConversation(grant!, device, input.title);
+      const result = data.createConversation(grant!, device, input.title);
       send(201, result.summary, { ETag: result.etag, Location: '/api/conversations/' + result.summary.id });
     },
     getConversation({ grant, parameters, send }) {

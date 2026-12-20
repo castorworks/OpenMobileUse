@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.skip-ad",
+  "version": 1,
+  "title": "Skip a visible ad",
+  "description": "仅点击明确的跳过广告按钮，未出现时停止。 Tap an explicit Skip Ad control once.",
+  "keywords": ["跳过广告", "跳过开屏广告", "skip ad", "skip advertisement"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    {
+      "action": "skipAd"
+    }
+  ]
+}

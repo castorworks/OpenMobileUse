@@ -90,6 +90,55 @@ paths:
         '409': {$ref: '#/components/responses/Error409'}
         '500': {$ref: '#/components/responses/Error500'}
         '503': {$ref: '#/components/responses/Error503'}
+  /api/anti-idle:
+    get:
+      operationId: getAntiIdle
+      tags: [Devices]
+      summary: "Read the service default and authorized device screen settings"
+      x-omu-permission: devices:read
+      responses:
+        '200':
+          description: "Current settings and activity"
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AntiIdle'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '500': {$ref: '#/components/responses/Error500'}
+    put:
+      operationId: setAntiIdle
+      tags: [Devices]
+      summary: "Set the service default or one device's screen setting"
+      description: "Requires devices:read and devices:control. Omit deviceId for the global default, which requires access to all devices. Device overrides take precedence."
+      x-omu-permission: devices:control
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                deviceId: {type: string, format: uuid}
+                mode: {type: string, enum: [inherit, 'on', 'off']}
+              if: {properties: {mode: {const: inherit}}}
+              then: {required: [deviceId]}
+              additionalProperties: false
+      responses:
+        '200':
+          description: "Saved settings. Activity updates asynchronously."
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AntiIdle'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
   /api/devices:
     get:
       operationId: listDevices
@@ -575,7 +624,7 @@ paths:
     get:
       operationId: listSkills
       tags: [Scripts]
-      summary: "List built-in and locally installed skill versions"
+      summary: "List installed skill versions (empty by default)"
       x-omu-permission: scripts:read
       parameters:
       - name: cursor
@@ -796,7 +845,7 @@ paths:
     post:
       operationId: createConversation
       tags: [Conversations]
-      summary: "Create a conversation, optionally continuing from an independent copy of an existing recording"
+      summary: "Create a conversation"
       x-omu-permission: conversations:write
       requestBody:
         required: true
@@ -816,10 +865,8 @@ paths:
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
-        '412': {$ref: '#/components/responses/Error412'}
         '413': {$ref: '#/components/responses/Error413'}
         '415': {$ref: '#/components/responses/Error415'}
-        '422': {$ref: '#/components/responses/Error422'}
         '500': {$ref: '#/components/responses/Error500'}
   /api/conversations/{conversationId}:
     get:
@@ -1120,6 +1167,24 @@ components:
         available: {type: boolean}
         code: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
       additionalProperties: false
+    AntiIdle:
+      type: object
+      required: [enabled, canEdit, canEditGlobal, devices]
+      properties:
+        enabled: {type: boolean}
+        canEdit: {type: boolean}
+        canEditGlobal: {type: boolean}
+        devices:
+          type: array
+          items:
+            type: object
+            required: [id, mode, status]
+            properties:
+              id: {type: string, format: uuid}
+              mode: {type: string, enum: [inherit, 'on', 'off']}
+              status: {type: string, enum: ['off', starting, active, asleep, offline, error, unsupported]}
+            additionalProperties: false
+      additionalProperties: false
     Capabilities:
       type: object
       required: [kinds, drivers, modelProfiles, limits]
@@ -1128,6 +1193,7 @@ components:
         buildId: {type: string}
         protocolVersion: {type: integer, minimum: 1}
         desktopManaged: {type: boolean}
+        antiIdle: {type: boolean}
         kinds:
           type: array
           items: {$ref: '#/components/schemas/Kind'}
@@ -1233,6 +1299,17 @@ components:
         width: {type: integer, minimum: 1}
         height: {type: integer, minimum: 1}
         rotation: {type: number}
+        editor:
+          type: object
+          required: [id, role, x, y, width, height]
+          properties:
+            id: {type: string}
+            role: {type: string}
+            x: {type: number}
+            y: {type: number}
+            width: {type: number}
+            height: {type: number}
+          additionalProperties: false
         anchors:
           type: array
           items: {$ref: '#/components/schemas/Selector'}
@@ -1262,6 +1339,13 @@ components:
     NativeStep:
       oneOf:
       - type: object
+        required: [action, commandName]
+        properties:
+          action: {type: string, const: editMenu}
+          commandName: {type: string, enum: [selectAll, copy, cut, paste]}
+          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
+        additionalProperties: false
+      - type: object
         required: [action]
         properties:
           action: {type: string, const: tap}
@@ -1283,15 +1367,19 @@ components:
       - type: object
         required: [action, x, y]
         properties:
-          action: {type: string, const: tap}
+          action: {type: string, enum: [tap, longPress, doubleTap, placeCursor]}
           x: {type: number, minimum: 0, maximum: 1}
           y: {type: number, minimum: 0, maximum: 1}
           observation: {type: string, pattern: '^[a-f0-9]{64}$'}
         additionalProperties: false
       - type: object
         required: [action, fromX, fromY, toX, toY]
+        if:
+          properties: {action: {const: drag}}
+        then:
+          not: {required: [durationMs]}
         properties:
-          action: {type: string, const: swipe}
+          action: {type: string, enum: [swipe, drag]}
           fromX: {type: number, minimum: 0, maximum: 1}
           fromY: {type: number, minimum: 0, maximum: 1}
           toX: {type: number, minimum: 0, maximum: 1}
@@ -1362,8 +1450,99 @@ components:
         properties:
           action: {type: string, enum: [goHome, dismissKeyboard]}
         additionalProperties: false
+    PhoneOperationText:
+      type: string
+      description: Single line of text. The runtime also enforces the limit of 200 UTF-16 code units for skill arguments.
+      minLength: 1
+      maxLength: 200
+      pattern: '^(?=.*\S)[^\p{Cc}\p{Cs}\u2028\u2029\uE000-\uE05D]+$'
+    PhoneOperationStep:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string}
+        inApp: {type: string, pattern: '^[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$'}
+        platforms:
+          type: array
+          items: {$ref: '#/components/schemas/Platform'}
+          minItems: 1
+      oneOf:
+      - properties:
+          action: {enum: [recentApps, dismissPopup, skipAd]}
+      - required: [label]
+        properties:
+          action: {enum: [openListItem, expandSection, collapseSection, openPicker, chooseOption, waitForText]}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+      - required: [label, direction]
+        properties:
+          action: {const: findInList}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          direction: {type: string, enum: [up, down]}
+      - required: [label, direction]
+        properties:
+          action: {const: swipeRow}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          direction: {type: string, enum: [left, right]}
+      - required: [edge]
+        properties:
+          action: {const: scrollToEdge}
+          edge: {type: string, enum: [top, bottom]}
+      - required: [label, checked]
+        properties:
+          action: {const: setChecked}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          checked: {type: boolean}
+      - required: [labels]
+        properties:
+          action: {const: selectMultiple}
+          labels:
+            $ref: '#/components/schemas/PhoneOperationText'
+            description: Two to eight pipe-separated labels, unique after trimming whitespace.
+            pattern: '^(?!\s*(?:\||$))[^|]+(?:\|(?!\s*(?:\||$))[^|]+){1,7}$'
+            not:
+              pattern: '^(?=.{1,200}$)(?:[^|]*\|)*\s*([^\s|](?:[^|]*[^\s|])?)\s*\|(?:[^|]*\|)*\s*\1\s*(?:\||$)'
+      - required: [label, option]
+        properties:
+          action: {const: pickOption}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          option: {$ref: '#/components/schemas/PhoneOperationText'}
+      - required: [label, percent]
+        properties:
+          action: {const: setSlider}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          percent: {type: integer, minimum: 0, maximum: 100}
+      - required: [label, text]
+        properties:
+          action: {const: fillField}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          text: {$ref: '#/components/schemas/PhoneOperationText'}
+      - required: [appName]
+        properties:
+          action: {const: switchByName}
+          appName: {$ref: '#/components/schemas/PhoneOperationText'}
+      - required: [appName, label]
+        properties:
+          action: {const: handoffText}
+          appName: {$ref: '#/components/schemas/PhoneOperationText'}
+          label: {$ref: '#/components/schemas/PhoneOperationText'}
+          screen: {$ref: '#/components/schemas/ScreenGuard'}
+      unevaluatedProperties: false
     ScriptStep:
       oneOf:
+      - {$ref: '#/components/schemas/PhoneOperationStep'}
+      - type: object
+        required: [action, commandName]
+        properties:
+          action: {type: string, const: editMenu}
+          commandName: {type: string, enum: [selectAll, copy, cut, paste]}
+          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
+          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
+          screen: {$ref: '#/components/schemas/ScreenGuard'}
+          platforms:
+            type: array
+            items: {$ref: '#/components/schemas/Platform'}
+            minItems: 1
+        additionalProperties: false
       - type: object
         required: [action]
         properties:
@@ -1395,7 +1574,7 @@ components:
       - type: object
         required: [action, x, y]
         properties:
-          action: {type: string, const: tap}
+          action: {type: string, enum: [tap, longPress, doubleTap, placeCursor]}
           x: {type: number, minimum: 0, maximum: 1}
           y: {type: number, minimum: 0, maximum: 1}
           observation: {type: string, pattern: '^[a-f0-9]{64}$'}
@@ -1409,8 +1588,12 @@ components:
         additionalProperties: false
       - type: object
         required: [action, fromX, fromY, toX, toY]
+        if:
+          properties: {action: {const: drag}}
+        then:
+          not: {required: [durationMs]}
         properties:
-          action: {type: string, const: swipe}
+          action: {type: string, enum: [swipe, drag]}
           fromX: {type: number, minimum: 0, maximum: 1}
           fromY: {type: number, minimum: 0, maximum: 1}
           toX: {type: number, minimum: 0, maximum: 1}
@@ -1563,6 +1746,27 @@ components:
             type: array
             items: {$ref: '#/components/schemas/Platform'}
             minItems: 1
+        additionalProperties: false
+      - type: object
+        required: [action, inApp, window, id]
+        properties:
+          action: {type: string, const: focusEditor}
+          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
+          window: {type: string, minLength: 1}
+          id: {type: string, pattern: '^[0-9a-fA-F]{1,8}$'}
+          platforms: {type: array, items: {const: android}, minItems: 1}
+        additionalProperties: false
+      - type: object
+        required: [action, inApp, window, fieldId, inputType, cursor, text]
+        properties:
+          action: {type: string, const: inputFocused}
+          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
+          window: {type: string, minLength: 1}
+          fieldId: {type: string, pattern: '^(?:-?\d+|0[xX][0-9a-fA-F]+)$'}
+          inputType: {type: integer, minimum: 1}
+          cursor: {type: integer, minimum: 0}
+          text: {type: string, minLength: 1, maxLength: 2000}
+          platforms: {type: array, items: {const: android}, minItems: 1}
         additionalProperties: false
       - type: object
         required: [action, label, anchor]
@@ -1754,6 +1958,9 @@ components:
       type: object
       required: [step]
       properties:
+        recordSkill:
+          type: boolean
+          description: Return a temporary result.skillStep for a successful manual action. Requires the same viewing scopes as live preview. Read the receipt within 60 seconds. Does not create a skill or a conversation.
         step:
           oneOf:
           - {$ref: '#/components/schemas/NativeStep'}
@@ -1788,7 +1995,7 @@ components:
             step:
               anyOf:
               - properties:
-                  action: {const: swipe}
+                  action: {enum: [swipe, drag, editMenu]}
               - required: [x, y]
         then:
           oneOf:
@@ -1802,10 +2009,23 @@ components:
             step:
               oneOf:
               - required: [x, y]
-                properties: {action: {const: tap}}
+                properties: {action: {enum: [tap, longPress]}}
               - properties: {action: {const: swipe}}
               - properties: {action: {const: back}}
                 maxProperties: 1
+      - if:
+          required: [recordSkill]
+          properties: {recordSkill: {const: true}}
+        then:
+          not: {required: [conversationId]}
+          properties:
+            step:
+              not: {properties: {action: {const: waitFor}}}
+        else:
+          not:
+            required: [livePreview]
+            properties:
+              step: {properties: {action: {const: longPress}}}
       - properties:
           step:
             not:
@@ -1838,6 +2058,28 @@ components:
       maxProperties: 8
       propertyNames: {$ref: '#/components/schemas/SkillParameterName'}
       additionalProperties: {type: string, minLength: 1, maxLength: 200}
+    PortableSkill:
+      description: "Self-contained versioned skill supplied by an external caller. It is never installed on the service. Each step contains an action, without references to other skills. Whole-field string parameters can link typed values, visible labels, card text, OCR text and expected input values on check steps."
+      type: object
+      required: [schemaVersion, id, version, title, platforms, steps]
+      properties:
+        schemaVersion: {const: 1}
+        id: {$ref: '#/components/schemas/SkillId'}
+        version: {$ref: '#/components/schemas/SkillVersion'}
+        title: {type: string, minLength: 1, maxLength: 120}
+        description: {type: string, minLength: 1, maxLength: 240}
+        keywords: {type: array, minItems: 1, maxItems: 12, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 48}}
+        platforms: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/Platform'}}
+        parameters: {$ref: '#/components/schemas/SkillParameters'}
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            type: object
+            required: [action]
+            properties:
+              action: {type: string, minLength: 1}
     SkillPage:
       type: object
       required: [items]
@@ -1864,6 +2106,7 @@ components:
       type: object
       properties:
         script: {$ref: '#/components/schemas/ScriptDocumentInput'}
+        skill: {$ref: '#/components/schemas/PortableSkill'}
         scriptId: {type: string, format: uuid}
         skillId: {$ref: '#/components/schemas/SkillId'}
         skillVersion: {$ref: '#/components/schemas/SkillVersion'}
@@ -1875,11 +2118,16 @@ components:
       - required: [script]
       - required: [scriptId]
       - required: [skillId, skillVersion]
+      - required: [skill]
       dependentRequired:
         scriptETag: [scriptId]
         skillId: [skillVersion]
         skillVersion: [skillId]
-        skillArgs: [skillId, skillVersion]
+      dependentSchemas:
+        skillArgs:
+          anyOf:
+          - required: [skillId, skillVersion]
+          - required: [skill]
     CollectedItem:
       type: object
       required: [title, details, reviews]
@@ -2017,6 +2265,14 @@ components:
             properties:
               onBusy: {const: reject}
               preview: {const: false}
+        - if:
+            properties:
+              input:
+                required: [recordSkill]
+                properties: {recordSkill: {const: true}}
+          then:
+            properties:
+              onBusy: {const: reject}
         dependentRequired:
           startWithinMs: [onBusy]
       - type: object
@@ -2427,7 +2683,6 @@ components:
           enum: [builtin, user]
         archived: {type: boolean}
         stepCount: {type: integer, minimum: 1}
-        canContinueRecording: {type: boolean}
         platforms:
           type: array
           items: {$ref: '#/components/schemas/Platform'}
@@ -2488,11 +2743,6 @@ components:
       properties:
         deviceId: {type: string, format: uuid}
         title: {type: string, minLength: 1, maxLength: 100}
-        sourceScriptId: {type: string, format: uuid, description: "Copy the steps of a recording for the same platform as the starting point of the new conversation."}
-        sourceScriptETag: {type: string, minLength: 1}
-      dependentRequired:
-        sourceScriptId: [sourceScriptETag]
-        sourceScriptETag: [sourceScriptId]
       additionalProperties: false
     PatchConversation:
       type: object

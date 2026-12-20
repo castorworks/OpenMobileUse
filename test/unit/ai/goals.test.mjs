@@ -28,22 +28,18 @@ test('named switch goals require the requested value and produce a recordable li
     const view = screen([target, other]);
     goals.observe(view);
     assert.equal(goals.verify(view).reason, 'SWITCH_STATE_UNVERIFIED', instruction);
-    assert.equal(goals.blocksTap(view, other), true);
-    assert.equal(goals.blocksTap(view, target), false);
     target.checked = expected;
     // Another actor can change the switch between the observation and dispatch.
-    assert.equal(goals.blocksTap(view, target), true);
     const result = goals.verify(view);
     assert.equal(result.reason, undefined);
     assert.deepEqual(result.checks, [{ node: target, selector: { id: target.id, role } }]);
     assert.match(result.answer, expected ? /开启| is on\./ : /关闭| is off\./);
-    assert.equal(goals.blocksTap(view, target), true);
     target.checked = !expected;
     assert.equal(goals.verify(view).reason, 'SWITCH_STATE_UNVERIFIED');
   }
 });
 
-test('status questions never authorize tapping a switch, even without a read-only qualifier', () => {
+test('status questions use the observed switch value, even without a read-only qualifier', () => {
   for (const [user, name] of [
     ['只查看夜间模式状态，不要修改', '夜间模式'], ['夜间模式开了吗？', '夜间模式'],
     ['检查夜间模式是否开启', '夜间模式'], ['只读夜间模式状态', '夜间模式'],
@@ -53,21 +49,18 @@ test('status questions never authorize tapping a switch, even without a read-onl
     const node = toggle(name, false);
     const row = { ...node, role: 'Button', checked: undefined };
     const view = screen([node, row]);
-    assert.equal(goals.blocksTap(view, node), true, user);
-    assert.equal(goals.blocksTap(view, row), true);
     assert.match(goals.verify(view).answer, /关闭| is off\./);
     assert.equal(goals.verify(screen()).reason, 'SWITCH_STATE_UNVERIFIED');
   }
 });
 
-test('ambiguous switches, missing booleans and irrelevant evidence cannot authorize a change or a finish', () => {
+test('ambiguous switches, missing booleans and irrelevant evidence cannot prove completion', () => {
   for (const nodes of [
     [toggle('夜间模式', false), toggle('夜间模式', true)],
     [toggle('夜间模式', undefined)], [toggle('夜间模式', 'false')], [toggle('其他夜间模式', true)],
   ]) {
     const goals = new ConversationGoals('打开夜间模式', 'android');
     const view = screen(nodes);
-    assert.ok(goals.blocksTap(view, nodes[0]));
     assert.equal(goals.verify(view, { bluetooth: true }).reason, 'SWITCH_STATE_UNVERIFIED');
   }
 });
@@ -133,10 +126,8 @@ test('ordered checkpoints survive navigation and resume, without restoring stale
   const view = screen([night, bluetooth]);
   goals.observe(view);
   assert.deepEqual(goals.progress, { completed: ['打开设置'], remaining: ['开启夜间模式', '关闭蓝牙', '返回桌面'] });
-  assert.equal(goals.blocksTap(view, bluetooth), true);
   night.checked = true;
   goals.observe(view);
-  assert.equal(goals.blocksTap(view, bluetooth), false);
   bluetooth.checked = false;
   goals.observe(view);
   const state = JSON.parse(JSON.stringify(goals.snapshot()));

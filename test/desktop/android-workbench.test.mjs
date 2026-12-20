@@ -82,7 +82,7 @@ test('swipe revalidation rejects a changed target, window, overlay or touch endp
   overlay.controls.push({ ...overlay.controls[0], id: 'overlay', role: 'Button' });
   assert.throws(() => validate(overlay), /STALE_OBSERVATION/);
   overlay.controls[1].role = 'Dialog';
-  assert.throws(() => validate(overlay), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  assert.throws(() => validate(overlay), /STALE_OBSERVATION/);
 
   const endY = Math.round((2772 - 1) * swipe.to.y);
   const nearEdge = guardObservation('android:test', player(endY), swipe);
@@ -244,30 +244,20 @@ test('a stale screenshot after a confirmed tap preserves the successful action a
   assert.deepEqual(taps, ['comments']);
 });
 
-
-test('an imported V2 recording continues in an independent HTTP conversation and a stale tap appends no step', async t => {
+test('a conversation skill includes confirmed manual steps and excludes a stale tap', async t => {
   const { id, wb, api, phone, panel, preview, taps } = await previewFixture(t);
-  const original = JSON.stringify({ schemaVersion: 2, platform: 'android', steps: [
-    { inApp: 'example.feed', command: { action: 'check', id: 'comments' } },
-  ] });
-  const script = await wb.importScript('旧录制', original);
-  const flat = { platform: 'android', steps: [{ inApp: 'example.feed', action: 'check', id: 'comments' }] };
-  assert.deepEqual((await wb.exportScript(script)).script, flat);
-  const entry = await wb.scriptInfo(script);
-  await assert.rejects(wb.continueRecording(id, script, '"outdated"'), { message: 'PRECONDITION_FAILED' });
-  const copy = await wb.continueRecording(id, script, entry.revision);
-  assert.notEqual(copy.id, script);
+  await assert.rejects(api.json('/api/conversations', { method: 'POST', body: {
+    deviceId: id, sourceScriptId: '11111111-1111-4111-8111-111111111111', sourceScriptETag: '"v1"',
+  } }), { status: 400 });
+  const chat = await api.json('/api/conversations', { method: 'POST', body: { deviceId: id } });
   phone.view = panel;
-  const blocked = await wb.action(id, { action: 'tap', id: 'comments' }, preview.observationId, copy.id);
+  const blocked = await wb.action(id, { action: 'tap', id: 'comments' }, preview.observationId, chat.id);
   assert.equal(blocked.result.status, 'cancelled');
   assert.deepEqual(taps, []);
-  assert.deepEqual(await api.json('/api/conversations/' + copy.id + '/recording'), flat);
-  const ok = await wb.action(id, { action: 'tap', id: 'close' }, blocked.frame.observationId, copy.id);
+  assert.equal((await api.json('/api/conversations/' + chat.id)).recordedStepCount, 0);
+  const ok = await wb.action(id, { action: 'tap', id: 'close' }, blocked.frame.observationId, chat.id);
   assert.equal(ok.result.status, 'succeeded');
-  const continued = await api.json('/api/conversations/' + copy.id + '/recording');
-  assert.deepEqual(continued.steps.map(({ action, id }) => [action, id]), [['check','comments'], ['tap','close']]);
-  assert.equal((await compileScript(continued, 'android')).steps.length, 2);
-  assert.deepEqual((await wb.exportScript(script)).script, flat);
-  assert.equal((await wb.scriptInfo(script)).revision, entry.revision);
-  await assert.rejects(wb.importScript('未知版本', original.replace('"schemaVersion":2', '"schemaVersion":99')), /INVALID_REQUEST|INVALID_SCRIPT/);
+  const draft = await wb.draftSkill({ conversationId: chat.id, title: 'Close panel' });
+  assert.deepEqual(draft.steps.map(({ action, id }) => [action, id]), [['tap', 'close']]);
+  assert.deepEqual(draft.platforms, ['android']);
 });

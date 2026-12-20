@@ -3,10 +3,9 @@ import { mkdir, mkdtemp, rename, rm, symlink, unlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { skillFixtures } from '../../helpers/skill-fixtures.mjs';
 import { SkillCatalog } from '../../../dist/automation/workflows/catalog.js';
 
-const bundled = fileURLToPath(new URL('../../../examples/skills/', import.meta.url));
 const platforms = ['android', 'harmony', 'ios'];
 
 async function fixture(t) {
@@ -20,7 +19,7 @@ async function fixture(t) {
     await writeFile(file, JSON.stringify(skill));
     return file;
   };
-  return { root, directory, define, catalog: new SkillCatalog(directory, bundled) };
+  return { root, directory, define, catalog: new SkillCatalog(directory, skillFixtures) };
 }
 
 const ids = async (catalog, query, platform = 'android') =>
@@ -38,6 +37,24 @@ test('English and Chinese requests identify the intended workflow without matchi
     for (const query of ['', '蓝', '打开', '打开相册', '设置一个闹钟', '设置闹钟', '打开微信', 'please check the status',
       'bluetoothish', 'open camera', '打开手机', '查看开关状态', 'return to settings'])
       assert.deepEqual(await ids(catalog, query, platform), [], query);
+  }
+});
+
+test('phone operations stay specific to the request and compatible with the active phone', async t => {
+  const { catalog } = await fixture(t);
+  for (const platform of platforms) {
+    for (const [query, id] of [
+      ['回到手机桌面', 'home'], ['go home', 'home'], ['收起键盘', 'dismiss-keyboard'],
+      ['hide the keyboard', 'dismiss-keyboard'], ['show notifications', 'notifications'],
+      ['打开通知栏', 'notifications'], ['pull to refresh', 'pull-to-refresh'],
+    ]) assert.deepEqual(await ids(catalog, query, platform), ['omu.' + id + '@1'], query);
+    for (const query of ['打开搜索', 'search', '查看通知权限', '关闭应用', '打开相机'])
+      assert.deepEqual(await ids(catalog, query, platform), [], query);
+    assert.deepEqual(await ids(catalog, 'go back', platform), platform === 'ios' ? [] : ['omu.back@1']);
+    assert.deepEqual(await ids(catalog, 'open the app drawer', platform), platform === 'android' ? ['omu.app-drawer@1'] : []);
+    assert.deepEqual(await ids(catalog, '系统搜索', platform), platform === 'android' ? [] : ['omu.system-search@1']);
+    assert.deepEqual(await ids(catalog, '打开控制中心', platform), platform === 'ios' ?
+      ['omu.control-center@1', 'omu.control-center-button@1'] : ['omu.control-center@1']);
   }
 });
 
@@ -78,7 +95,7 @@ test('ranking is deterministic and only exposes bounded metadata without loading
   const listed = (await catalog.list()).find(s => s.id === 'demo.huge');
   assert.deepEqual(listed, { id: 'demo.huge', version: 1, title: 'a'.repeat(1000), platforms });
   for (const skill of await catalog.list())
-    assert.deepEqual(Object.keys(skill).sort(), ['id', 'platforms', 'title', 'version']);
+    assert.deepEqual(Object.keys(skill).sort(), ['id', ...(skill.parameters ? ['parameters'] : []), 'platforms', 'title', 'version']);
 });
 
 test('metadata is validated and no alternative fields are admitted by optional annotations', async t => {

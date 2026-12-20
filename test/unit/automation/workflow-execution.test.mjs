@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import { SkillCatalog } from '../../../dist/automation/workflows/catalog.js';
-import { bundledSkills } from '../../../dist/paths.js';
+import { skillFixtures } from '../../helpers/skill-fixtures.mjs';
 import { RunResults } from '../../../dist/service/runs/results.js';
 import { conversationSkills } from '../../../dist/service/runs/workflows.js';
 
@@ -59,8 +60,100 @@ function fixture({ platform = 'android', remaining = 1000, record = true } = {})
   return { state, skills, run, device, controller, writes, events, progress, saved };
 }
 
+test('chat verifies the bundled Home workflow on each phone without recording a launcher-specific check', async () => {
+  const catalog = new SkillCatalog(join(skillFixtures, 'missing'), skillFixtures);
+  for (const platform of ['android', 'ios', 'harmony']) {
+    const f = fixture({ platform });
+    f.state.discover = query => catalog.discover(platform, query);
+    f.state.resolve = item => catalog.resolve(item.id, item.version, platform, item.fingerprint);
+    let app = view.app;
+    const launcher = 'example.launcher';
+    f.device.snapshot = async () => ({ ...view, app, controls: [{
+      id: 'icon', role: 'Button', labels: ['Calendar'], enabled: true, bounds: { x: 10, y: 10, width: 20, height: 20 },
+    }] });
+    f.device.goHome = async () => {
+      f.writes.push('home');
+      app = launcher;
+      return app;
+    };
+    f.device.foregroundApp = async () => app;
+    const observations = [];
+    const decide = async (messages, _tools, _deadline, count) => {
+      count();
+      const obs = JSON.parse(messages.at(-1).content);
+      observations.push(obs);
+      const [name, args] = observations.length === 1 ? ['run_skill', { skillId: 'omu.home', skillVersion: 1 }] :
+        observations.length === 2 ? ['finish', { evidence: 'lastSkill', message: '已回到桌面。' }] :
+          ['ask_user', { message: '请检查桌面。' }];
+      return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: obs.observationId,
+        function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) } }] };
+    };
+    const result = await runConversation(f.device, platform + ':phone', platform, [{ user: '回到桌面' }],
+      decide, signal, async step => f.saved.push(step), () => {}, () => true, undefined, false, undefined, undefined, f.skills);
+    assert.equal(result.status, 'succeeded', result.reason);
+    const [first, next] = observations;
+    assert.ok(first.skills.some(skill => skill.id === 'omu.home' && skill.version === 1));
+    assert.equal(next.app, launcher);
+    assert.deepEqual(next.taskProgress.remaining, []);
+    assert.deepEqual(next.lastSkill, { id: 'omu.home', version: 1, status: 'succeeded', steps: 1 });
+    assert.deepEqual(f.writes, ['home']);
+    assert.deepEqual(f.saved, [{ action: 'goHome' }]);
+  }
+});
+
+test('a Home action followed by other workflow actions does not attest the final foreground', async () => {
+  const f = fixture();
+  f.state.resolve = async () => ({ steps: [{ action: 'goHome' }, tap] });
+  f.device.goHome = f.device.foregroundApp = async () => 'example.launcher';
+  assert.deepEqual(await f.run(), { steps: 2 });
+});
+
+test('bundled gestures use the intended edge or content area and never tap a control', async () => {
+  const catalog = new SkillCatalog(join(skillFixtures, 'missing'), skillFixtures);
+  for (const platform of ['android', 'ios', 'harmony']) {
+    const f = fixture({ platform });
+    f.state.resolve = item => catalog.resolve(item.id, item.version, platform, item.fingerprint);
+    f.device.goHome = async () => { f.writes.push('home'); return view.app; };
+    f.device.foregroundApp = async () => view.app;
+    f.device.back = async () => f.writes.push('back');
+    f.device.dismissKeyboard = async () => f.writes.push('hide');
+    f.device.perform = async step => f.writes.push(step);
+    async function perform(query, id) {
+      const [skill] = await catalog.discover(platform, query);
+      assert.equal(skill?.id, 'omu.' + id, platform + ' ' + query);
+      f.writes.length = f.saved.length = 0;
+      const receipt = await f.run(skill);
+      assert.equal(receipt.needsScreen, id === 'dismiss-keyboard' ? undefined : true);
+      return f.writes;
+    }
+
+    assert.deepEqual(await perform('收起键盘', 'dismiss-keyboard'), ['hide']);
+    if (platform !== 'ios') assert.deepEqual(await perform('返回上一页', 'back'), ['back']);
+    for (const [query, id, edge, direction, viaHome] of [
+      ['打开通知中心', 'notifications', 'left', 'down'],
+      ['打开控制中心', 'control-center', 'right', 'down'],
+      ['下拉刷新', 'pull-to-refresh', 'content', 'down'],
+      platform === 'android' ? ['打开应用抽屉', 'app-drawer', 'content', 'up', true] :
+        ['打开桌面搜索', 'system-search', 'content', 'down', true],
+      ...(platform === 'ios' ? [['底边上滑控制中心', 'control-center-button', 'bottom', 'up']] : []),
+    ]) {
+      const writes = await perform(query, id);
+      const swipe = writes.at(-1);
+      assert.equal(swipe.kind, 'swipe');
+      assert.deepEqual(writes.slice(0, -1), viaHome ? ['home'] : []);
+      assert.equal(swipe.from.x, swipe.to.x);
+      assert.ok(direction === 'up' ? swipe.to.y < swipe.from.y : swipe.to.y > swipe.from.y);
+      if (edge === 'left') assert.ok(swipe.from.y === 0 && swipe.from.x < 0.3);
+      if (edge === 'right') assert.ok(swipe.from.y === 0 && swipe.from.x > 0.7);
+      if (edge === 'bottom') assert.equal(swipe.from.y, 1);
+      if (edge === 'content') assert.ok(swipe.from.y > 0.1 && swipe.from.y < 0.9);
+      assert.deepEqual(f.saved.map(s => s.action), viaHome ? ['goHome', 'swipe'] : ['swipe']);
+    }
+  }
+});
+
 test('bundled Bluetooth runs in the chat session and replays between ordinary guards with Bluetooth off', async () => {
-  const catalog = new SkillCatalog(join(bundledSkills, 'missing'), bundledSkills);
+  const catalog = new SkillCatalog(join(skillFixtures, 'missing'), skillFixtures);
   for (const platform of ['android', 'ios', 'harmony']) {
     const f = fixture({ platform });
     let resolutions = 0;

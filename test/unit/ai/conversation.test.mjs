@@ -624,6 +624,27 @@ test('a late toolbar icon is offered ahead of layout wrappers', async () => {
   );
 });
 
+test('a messaging task can tap an unlabeled search icon using screen coordinates', async () => {
+  const device = phone();
+  device.view.app = 'com.tencent.mm';
+  const screen = await sharp(await frame('#eeeeee')).composite([{ input: Buffer.from(
+    '<svg width="200" height="400"><circle cx="177" cy="37" r="9" fill="none" stroke="black" stroke-width="3"/><path d="M184 44 L193 53" stroke="black" stroke-width="3"/></svg>'
+  ) }]).png().toBuffer();
+  device.screenshot = async () => screen;
+  const taps = [];
+  device.perform = async (step, view) => {
+    taps.push(step.kind);
+    view.controls = [{ ...control('search_box', 'TextInput'), editable: true }];
+  };
+  const { records } = await run(device, (obs, tools) => {
+    if (taps.length || obs.lastBlocker) return ['ask_user', { message: '搜索框已打开' }];
+    if (tools.includes('tap_visual')) return ['tap_visual', { x: 0.9, y: 0.1, label: '搜索' }];
+    return ['inspect_screen', {}];
+  }, true, { user: '打开微信，给 ricl 发消息，说你好' });
+  assert.deepEqual(taps, ['tap']);
+  assert.equal(records[0].action, 'tapImage');
+});
+
 test('an unclear visual tap can recover a native target beyond the control limit', async () => {
   const controls = Array.from({ length: 1000 }, (_, i) => control('icon' + i, 'Image'));
   controls.push(control('search', 'Image', { x: 160, y: 20, width: 40, height: 40 }));

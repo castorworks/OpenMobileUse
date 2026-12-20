@@ -1,10 +1,24 @@
-import { canUseDevice, requireDevice } from '../../storage/api-data.js';
+import { ApiError, canUseDevice, hasPermission, requireDevice, requirePermission, type Grant } from '../../storage/api-data.js';
 import { byId, paginate } from '../pagination.js';
 import type { RunService } from '../../service/runs/service.js';
 import type { Handler } from './types.js';
 
 export function deviceRoutes(runs: RunService): Record<string, Handler> {
+  const settings = (grant: Grant) => ({
+    ...runs.antiIdle.settings(id => canUseDevice(grant, id)),
+    canEdit: hasPermission(grant, 'devices:control'),
+    canEditGlobal: hasPermission(grant, 'devices:control') && grant.devices.includes('*'),
+  });
   return {
+    getAntiIdle: ({ grant, send }) => send(200, settings(grant!)),
+    setAntiIdle({ grant, body, send }) {
+      requirePermission(grant!, 'devices:read');
+      const { deviceId, mode } = body as { deviceId?: string; mode: 'inherit' | 'on' | 'off' };
+      if (deviceId) requireDevice(grant!, deviceId);
+      else if (!grant!.devices.includes('*')) throw new ApiError(403, 'FORBIDDEN');
+      runs.antiIdle.set(mode, deviceId);
+      send(200, settings(grant!));
+    },
     async listDevices({ grant, parameters, send }) {
       const items = (await runs.listDevices(parameters.refresh === true)).filter((item) => canUseDevice(grant!, item.id));
       send(200, paginate(items, parameters, 'devices', byId, true));

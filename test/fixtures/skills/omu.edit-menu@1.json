@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.edit-menu",
+  "version": 1,
+  "title": "Choose a visible text editing command",
+  "description": "在已打开的文字编辑菜单中选择全选、复制、剪切或粘贴。 Choose selectAll, copy, cut or paste in an already visible text editing menu.",
+  "keywords": ["编辑菜单", "全选", "复制", "剪切", "粘贴", "text editing menu", "select all", "copy", "cut", "paste"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "command": { "type": "string", "maxLength": 9 }
+  },
+  "steps": [
+    { "action": "editMenu", "commandName": { "param": "command" } }
+  ]
+}

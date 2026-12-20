@@ -221,7 +221,7 @@ test('CLI discovery uses server IDs and coordinate actions carry the capture tok
   assert.equal(submissions, 1);
 });
 
-test('CLI capture and recording are downloaded to local paths', async (t) => {
+test('CLI downloads captures and builds portable skill files locally from confirmed steps', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'omu-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let kind;
@@ -266,9 +266,12 @@ test('CLI capture and recording are downloaded to local paths', async (t) => {
     env, '--lang=zh-CN', 'chat', '--device', deviceId, '--message', 'Confirm Settings', '--model-profile', 'local', '--vision', '--output', output,
   )).stdout);
   assert.equal(chat.stepCount, 1);
-  assert.equal(chat.recordingFile, output);
+  assert.equal(chat.skillFile, output);
   assert.deepEqual(chat.events, [{ name: 'Read screen', status: 'observed' }]);
-  assert.deepEqual(JSON.parse(await readFile(output, 'utf8')), recording);
+  const skill = JSON.parse(await readFile(output, 'utf8'));
+  assert.match(skill.id, /^mobile-[a-f0-9]{8}$/);
+  assert.deepEqual(skill, { schemaVersion: 1, id: skill.id, version: 1, title: '录制',
+    platforms: [recording.platform], steps: recording.steps });
 });
 
 test('an interrupted CLI retries submission by key and waits for the cancellation terminal state', async (t) => {

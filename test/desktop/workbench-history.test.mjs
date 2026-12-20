@@ -78,6 +78,71 @@ test('Legacy replies do not imply success when the service has no turn endpoint'
   assert.equal(turns[1].status, 'needs_review');
 });
 
+test('Conversations page through the library and rename or delete with a fresh revision', async t => {
+  const calls = [];
+  const summary = (id, title, extra = {}) => ({
+    id, deviceId: 'phone', title, createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-02T00:00:00Z',
+    lastTurn: 1, messageCount: 2, recordedStepCount: 3, ...extra,
+  });
+  const api = new ApiClient({
+    baseURL: 'https://service.example', token: 'token', fetch: async (url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : undefined;
+      calls.push({ method: options.method ?? 'GET', path: url.pathname + url.search,
+        headers: options.headers, body });
+      if (url.pathname === '/api/conversations' && !url.searchParams.has('cursor'))
+        return Response.json({ items: [summary('first', 'First')], nextCursor: 'page-2' });
+      if (url.pathname === '/api/conversations' && url.searchParams.get('cursor') === 'page-2')
+        return Response.json({ items: [summary('second', 'Second')], nextCursor: undefined });
+      if (url.pathname === '/api/conversations/first' && (options.method ?? 'GET') === 'GET')
+        return Response.json({ id: 'first', deviceId: 'phone' }, { headers: { ETag: '"first-1"' } });
+      if (url.pathname === '/api/conversations/first' && options.method === 'PATCH')
+        return Response.json(summary('first', body.title), { headers: { ETag: '"first-2"' } });
+      if (url.pathname === '/api/conversations/first' && options.method === 'DELETE')
+        return new Response(null, { status: 204 });
+      return Response.json({ code: 'UNKNOWN_CONVERSATION' }, { status: 404 });
+    },
+  });
+  const bench = new Workbench(() => {}, { api });
+  t.after(() => bench.shutdown());
+
+  const first = await bench.library('phone');
+  assert.equal(first.items[0].updated, '2026-01-02T00:00:00Z');
+  assert.equal(first.items[0].stepCount, 3);
+  assert.equal(first.nextCursor, 'page-2');
+  const second = await bench.library('phone', 'page-2');
+  assert.equal(second.items[0].id, 'second');
+  assert.equal(second.nextCursor, undefined);
+
+  await assert.rejects(bench.renameConversation('phone', 'first', '   '), /INVALID_TITLE/);
+  await assert.rejects(bench.renameConversation('phone', 'first', 'x'.repeat(101)), /INVALID_TITLE/);
+  await assert.rejects(bench.renameConversation('phone', 'first', 42), /INVALID_TITLE/);
+  assert.equal(calls.length, 2);
+
+  const renamed = await bench.renameConversation('phone', 'first', '  Renamed  ');
+  assert.equal(renamed.title, 'Renamed');
+  assert.equal(renamed.stepCount, 3);
+  assert.equal(renamed.revision, '"first-2"');
+  const patch = calls.at(-1);
+  assert.equal(patch.method, 'PATCH');
+  assert.equal(patch.headers.get('If-Match'), '"first-1"');
+  assert.deepEqual(patch.body, { title: 'Renamed' });
+
+  const deleted = await bench.deleteConversation('phone', 'first');
+  assert.deepEqual(deleted, { id: 'first' });
+  const remove = calls.at(-1);
+  assert.equal(remove.method, 'DELETE');
+  assert.equal(remove.headers.get('If-Match'), '"first-1"');
+
+  const foreign = new ApiClient({
+    baseURL: 'https://service.example', token: 'token',
+    fetch: async () => Response.json({ id: 'first', deviceId: 'other' }, { headers: { ETag: '"other-1"' } }),
+  });
+  const other = new Workbench(() => {}, { api: foreign });
+  t.after(() => other.shutdown());
+  await assert.rejects(other.renameConversation('phone', 'first', 'Renamed'), /UNKNOWN_CONVERSATION/);
+  await assert.rejects(other.deleteConversation('phone', 'first'), /UNKNOWN_CONVERSATION/);
+});
+
 test('History uses bounded run summaries and requests no run payloads until a row opens', async t => {
   const { bench, paths } = fixture(t, url => {
     const current = url.searchParams.get('activeOnly') === 'true';

@@ -296,6 +296,39 @@ test('One open preview accepts taps, swipes and Back with portable conversation 
   await stream.close();
 });
 
+test('standalone manual skill taps use native targets before dispatch without saving a recording', async t => {
+  const { api, id, phone, connect, data, client } = await interactive(t);
+  const stream = await connect();
+  const target = {
+    id: 'search.icon', labels: ['Search'], role: 'Button', enabled: true, clickable: true, editable: false,
+    secret: false, focused: false, bounds: { x: 240, y: 1400, width: 100, height: 100 },
+  };
+  phone.view.controls.push(target);
+  phone.beforeDispatch = () => { phone.view.controls = []; };
+  const command = liveStep(id, await stream.next(), tap, { recordSkill: true });
+  const key = randomUUID();
+  const accepted = await api.submitRun(command, { idempotencyKey: key });
+  const run = await api.waitRun(accepted.id, { intervalMs: 10, signal: AbortSignal.timeout(5000) });
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.deepEqual(run.result.skillStep, { action: 'tap', inApp: 'example.app', id: 'search.icon', role: 'Button',
+    reading: { label: 'Search' } });
+  assert.deepEqual(run.artifacts, []);
+  assert.equal((await api.submitRun(command, { idempotencyKey: key })).id, accepted.id);
+  assert.equal(phone.actions.length, 1);
+  assert.equal(phone.actions[0].kind, 'tap');
+  const row = data.db.prepare('SELECT request,job,result FROM service_runs WHERE id=?').get(accepted.id);
+  assert.doesNotMatch(JSON.stringify(row), /search.icon|skillStep|livePreview/);
+  const limited = client(data.issueToken('desktop-local', ['runs:read'], [id]).token);
+  assert.equal((await limited.getRun(accepted.id)).result.skillStep, undefined);
+  assert.equal((await api.getRun(accepted.id)).result.skillStep.id, 'search.icon');
+  const held = await api.submitRun(liveStep(id, await stream.next(), { ...tap, action: 'longPress' }, { recordSkill: true }));
+  const long = await api.waitRun(held.id, { intervalMs: 10, signal: AbortSignal.timeout(5000) });
+  assert.equal(long.status, 'succeeded', long.reason);
+  assert.equal(long.result.skillStep.action, 'longPress');
+  assert.equal(phone.actions.length, 2);
+  await stream.close();
+});
+
 test('Live gesture credentials are bound to the device, token, delivered frames and open connection', async t => {
   const { api, id, phone, connect, data, client, drivers, target, stopped } = await interactive(t);
   const other = { ...target, id: 'different-phone', model: 'Other' };

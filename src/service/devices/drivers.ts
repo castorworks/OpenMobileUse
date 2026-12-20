@@ -20,6 +20,7 @@ import { androidPreview } from './android-preview.js';
 import { androidTouchView } from './android-touch.js';
 import { harmonyPreview } from './harmony-preview.js';
 import { iosPreview } from './ios-preview.js';
+import { keepAwake } from './keep-awake.js';
 import type { BindPreviewTouch, PreviewFrame } from './live-preview.js';
 
 export const servicePlatforms: readonly Platform[] = ['android', 'harmony', 'ios'];
@@ -35,6 +36,7 @@ export type DriverSession = {
 };
 
 export interface ServiceDrivers {
+  keepAwake?: typeof keepAwake;
   preview?(target: Target, signal: AbortSignal, stillOnly: boolean, bind?: BindPreviewTouch): AsyncIterable<PreviewFrame>;
   touchView?(target: Target, signal: AbortSignal): Promise<View>;
   discover(platform: Platform): Promise<ConnectedTarget[]>;
@@ -202,6 +204,7 @@ async function identify(target: Target): Promise<ConnectedTarget> {
 }
 
 export class NativeServiceDrivers implements ServiceDrivers {
+  readonly keepAwake = keepAwake;
   private readonly mode: 'external' | 'managed';
   private readonly external: string;
   private readonly environment: NodeJS.ProcessEnv;

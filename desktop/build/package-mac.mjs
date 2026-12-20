@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import {
-  cp,
   copyFile,
   mkdir,
   mkdtemp,
@@ -12,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { copyDesktopRuntime } from './copy-runtime.mjs';
+import { copyDesktopRuntime, copyServiceRuntime } from './copy-runtime.mjs';
 
 if (process.platform !== 'darwin') throw Error('Build the Mac desktop app on macOS.');
 const project = fileURLToPath(new URL('../../', import.meta.url));
@@ -61,7 +60,7 @@ try {
   await writeFile(join(appDir, 'package.json'), JSON.stringify({ ...pkg, main: 'desktop/main.cjs' }));
   await copyFile(join(project, 'package-lock.json'), join(appDir, 'package-lock.json'));
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', appDir]);
-  for (const name of ['dist', 'examples']) await cp(join(project, name), join(appDir, name), { recursive: true });
+  await copyServiceRuntime(project, appDir);
   const appBrand = join(appDir, 'docs', 'brand');
   await mkdir(appBrand, { recursive: true });
   for (const name of [iconName, 'open-mobile-use-wordmark.png'])

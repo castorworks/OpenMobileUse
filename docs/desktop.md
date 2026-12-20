@@ -12,11 +12,17 @@ For older services without an idle shutdown endpoint, the workbench verifies the
 
 1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.
 2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. Reply in the same chat when the model asks a question, or select **Stop** while a task is running.
-3. Select **Scripts** on the left to open **Scripts and skills**, import a script JSON file, or run a saved script or skill.
+3. Select **Skills** → **Record skill** and operate the phone preview. You can also create a blank skill, import a file or select **Create skill** above a conversation.
 
-Chat can [select workflows automatically](skills.md#use-a-workflow-in-chat). Try “Check Bluetooth and return to Settings” or “Run my script 'Morning check'” for a saved recording. Execution details show which workflow ran.
+Chat can [select installed workflows automatically](skills.md#use-a-workflow-in-chat). Try “Run my script 'Morning check'” for a saved recording. Execution details show which workflow ran.
 
 If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed.
+
+## Keep screens on
+
+Turn on **Keep screens on** below the device list to prevent idle sleep and automatic locking on connected Android and HarmonyOS phones, including newly connected ones. The default is off. Select a phone and choose **On for this device**, **Off for this device** or **Use default**. A device override takes priority even when you change the default.
+
+The service saves these settings across restarts. They apply while the service is running, even after you close the workbench. Keeping a screen on uses more power and can leave an unlocked phone accessible. Turn it off when finished. If the screen is already off, light it and unlock the phone yourself. The service does not enter credentials, tap the screen, record a step or rewrite the phone's timeout. For iPhone, configure Auto-Lock on the phone.
 
 ## Live device screen
 
@@ -32,7 +38,7 @@ Native touch requires the `devices:control` permission on a custom service. The 
 
 Select **Pause for controls** to enter text, pick a specific control or check a still image. After using the phone directly, select **Refresh screen** to update the paused image. Select **Resume live** to return to the stream. Taking over a task or reviewing unconfirmed actions pauses the stream automatically. With older services, use the paused controls or manual refresh.
 
-With manual recording enabled, the workbench saves completed taps and straight swipes to the current chat when it can identify the foreground app and display. A drag replays from its start to its end. The script format does not represent long presses or arbitrary paths. The phone can act even if a recording fails. Verify the result on screen before repeating an action. Live frames stay out of run artifacts, model input and scripts. Initial device selection, tasks and manual refreshes still save their usual captures.
+With manual recording enabled in chat, the workbench saves completed taps and straight swipes to that chat when it can identify the foreground app and display. Use **Record skill** in **Skills** to capture a long press. The phone can act even if a recording fails. Verify the result before repeating an action. Live video frames stay out of run artifacts. Initial device selection, paused controls and manual refreshes still use captures.
 
 ## Workbench settings
 
@@ -63,7 +69,9 @@ When closing the comments panel in Douyin, the service taps once inside the butt
 
 Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Add manual actions to this chat recording** to append confirmed manual actions to the selected chat.
 
-Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire. Missing status on older services appears as unknown.
+Chat history shows the conversations bound to the selected device. Search by title, load more conversations, rename a conversation, or delete it and its messages when no task is running in that conversation. A new chat is created with its first message; switch to **New chat** to start another one.
+
+Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire or are pruned from the service’s per-device run ring buffer. Missing status on older services appears as unknown.
 
 ### Taking over and continuing a task
 
@@ -99,25 +107,26 @@ Selecting a device, running diagnostics, refreshing the preview and observation-
 
 If the phone requests a PIN, pattern, or biometric check, complete it on the phone and select **Refresh screen**. Follow the same steps for a locked iPhone or when an older service cannot identify the lock type. If a sensitive screen appears, use the phone to navigate away from it before refreshing. If a chat paused for your help, reply “continue” in that chat.
 
-### Recording
+## Skill studio
 
-The service saves conversations and confirmed steps. A recording can hold up to 1,000 steps, including text entered into ordinary input fields. Select **New chat** to record the next task separately. When ready, select **Save recording to script library** to create a copy of the confirmed steps from the current chat that you can edit and manage independently.
+### Record on the phone preview
 
-When upgrading from an older workbench, you can import existing script JSON files into the service. Conversation files saved locally by the older workbench remain in their original directory. New conversations created through the service are available when you switch devices in the workbench.
+1. Select a device and choose **Skills** → **Record skill**. No chat or model is required. Taps, long presses, drags, wheel swipes and Back appear after device confirmation. Only actions sent through the workbench are captured. Drags replay in a straight line. Long presses run on mouse release.
+2. Focus a field on the phone and select **Replace text** or **Append text**. The panel also lets you go home, dismiss the keyboard or launch an app by ID. Add replay conditions with **Wait for label** or **Check result**. Use **Pause for controls** and select a unique control to wait for it or check its value or toggle state.
+3. **Pause** lets you adjust the phone without recording. Switching devices, leaving Skills or disconnecting pauses recording. Return to the same device to resume. Undo removes the last recorded action and leaves the phone as it is. **Start over** clears this recording.
+4. **Organize steps** turns a launcher tap into an app launch after a confirmed app change. It combines continuous edits to one field and replaces repeated swipes with a list search when the list and target row are identifiable. Turn it off to restore the original actions. Idle time is omitted. Playback waits for recorded targets. Explicit wait steps can specify appearance, disappearance and a timeout.
+5. Choose **Finish and edit**. If you typed a query, tapped a matching result and checked the same title, the editor can link all three exact matches to a single `query` argument. Text selectors must identify a unique target on replay. Canceling the editor returns to the paused recording.
 
-To continue recording an existing script, import the original recording into the script library and select a device on the same phone platform. Open **Manage** and select **Continue recording in a new chat**. The service copies the recorded steps, then appends newly confirmed actions to the new chat. You can still export and replay the original recording.
+The recorder resolves each tap against native controls before dispatch. When no unique selector is available, it tries local OCR, a small image patch and finally relative coordinates with screen checks. Review coordinate steps for sensitivity to changes in layout, orientation and resolution.
 
-## Script library
+### Edit, debug and export
 
-The library shows service-provided scripts, imported JSON files, and copies of saved recordings. Search, import, or export scripts, and use **Manage** to rename or archive your own scripts. To restore an archived script, select **Show archived scripts** and open the script's management menu.
+1. Select **Create skill** above a conversation to load confirmed steps, including manual actions you chose to include. In **Skills** you can also start a new skill or import a skill JSON file or ZIP package.
+2. Enter a name, ID, version, purpose and target platforms. Add, reorder or remove steps. Expand **View step data** to check apps, selectors, original values and image fragments. Each file can contain up to 1,000 steps.
+3. Switch **Fixed text** to **API parameter** for variable inputs. Name each parameter, for example `query`. The same name uses the same value throughout. Preview the request and check titles, literal values, screen checks and images before sharing. Only the selected values are replaced.
+4. Export **API JSON**. An external client reads the file as an object and passes it as [`input.skill` to `POST /api/runs`](api-design.md#run-a-skill-file). **Agent skill ZIP** also includes `SKILL.md`, `assets/skill.json` and a standalone Node.js runner in `scripts/run.mjs`. The workbench reads only the skill JSON on import.
+5. Use **Single step**, **Next step**, **Run from here** or **Test all** in the editor. These operate the selected device from its current screen. Restore the expected starting state first. The editor requests only the arguments used by the selected steps and marks failures at their original step numbers. You can also choose **Keep in window**, then **This window** and **Test run**.
 
-When the service provides [skills](skills.md), each **Skill** row shows its ID, version, and supported phone platforms. Search by name, skill ID, or version such as `v2`. If several versions share an ID, select a compatible device and choose **Run** on the row for the exact version you want. The service host manages skill definitions. Renaming, continuing a recording, and archiving apply only to scripts. Older services without a skills list still show their scripts.
+**Skills** opens on **This window**, which starts empty. Creating and importing skills keeps them in this window. Export before closing or switching services. Conversations and their confirmed actions stay on the service until you delete them; run details follow the per-device run retention. Select **Installed** to fetch manually installed [host workflows](skills.md).
 
-For skills that need inputs, select **Run**, enter the requested values, check the target device and select **Run** in the dialog. Cancelling clears the form. Submitted values appear in the service’s run history, so leave out passwords and other secrets.
-
-Return the device to the screen the task expects at the start, then select **Run** on a compatible device to replay it directly through the service. Replay stops at the step where the foreground app, a control, or a required reading differs from the recording.
-
-- Steps recorded with screenshot targeting find their targets again in the current screenshot. Replay stops if the target disappears or cannot be identified uniquely.
-- Steps recorded using on-screen text locate the text again with local recognition on the service host. These recordings work on Windows and macOS. Recognition results can differ between hosts, and replay stops at the affected step when text is missing or duplicated.
-- Recordings replay on compatible devices on the same mobile platform. iPhone recordings require a macOS host connected to the device.
-- The workbench, CLI, and HTTP API share the same script JSON format. Existing V2 recordings can be imported or replayed directly, and exports use the unified flat format. The service can distinguish repeated Android controls by their containing cards and replay recorded steps such as pausing video, returning to the home screen, and verifying search results. [Script format](cli.md#scripts-and-conditional-waits)
+Windows and macOS use the same file format for compatible phones. iPhones require a macOS host.

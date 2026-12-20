@@ -57,3 +57,18 @@ test('screen text must still be unique across all OCR lines before dispatching',
     { message: 'SCREEN_TEXT_NOT_UNIQUE_OR_MISSING' },
   );
 });
+
+test('local OCR splits an adjoining white field and a coloured button into separate targets', async () => {
+  const png = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300">
+    <rect width="100%" height="100%" fill="#eeeeee"/>
+    <rect x="30" y="100" width="360" height="66" rx="6" fill="white"/>
+    <rect x="425" y="100" width="150" height="66" rx="6" fill="#07c160"/>
+    <g font-family="Arial, sans-serif" font-size="32">
+      <text x="56" y="145">Hello</text>
+      <text x="450" y="145" fill="white">SEND</text>
+    </g>
+  </svg>`)).png().toBuffer();
+  const lines = await recognizePortableText(png, { width, height }, AbortSignal.timeout(15_000));
+  assert.ok(lines.some(l => l.text === 'Hello' && l.x < .66 && l.confidence >= .5), JSON.stringify(lines));
+  assert.ok(lines.some(l => l.text === 'SEND' && l.x > .7 && l.confidence >= .5), JSON.stringify(lines));
+});

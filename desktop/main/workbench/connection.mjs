@@ -318,6 +318,7 @@ export class WorkbenchConnection {
     this.connection('online');
     const unavailable = capabilities.drivers.filter((driver) => !driver.available);
     return {
+      supportsAntiIdle: capabilities.antiIdle === true,
       devices: rows.map((row) => ({ ...row, model: row.name, available: row.state === 'available' })),
       unavailable: unavailable.map((driver) => driver.platform),
       scanErrors: Object.fromEntries(unavailable.map((driver) => [driver.platform, driver.code || 'TOOL_NOT_FOUND'])),

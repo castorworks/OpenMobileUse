@@ -53,7 +53,7 @@ test('system back on a video tolerates its ticking clock and checks the page bef
     view([tick, search], 'example.other'),
   ]) await assert.rejects(execute(original), /STALE_OBSERVATION/);
   next = view([tick, search, control('confirm', { role: 'Dialog' })]);
-  await assert.rejects(execute(original), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  await assert.rejects(execute(original), /STALE_OBSERVATION/);
   // A timestamp on a button or a list entry can identify the user's selected item.
   for (const attributes of [{ clickable: true }, { bounds: search.bounds }]) {
     next = view([{ ...tick, ...attributes }, search]);

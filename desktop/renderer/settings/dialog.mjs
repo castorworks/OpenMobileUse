@@ -197,6 +197,7 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
       if (changed) {
         states.clear();
         ui.devices = [];
+        deviceList.antiIdle.connect(false);
         ui.selected = '';
         ui.androidSetup = null;
         resetScripts();

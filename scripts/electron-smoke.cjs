@@ -15,11 +15,14 @@ async function smoke() {
   const acknowledged = [];
   const gestures = [];
   const touches = [];
+  const renamed = [];
+  const deleted = [];
   const firstTap = Promise.withResolvers();
   const firstDown = Promise.withResolvers();
   const size = { width: 320, height: 640 };
   let liveId;
   let scans = 0, captures = 0;
+  let awake = false, override = 'inherit';
   let service = {
     endpoint: 'https://example.com/v1', model: 'model-a', hasKey: true, allowImages: false,
     modelFromEnv: false, imagesFromEnv: false, contextFromEnv: false, profilesFromEnv: false,
@@ -66,10 +69,20 @@ async function smoke() {
     assertLocalHost() {},
     devices: () => ({
       devices: scans++ ? [{ id: 'phone', model: 'Fixture', available: true, platform: 'harmony' }] : [],
+      supportsAntiIdle: scans > 1,
       unavailable: [], modelProfiles: modelProfiles(),
     }),
+    antiIdle(change) {
+      if (change?.deviceId) {
+        assert.equal(change.deviceId, 'phone');
+        override = change.mode;
+      } else if (change) awake = change.mode === 'on';
+      const enabled = override === 'inherit' ? awake : override === 'on';
+      return { enabled: awake, canEdit: true, canEditGlobal: true,
+        devices: [{ id: 'phone', mode: override, status: enabled ? 'active' : 'off' }] };
+    },
     history: () => ({ history: [
-      { id: 'script', mode: 'script', title: 'Example', status: 'succeeded', summaryOnly: true },
+      { id: 'script', mode: 'script', title: 'Example', status: 'succeeded', summaryOnly: true, started: '2025-01-01T00:00:00Z' },
     ] }),
     livePreview(device, streamId, stillOnly) {
       if (!device) {
@@ -83,13 +96,17 @@ async function smoke() {
       liveId = streamId;
       sendPicture(40);
     },
-    async liveAction(device, streamId, step, width, height, chatId, revision, displayedFrame) {
+    async liveAction(device, streamId, step, width, height, chatId, revision, displayedFrame, recordSkill) {
       assert.equal(device, 'phone');
       assert.equal(streamId, liveId);
       assert.deepEqual({ width, height }, size);
       assert.equal(chatId, undefined);
       assert.equal(revision, undefined);
-      assert.equal(displayedFrame, gestures.length === 0 ? 1 : 2);
+      if (recordSkill) {
+        assert.equal(step.action, 'tap');
+        return { result: { status: 'succeeded', skillStep: { action: 'tap', id: 'search', inApp: 'demo.app' } } };
+      }
+      if (gestures.length < 5) assert.equal(displayedFrame, gestures.length === 0 ? 1 : 2);
       gestures.push(step);
       if (gestures.length === 1) await firstTap.promise;
       return { result: { action: step.action, status: 'succeeded' } };
@@ -113,25 +130,45 @@ async function smoke() {
     },
     action(...args) {
       assert.equal(args[0], 'phone');
+      if (args[5] === true) {
+        assert.deepEqual(args.slice(1, 5), [{ action: 'input', text: 'Pattern', replace: true }, undefined, undefined, undefined]);
+        return { result: { status: 'succeeded', skillStep: { ...args[1], id: 'query', inApp: 'demo.app' } } };
+      }
       assert.deepEqual(args[1], { action: 'ensureDeviceReady' });
       assert.ok(args.slice(2).every(arg => arg === undefined));
       return { result: { action: 'ensureDeviceReady', status: 'succeeded' }, frame: frame() };
     },
-    library: () => [{ id: 'chat', title: 'Fixture', stepCount: 0 }],
+    library: () => ({ items: [{ id: 'chat', title: 'Fixture', stepCount: 2 }], nextCursor: undefined }),
+    renameConversation(...args) {
+      renamed.push(args);
+      return { id: 'chat', title: args[2], stepCount: 2, revision: '2' };
+    },
+    deleteConversation(...args) {
+      deleted.push(args);
+      return { id: args[1] };
+    },
     conversation(...args) {
       const turn = args[2] ? 1 : 2;
       return {
-        id: 'chat', revision: '1', nextCursor: turn === 2 ? 'older' : undefined, turns: [
+        id: 'chat', title: 'Fixture', recordingId: 'chat', stepCount: 2, revision: '1', nextCursor: turn === 2 ? 'older' : undefined, turns: [
           { turn, runId: 'chat-' + turn, user: 'Read screen', assistant: 'Paused', status: 'needs_review',
             reason: turn === 2 ? 'INPUT_NOT_VERIFIED' : 'SWIPE_NOT_DISPATCHED', replyRequested: false },
         ],
       };
     },
-    scripts(...args) {
-      assert.deepEqual(args, [false, true]);
-      const skill = { source: 'skill', id: 'connect.wifi', title: 'Network settings' };
+    draftSkill(source) {
+      assert.deepEqual(source, { conversationId: 'chat', title: 'Fixture' });
+      return { schemaVersion: 1, id: 'mobile-test', title: 'Search', version: 1, platforms: ['harmony'],
+        steps: [{ action: 'input', text: 'private example' }, { action: 'goHome' }] };
+    },
+    validateSkill(skill) {
+      assert.deepEqual(skill.parameters, { term: { type: 'string', maxLength: 200 } });
+      assert.deepEqual(skill.steps, [{ action: 'input', text: { param: 'term' } }]);
+      assert.ok(!JSON.stringify(skill).includes('private example'));
+    },
+    skills() {
+      const skill = { id: 'connect.wifi', title: 'Network settings' };
       return [
-        { source: 'user', id: 'saved', title: 'Open chat', stepCount: 1, platforms: ['harmony'] },
         { ...skill, version: 1, platforms: ['ios'] }, { ...skill, version: 2, platforms: ['harmony'] },
         { ...skill, id: 'omu.open-settings', version: 1, title: 'Open Settings', platforms: ['harmony'] },
         { ...skill, id: 'omu.bluetooth', version: 1, title: 'Check Bluetooth page and return to Settings', platforms: ['harmony'] },
@@ -140,6 +177,14 @@ async function smoke() {
       ];
     },
     start(...args) {
+      if (args[2].skill) {
+        assert.deepEqual(args[2].skill.steps, [{ action: 'check', label: { param: 'query' } }]);
+        assert.deepEqual(args[2].skillArgs, { query: 'New value' });
+        window.webContents.send('omu:event', { type: 'run', device: 'phone',
+          record: { id: 'debug', mode: 'script', status: 'failed', title: 'Test',
+            started: new Date().toISOString(), events: [], reason: 'WAIT_TIMEOUT', result: { failedStep: 1 } } });
+        return 'debug';
+      }
       assert.deepEqual(args, ['phone', 'script', args[2].skillId === 'demo.search' ? {
         skillId: 'demo.search', skillVersion: 1, title: 'Search', skillArgs: { query: '猫咪' },
       } : {
@@ -204,6 +249,7 @@ async function smoke() {
       !document.getElementById('scan').disabled
   `);
   assert.deepEqual(calls, ['config', 'devices']);
+  await check("$('anti-idle').hidden");
   await check("$('service-warning').textContent.includes('different build')");
   const connection = (serviceWarning, reconnected = false) => window.webContents.send('omu:event', {
     type: 'connection', reconnected,
@@ -216,6 +262,13 @@ async function smoke() {
   await check("!$('service-warning').textContent");
   await checkPicture(40, 1);
   const firstLiveId = liveId;
+  await check("!$('anti-idle').hidden && $('awake-mode').value === 'inherit' && !$('awake-global').checked");
+  await evaluate("$('awake-global').click()");
+  await check("$('awake-global').checked && $('awake-status').dataset.state === 'active'");
+  await evaluate("$('awake-mode').value = 'off'; $('awake-mode').dispatchEvent(new Event('change'))");
+  await check("$('awake-global').checked && $('awake-mode').value === 'off' && $('awake-status').dataset.state === 'off'");
+  await evaluate("$('awake-global').click()");
+  await check("!$('awake-global').checked && !$('awake-global').disabled && $('awake-mode').value === 'off'");
   sendPicture(225, 'jpeg');
   await checkPicture(225, 2);
   await check("$('foreground').textContent === 'MJPEG' && $('frame-time').textContent === 'Live'");
@@ -343,11 +396,21 @@ async function smoke() {
   await check("$('events').textContent.includes('Verify script')");
   assert.equal(calls.filter(name => name === 'runDetails').length, 2);
   await check(`
-    $('script-list').children.length === 6 &&
+    $('skills-mine').getAttribute('aria-pressed') === 'true' &&
+    document.querySelectorAll('.skill-filters button').length === 2 &&
+    !('scripts' in window.omu) &&
+    !$('script-list').querySelector('.script-row') &&
+    $('script-list').textContent.includes('Create a skill') &&
+    !$('import-skill').disabled && !$('new-skill').disabled
+  `);
+  assert.ok(!calls.includes('skills'));
+  await evaluate("$('skills-installed').click()");
+  await check(`
+    $('script-list').children.length === 5 &&
     $('script-list').querySelectorAll('[data-skill-id] button').length === 5 &&
     $('script-list').querySelector('[data-skill-version="1"] .run-script').disabled &&
     !$('script-list').querySelector('[data-skill-version="2"] .run-script').disabled &&
-    $('script-list').querySelectorAll('[data-id="saved"] button').length === 2
+    !$('script-list').querySelector('[data-id="saved"]')
   `);
   await evaluate("$('model-settings').click()");
   await check("$('dialog').open && !$('model-content').hidden && $('platforms').children.length === 2");
@@ -428,6 +491,83 @@ async function smoke() {
   `);
   await check("!$('skill-dialog').open && !$('skill-fields').children.length && !$('script-list').querySelector('.run-script').disabled");
   assert.equal(calls.filter(name => name === 'start').length, 2);
+  await evaluate("$('chat-mode').click()");
+  await check("!$('open-recording').hidden && !$('open-recording').disabled");
+  await evaluate("$('open-recording').click()");
+  await check("$('skill-studio').open && $('studio-steps').children.length === 2");
+  await evaluate(`
+    $('studio-steps').lastElementChild.querySelector('.studio-step-head button:last-child').click();
+    const mode = $('studio-steps').querySelector('select');
+    mode.value = 'param';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+    const param = $('studio-steps').querySelector('input');
+    param.value = 'term';
+    param.dispatchEvent(new Event('input', { bubbles: true }));
+    $('studio-api').open = true;
+  `);
+  await check(`$('studio-payload').textContent.includes('"skillArgs"') &&
+    !$('studio-payload').textContent.includes('private example') &&
+    $('skill-studio').scrollWidth <= $('skill-studio').clientWidth`);
+  await evaluate("$('studio-keep').click()");
+  await check("!$('skill-studio').open && !!$('script-list').querySelector('[data-skill-id=mobile-test]')");
+  await evaluate("$('new-skill').click(); $('studio-add').click()");
+  await check("$('studio-steps').children.length === 1 && $('studio-steps').querySelector('input')");
+  await evaluate("$('studio-cancel').click()");
+  await evaluate("$('chat-mode').click(); $('rename-chat').click()");
+  await check("$('chat-rename-dialog').open && $('chat-rename-name').value === 'Fixture'");
+  await evaluate(`
+    $('chat-rename-name').value = 'Renamed chat';
+    $('chat-rename-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+  `);
+  await check("$('chats').value === 'chat' && $('chats').selectedOptions[0].textContent.startsWith('Renamed chat')");
+  assert.deepEqual(renamed, [['phone', 'chat', 'Renamed chat']]);
+  await evaluate("$('delete-chat').click()");
+  await check("$('chat-delete-dialog').open && $('chat-delete-message').textContent.includes('Renamed chat')");
+  await evaluate("$('chat-delete-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))");
+  await check("$('chats').value === '' && !$('chats').querySelector('option[value=chat]') && !$('transcript').children.length");
+  assert.deepEqual(deleted, [['phone', 'chat']]);
+  await evaluate("$('script-mode').click(); $('record-skill').click()");
+  await check("!$('recorder').hidden && $('script-panel').hidden && !$('rec-pause').disabled && !$('live-screen').hidden");
+  await gesture(0, 0.25, 0.75);
+  await check("$('rec-steps').textContent.includes('search') && !$('rec-pause').disabled");
+  await evaluate("$('rec-pause').click()");
+  await gesture(0, 0.5, 0.6);
+  await check("$('rec-pause').textContent === 'Resume' && $('rec-steps').children.length === 1 && !$('live-toggle').disabled",
+    () => gestures.length === 6);
+  await evaluate(`
+    $('rec-pause').click();
+    $('rec-text').value = 'Pattern';
+    $('rec-entry').requestSubmit();
+  `);
+  await check("$('rec-steps').children.length === 2 && !$('rec-add').disabled");
+  await evaluate(`
+    $('rec-action').value = 'check';
+    $('rec-action').dispatchEvent(new Event('change'));
+    $('rec-text').value = 'Pattern';
+    $('rec-entry').requestSubmit();
+    $('rec-undo').click();
+    $('rec-text').value = 'Pattern';
+    $('rec-entry').requestSubmit();
+    $('rec-finish').click();
+  `);
+  await check("$('skill-studio').open && $('studio-steps').children.length === 3 && $('studio-suggestions').children.length === 1");
+  await evaluate("$('studio-suggestions').firstChild.click(); $('studio-api').open = true");
+  await check(`$('studio-payload').textContent.includes('"query"') && !$('studio-payload').textContent.includes('Pattern')`);
+  await evaluate("$('studio-steps').lastElementChild.querySelector('[aria-label=\"Single step\"]').click()");
+  await check("$('skill-dialog').open");
+  await evaluate(`
+    const query = $('skill-fields').querySelector('input');
+    query.value = 'New value';
+    query.dispatchEvent(new Event('input'));
+    $('skill-form').requestSubmit();
+  `);
+  await check("$('studio-feedback').textContent.includes('Step 3 failed') && $('studio-steps').lastElementChild.dataset.debug === 'failed'");
+  await evaluate("$('studio-cancel').click()");
+  await check("!$('skill-studio').open && !$('recorder').hidden && $('rec-steps').children.length === 3");
+  await sleep(250);
+  assert.equal(captures, 3, 'live skill debugging must not trigger an extra capture');
+  await evaluate("$('rec-cancel').click()");
+  await check("$('recorder').hidden && !$('script-panel').hidden");
   assert.deepEqual(errors, []);
   assert.equal(window.isVisible(), false);
 }

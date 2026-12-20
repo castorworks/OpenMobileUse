@@ -210,7 +210,7 @@ test('Reopened and interrupted chats resume once on the same revision while pres
     await Promise.all([resume.onclick(), resume.onclick()]);
     assert.deepEqual(submissions, [['phone', 'chat', { message: command, chatId: 'history', revision: 'etag' }]]);
     assert.equal(s.draft, 'Keep this draft');
-    for (const reason of ['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'ACTION_NOT_AUTHORIZED',
+    for (const reason of ['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED',
       'PENDING_ACTION_REVIEW_REQUIRED', 'RESUME_REVIEW_REQUIRED']) {
       s.chat.turns.push({ status, reason, replyRequested: true });
       ui.render();
@@ -227,7 +227,7 @@ test('a paused chat can continue without a preview while manual controls still r
     observedAt: new Date(0).toISOString(), observationTtlMs: 1000,
   };
   for (const [reason, frame] of [
-    ['FINDINGS_INCOMPLETE', expired], ['TIME_BUDGET', null], ['DECISION_BUDGET', { stable: false }],
+    ['ACTION_NOT_AUTHORIZED', null], ['FINDINGS_INCOMPLETE', expired], ['TIME_BUDGET', null], ['DECISION_BUDGET', { stable: false }],
     ['FINDING_UNVERIFIED', expired], ['DUPLICATE_FINDING', expired],
     ['MODEL_REPLY_TRUNCATED', { ...expired, observationTtlMs: 0 }],
     ['NO_PROGRESS', { ...expired, observedAt: undefined }], ['RUN_TIMEOUT', null], ['NAVIGATION_LOOP', expired],

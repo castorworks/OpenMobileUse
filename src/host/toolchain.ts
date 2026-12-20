@@ -68,9 +68,16 @@ export function adbPath() {
   }
   return override || name;
 }
-export async function run(bin: string, args: string[], timeout = 12000, signal?: AbortSignal): Promise<string> {
+// Keep service credentials and model configuration out of bridge processes.
+export function androidToolEnvironment() {
+  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    /^(?:PATH|PATHEXT|SystemRoot|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMP|TEMP|TMPDIR|ANDROID_HOME|ANDROID_SDK_ROOT|ANDROID_USER_HOME|ANDROID_SDK_HOME|ANDROID_ADB_SERVER_(?:ADDRESS|PORT)|ADB_SERVER_SOCKET|ADB_VENDOR_KEYS)$/i.test(key)));
+}
+
+export async function run(bin: string, args: string[], timeout = 12000, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<string> {
   // execFile avoids interpolation on the host; callers supply only fixed arguments to remote shells.
   const { stdout } = await exec(bin, args, {
+    env,
     timeout,
     signal,
     maxBuffer: 16 * 1024 * 1024,

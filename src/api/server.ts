@@ -5,7 +5,6 @@ import { createServer as httpServer, type IncomingMessage, type ServerResponse }
 import { createServer as httpsServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { bundledSkills } from '../paths.js';
 import { apiDocument, header, matchOperation, operationBody, operationIds, operationParameters } from './contract.js';
 import { ApiData, ApiError, hasPermission, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
 import { localConnectionFile, localInstanceHeader, publishLocalConnection } from '../service/local-connection.js';
@@ -42,6 +41,8 @@ async function clearConnection(directory: string, instanceId: string) {
 
 export interface ApiServerOptions {
   directory: string;
+  /** Optional catalog supplied by an embedding host. No presets are loaded by default. */
+  skillCatalog?: SkillCatalog;
   lockDirectory?: string;
   host?: string;
   port?: number;
@@ -92,7 +93,7 @@ export async function createApiServer(options: ApiServerOptions) {
     return grant;
   };
 
-  const skills = new SkillCatalog(join(options.directory, 'skills'), bundledSkills);
+  const skills = options.skillCatalog ?? new SkillCatalog(join(options.directory, 'skills'), false);
   const runs: RunService = new RunService({
     data,
     artifactDir: data.artifactDir,
@@ -123,6 +124,9 @@ export async function createApiServer(options: ApiServerOptions) {
       },
       conversationDialogue(principal, id, turn, contextBytes) {
         return data.conversationDialogue(grantFor(principal), id, turn, contextBytes);
+      },
+      navigationAnchors(principal, id, app) {
+        return data.navigationAnchors(grantFor(principal), id, app);
       },
       previousCheckpoint(principal, id, turn) {
         return data.previousCheckpoint(grantFor(principal), id, turn);

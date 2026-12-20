@@ -141,6 +141,61 @@
   min-height: 0;
   padding: 2px;
 }
+#anti-idle {
+  margin: 6px 5px;
+  padding-block: 9px;
+  border-block: 1px solid var(--line);
+  font-size: var(--type-caption);
+  color: var(--text-secondary);
+}
+.awake-default {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+}
+#awake-global {
+  appearance: none;
+  margin: 0;
+  flex: none;
+  width: 32px;
+  height: 18px;
+  border-radius: 10px;
+  background: var(--text-muted);
+  cursor: pointer;
+}
+#awake-global::after {
+  content: '';
+  display: block;
+  width: 12px;
+  height: 12px;
+  margin: 3px;
+  background: var(--surface);
+  border-radius: 50%;
+}
+#awake-global:checked { background: var(--primary); }
+#awake-global:checked::after { transform: translateX(14px); }
+#awake-global:disabled { opacity: .55; cursor: default; }
+#awake-name, #awake-status:not(:empty) {
+  display: block;
+  margin-top: 6px;
+  font-size: var(--type-micro);
+  color: var(--text-muted);
+}
+#awake-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#awake-mode {
+  margin-top: 3px;
+  padding: 4px 6px;
+  min-height: 30px;
+  font-size: var(--type-caption);
+}
+#awake-status[data-state='active'] { color: var(--success); }
+#awake-status[data-state='error'] { color: var(--warning); }
 .device {
   width: 100%;
   min-height: 58px;

@@ -1,13 +1,28 @@
 import type { SkillCandidate } from './catalog.js';
-import { isSkillArguments, type SkillArguments } from './parameters.js';
+import { localOperation } from './operation-request.js';
+import { isGestureSkill, isSkillArguments, type SkillArguments } from './parameters.js';
 
 export type SkillInvocation = { id: string; version: number; skillArgs?: SkillArguments };
+
+// A script title can contain private information. Only search for a name
+// supplied by the user, never for text from a screen or a model response.
+export function scriptName(query: string) {
+  const request = query.trim();
+  const id = request.match(/\bscript:[a-f0-9-]{36}\b/i);
+  if (id) return id[0];
+  const match = request.match(/^(?:请\s*)?(?:帮我\s*)?(?:执行|运行|重放|回放|启动|播放)\s*(?:一下\s*)?(?:我的\s*)?(?:录制的?\s*)?脚本\s*[：:]?\s*(.+)$/iu)
+    ?? request.match(/^(?:please\s+)?(?:run|execute|replay|play|start)\s+(?:(?:the|my)\s+)?(?:recorded\s+)?script\s*:?\s+(.+)$/iu)
+    ?? request.match(/^(?:请\s*)?(?:帮我\s*)?(?:执行|运行|重放|回放|启动|播放)\s*(.+?)\s*脚本[。！!]?$/iu);
+  if (!match) return;
+  const name = match[1].trim().replace(/[。！!]$/u, '');
+  return (name.match(/^[「『“"'](.+?)[」』”"']$/u)?.[1] ?? name).trim();
+}
 
 // A data value can contain other skill IDs or names of personal scripts.
 // Parse it before discovery and never rank candidates using the JSON body.
 export function parseSkillInvocation(query: string): SkillInvocation | undefined {
   const match = /^(?:运行\s*|[Rr][Uu][Nn]\s+)([a-z][a-z0-9_.-]{0,63})@([0-9]+)([\s\S]*)$/.exec(query.trim());
-  if (!match) return;
+  if (!match) return localOperation(query);
   const [, id, revision, rest] = match;
   const body = rest.trim();
   // Preserve compound requests ("run x@1 and ...") for ordinary planning.
@@ -63,6 +78,9 @@ function rank(skill: SkillCandidate, query: string, topics: string[], ids: Set<s
     if (meaningful(phrase) && contains(query, phrase)) score = Math.max(score, 500 + phrase.length);
   }
   if (score) return score;
+  // Built-in operations have curated triggers. A topic from their usage
+  // notes (e.g. Back may hide a keyboard) must not select another gesture.
+  if (skill.id.startsWith('omu.') && keywords.length) return 0;
   const description = skill.description ? normalize(skill.description) : '';
   if (description === query) return 200;
   if (!topics.length) return 0;
@@ -74,7 +92,7 @@ function rank(skill: SkillCandidate, query: string, topics: string[], ids: Set<s
   return 0;
 }
 
-export function selectCandidates(candidates: SkillCandidate[], request: string): SkillCandidate[] {
+export function selectCandidates(candidates: SkillCandidate[], request: string, bundled = false): SkillCandidate[] {
   const text = request.normalize('NFKC').toLowerCase().trim();
   const pins = new Set(Array.from(text.matchAll(/(?<![a-z0-9_.-])[a-z][a-z0-9_.-]*@[a-z0-9_.-]+/g),
     match => match[0].replace(/\.$/, '')));
@@ -95,7 +113,8 @@ export function selectCandidates(candidates: SkillCandidate[], request: string):
     if (!current || current.version < skill.version) latest.set(skill.id, skill);
   }
   return Array.from(latest.values(), skill => ({ skill, score: rank(skill, query, topics, ids) }))
-    .filter(item => !item.skill.parameters && item.score > 0)
+    .filter(({ skill, score }) => score > 0 &&
+      (!skill.parameters || (bundled && skill.version === 1 && isGestureSkill(skill.id))))
     .sort((a, b) => b.score - a.score || (a.skill.id < b.skill.id ? -1 : 1))
     .slice(0, maxResults)
     .map(item => item.skill);

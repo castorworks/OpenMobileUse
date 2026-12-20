@@ -434,6 +434,37 @@ test('An unknown live action outcome pauses for verification without retrying th
   assert.equal(ui.state().pendingActions[0].id, 'pending');
 });
 
+test('skill recording on H.264 sends one checked step per completed gesture and restores native touch on pause', async context => {
+  const { $, ui, canvas, frame, click, pointer, actions, touches, phases } = nativeDesktop(context);
+  $('script-list').querySelectorAll = () => [];
+  ui.workspaceMode = 'script';
+  let paused = false;
+  ui.recorder = {
+    sync() {},
+    recording: id => !paused && id === 'first',
+    capture: (id, send) => send(true),
+  };
+  await frame(key);
+  await frame({ nativeTouch: true });
+  await click();
+  await click({ clientY: 400 });
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  canvas.onpointerdown(pointer);
+  now += 700;
+  await canvas.onpointerup(pointer);
+  canvas.onpointerdown(pointer);
+  canvas.onpointercancel(pointer);
+  await canvas.onpointerup(pointer);
+  assert.deepEqual(actions.map(args => args[2].action), ['tap', 'swipe', 'longPress']);
+  assert.ok(actions.every(args => args[8] === true && !args[5]));
+  assert.deepEqual(touches, []);
+  paused = true;
+  await click();
+  assert.deepEqual(phases(), ['down', 'up']);
+  assert.equal(actions.length, 3);
+});
+
 test('Native touch follows the pointer immediately, including holds, repeated taps and delayed replies', async context => {
   const first = Promise.withResolvers();
   const { $, canvas, pointer, calls, frame, acks, touches, phases, click, actions, preview, ui } =

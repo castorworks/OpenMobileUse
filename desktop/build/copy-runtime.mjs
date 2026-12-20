@@ -1,5 +1,15 @@
-import { copyFile, mkdir, readdir } from 'node:fs/promises';
+import { cp, copyFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+
+export async function copyServiceRuntime(project, destination) {
+  const dist = join(project, 'dist');
+  await cp(dist, join(destination, 'dist'), {
+    recursive: true, filter: source => source !== join(dist, 'skill-examples'),
+  });
+  // Only the legacy scripts are runtime assets. Keep example skills out of the app.
+  const scripts = join('examples', 'scripts');
+  await cp(join(project, scripts), join(destination, scripts), { recursive: true });
+}
 
 // Package the same entrypoints and module directories that the workbench
 // uses in development. Exclude build inputs, staging trees and dependencies.

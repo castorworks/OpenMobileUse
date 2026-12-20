@@ -7,7 +7,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import type { Target } from '../../devices/types.js';
-import { adbPath } from '../../host/toolchain.js';
+import { adbPath, androidToolEnvironment } from '../../host/toolchain.js';
 import { distRoot } from '../../paths.js';
 import { ScrcpyTouch } from './android-touch.js';
 import { scrcpyPackets, screenrecordPackets, videoFrames } from './preview-h264.js';
@@ -16,12 +16,6 @@ import type { BindPreviewTouch, PreviewFrame } from './live-preview.js';
 const system = { exec: promisify(execFile), spawn };
 const maxPng = 16 * 1024 * 1024;
 type Server = { file: string; version: string };
-
-// Keep service credentials and model configuration out of bridge processes.
-function toolEnvironment() {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-    /^(?:PATH|PATHEXT|SystemRoot|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMP|TEMP|TMPDIR|ANDROID_HOME|ANDROID_SDK_ROOT|ANDROID_USER_HOME|ANDROID_SDK_HOME|ANDROID_ADB_SERVER_(?:ADDRESS|PORT)|ADB_SERVER_SOCKET|ADB_VENDOR_KEYS)$/i.test(key)));
-}
 
 function findServer(): Server | undefined {
   const file = process.env.OMU_SCRCPY_SERVER;
@@ -168,7 +162,7 @@ export async function* androidPreview(
   target: Target, signal: AbortSignal, stillOnly = false, tools = system, bind?: BindPreviewTouch,
 ): AsyncGenerator<PreviewFrame> {
   signal.throwIfAborted();
-  const env = toolEnvironment();
+  const env = androidToolEnvironment();
   const adb = bridge(target, env, tools);
   const server = stillOnly ? undefined : findServer();
   // Control is an opt-in feature of the pinned protocol. If accepting or

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.open-picker",
+  "version": 1,
+  "title": "Open a picker",
+  "description": "按名称打开下拉框或选择器，不选择、不提交。 Open the named picker without selecting or submitting.",
+  "keywords": ["打开下拉框", "打开选择器", "open picker"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "label": { "type": "string", "maxLength": 200 }
+  },
+  "steps": [
+    {
+      "action": "openPicker",
+      "label": { "param": "label" }
+    }
+  ]
+}

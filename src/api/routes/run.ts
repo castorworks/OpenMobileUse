@@ -9,6 +9,17 @@ import type { RouteContext, Handler } from './types.js';
 
 const terminal = new Set(['succeeded', 'needs_review', 'failed', 'cancelled']);
 
+function visibleRun(run: ReturnType<RunService['getRun']>, grant: Grant) {
+  // A receipt can contain a local image patch or the field's previous value.
+  // Another token for the same subject might have fewer viewing permissions.
+  if (run.result?.skillStep && (!hasPermission(grant, 'artifacts:read') || !hasPermission(grant, 'devices:read'))) {
+    delete run.result.skillStep;
+    delete run.result.skillLaunch;
+    delete run.result.skillList;
+  }
+  return hasPermission(grant, 'artifacts:read') ? run : { ...run, artifacts: [] };
+}
+
 async function streamEvents(data: ApiData, runs: RunService, context: RouteContext, id: string, grant: Grant) {
   const { request, response, parameters } = context;
   let after = Number(parameters['Last-Event-ID'] ?? parameters.after ?? 0);
@@ -79,13 +90,13 @@ export function runRoutes(data: ApiData, runs: RunService, isDraining: () => boo
       const id = String(parameters.runId);
       requireRunAccess(data, runs, grant!, id);
       const run = runs.getRun(id);
-      send(200, hasPermission(grant!, 'artifacts:read') ? run : { ...run, artifacts: [] });
+      send(200, visibleRun(run, grant!));
     },
     async cancelRun({ grant, parameters, send }) {
       const id = String(parameters.runId);
       requireRunAccess(data, runs, grant!, id);
       const run = await runs.cancelRun(id);
-      send(terminal.has(run.status) ? 200 : 202, hasPermission(grant!, 'artifacts:read') ? run : { ...run, artifacts: [] });
+      send(terminal.has(run.status) ? 200 : 202, visibleRun(run, grant!));
     },
     async getRunEvents(context) {
       const { grant, parameters, send, request } = context;

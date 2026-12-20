@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.scroll-to-top",
+  "version": 1,
+  "title": "Scroll to the top",
+  "description": "在当前列表中回到顶部，核对边界标记或滚动后连续静止的列表。 Scroll to the top and verify a boundary marker or a stable edge after movement.",
+  "keywords": ["滚动到顶部", "滑到顶部", "回到列表顶部", "滚到顶部", "scroll to top", "top of the list"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    {
+      "action": "scrollToEdge",
+      "edge": "top"
+    }
+  ]
+}

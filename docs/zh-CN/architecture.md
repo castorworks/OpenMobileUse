@@ -17,7 +17,7 @@ CLI 和桌面工作台共用一套本机服务。以工作台上的单步动作�
 | 主机和通用代码 | `src/host/`、`src/shared/`、`src/paths.ts` | 主机工具查找、通用校验、安装资源路径各自独立。 |
 | 桌面工作台 | `desktop/main/`、`desktop/renderer/`、`desktop/build/` | 主进程负责窗口、IPC、本机服务、设置和主机配置。渲染层按对话、设备、脚本和设置拆分。原生 OCR 构建和 macOS 打包在 `build/`。 |
 
-新增平台能力时，先在 `src/devices/<平台>/` 实现驱动，再通过 `src/skills/registry.ts` 绑定。涉及手机写入的操作走执行器。只想组合已有动作时，参考 [业务技能说明](skills.md) 和 `examples/skills/`。普通脚本和 Agent 任务分别放在 `examples/scripts/` 和 `examples/tasks/`。
+新增平台能力时，先在 `src/devices/<平台>/` 实现驱动，再通过 `src/skills/registry.ts` 绑定。涉及手机写入的操作走执行器。只想组合已有动作时，参考 [业务技能说明](skills.md) 和 `examples/skill-templates/`。仓库中的 `test/fixtures/skills/` 仅用于开发测试，打包服务和工作台时会排除这些文件。普通脚本和 Agent 任务分别放在 `examples/scripts/` 和 `examples/tasks/`。
 
 ## Agent 如何完成一轮任务
 
@@ -51,7 +51,7 @@ CLI 和桌面工作台共用一套本机服务。以工作台上的单步动作�
 
 工作流的执行结果会通过工具回执和下一次观察的 `lastSkill` 返回。技能目录、示例和权限见[设备技能和业务技能](skills.md)。
 
-输入 `运行 omu.open-settings@1` 这样的精确指令会在本地执行指定版本。执行失败时停止，不交给模型重新选择。只有一条简短搜索指令且当前页面有唯一的搜索表单时，也可跳过模型推理。普通对话仍需要配置模型。[手机任务评测](task-eval.md)说明如何独立采集结果，统计模型调用次数、任务耗时和误报。
+安装 `demo.settings@1` 后，输入 `运行 demo.settings@1` 这样的精确指令会在本地执行指定版本。执行失败时停止，不交给模型重新选择。只有一条简短搜索指令且当前页面有唯一的搜索表单时，也可跳过模型推理。普通对话仍需要配置模型。[手机任务评测](task-eval.md)说明如何独立采集结果，统计模型调用次数、任务耗时和误报。
 
 ## 入口与依赖
 

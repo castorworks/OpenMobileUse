@@ -5,8 +5,8 @@ import { dirname, join, posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
-import { copyDesktopRuntime } from '../../desktop/build/copy-runtime.mjs';
-import { projectRoot, distRoot, ocrData, apiSpec, bundledScripts, bundledSkills } from '../../dist/paths.js';
+import { copyDesktopRuntime, copyServiceRuntime } from '../../desktop/build/copy-runtime.mjs';
+import { projectRoot, distRoot, ocrData, apiSpec, bundledScripts } from '../../dist/paths.js';
 
 const entries = async root => (await readdir(root, { recursive: true })).map(file => file.replaceAll('\\', '/'));
 async function staging(t) {
@@ -25,7 +25,6 @@ test('dist contains one current JS module per source file, including nested dire
   for (const language of ['eng', 'chi_sim', 'chi_tra'])
     assert.ok((await readdir(ocrData)).includes(language + '.traineddata.gz'));
   assert.ok((await readdir(bundledScripts)).includes('settings-search.json'));
-  assert.ok((await readdir(bundledSkills)).includes('omu.open-settings@1.json'));
 });
 
 test('service build IDs include all sibling domains and stay fixed in a running process', async t => {
@@ -45,6 +44,18 @@ test('service build IDs include all sibling domains and stay fixed in a running 
   assert.notEqual(next.buildId, id);
   await writeFile(join(root, 'docs/openapi.yaml'), (await readFile(apiSpec, 'utf8')) + '\n');
   assert.notEqual((await reload(3)).buildId, next.buildId);
+});
+
+test('desktop service staging leaves out example skills, templates and locally exported samples', async t => {
+  const input = await staging(t), output = await staging(t);
+  for (const file of ['dist/cli.js', 'dist/skill-examples/example.zip', 'examples/scripts/settings-search.json',
+    'examples/skills/omu.home@1.json', 'examples/skill-templates/demo.search@1.json']) {
+    await mkdir(dirname(join(input, file)), { recursive: true });
+    await writeFile(join(input, file), '');
+  }
+  await copyServiceRuntime(input, output);
+  assert.deepEqual((await entries(output)).sort(),
+    ['dist', 'dist/cli.js', 'examples', 'examples/scripts', 'examples/scripts/settings-search.json']);
 });
 
 test('desktop staging includes all runtime modules and styles without build tools or dependencies', async t => {

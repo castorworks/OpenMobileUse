@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { ApiClient } from '../../dist/api/client.js';
 import { createApiServer } from '../../dist/api/server.js';
+import { SkillCatalog } from '../../dist/automation/workflows/catalog.js';
+import { skillFixtures } from '../helpers/skill-fixtures.mjs';
 import { ApiData } from '../../dist/storage/api-data.js';
 
 const home = 'example.home';
@@ -27,7 +32,7 @@ function mockDrivers(phone) {
       phone.sessions++;
       const device = {
         async snapshot() {
-          const id = phone.app === home ? 'settings' : phone.display ? 'brightness' : 'display';
+          const id = phone.shade ? 'notifications' : phone.app === home ? 'settings' : phone.display ? 'brightness' : 'display';
           return {
             app: phone.app, window: id, width: 100, height: 150, rotation: 0,
             controls: [{
@@ -53,6 +58,16 @@ function mockDrivers(phone) {
           return app;
         },
         perform: (step, _view, node) => dispatch(step.kind, async () => {
+          if (['longPress', 'doubleTap', 'drag'].includes(step.kind)) {
+            phone.actions.push(step);
+            phone.shade = true;
+            return;
+          }
+          if (step.kind === 'swipe') {
+            phone.actions.push(step);
+            phone.shade = step.from.y === 0 && step.from.x < 0.5 && step.to.y > 0.5;
+            return;
+          }
           phone.actions.push([step.kind, node.id]);
           phone.display = true;
         }),
@@ -74,7 +89,9 @@ function mockModel(requests, args) {
     const user = messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
     const observation = JSON.parse(user.content);
     requests.push({ observation, messages, tools });
+    const panel = observation.controls.find(c => c.id === 'notifications');
     const [name, parameters] = requests.length === 1 ? ['run_skill', typeof args === 'function' ? await args() : args] :
+      panel ? ['finish', { evidence: requests.length === 2 ? 'lastSkill' : panel.ref, message: '通知中心已打开' }] :
       observation.lastSkill?.status === 'succeeded' ?
         ['finish', { evidence: 'foreground', message: '已完成' }] : ['ask_user', { message: '请确认下一步' }];
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -110,6 +127,7 @@ async function fixture(t, args = openSettings, scriptPermissions = ['scripts:rea
   const bootstrapToken = randomUUID();
   service = await createApiServer({
     directory, port: 0, bootstrapToken, drivers: mockDrivers(phone),
+    skillCatalog: new SkillCatalog(join(directory, 'skills'), skillFixtures),
     profiles: [{ id: 'default', config: { model: 'mock', baseURL: 'http://127.0.0.1:' + model.address().port } }],
   });
   const admin = new ApiClient({ baseURL: service.url, token: bootstrapToken });
@@ -123,8 +141,28 @@ async function fixture(t, args = openSettings, scriptPermissions = ['scripts:rea
     const { id } = await api.submitRun({ deviceId: device.id, kind, input });
     return api.waitRun(id, { intervalMs: 20, signal: AbortSignal.timeout(10000) });
   }
-  return { api, run, phone, requests, localPath };
+  async function cli(...args) {
+    const entry = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
+    const { stdout } = await promisify(execFile)(process.execPath, [entry, ...args, '--json'], {
+      windowsHide: true, timeout: 15000, env: { ...process.env, OMU_API_URL: service.url, OMU_API_TOKEN: token },
+    });
+    return JSON.parse(stdout);
+  }
+  return { api, run, phone, requests, localPath, cli, deviceId: device.id };
 }
+
+test('CLI lists phone operations and runs a parameterized switch and wait without model calls', async t => {
+  const { cli, phone, requests, deviceId } = await fixture(t);
+  const { skills } = await cli('skills');
+  for (const id of ['omu.switch-app', 'omu.wait-for-text', 'omu.set-checked', 'omu.swipe-row', 'omu.skip-ad'])
+    assert.ok(skills.some(item => item.id === id && item.version === 1), id);
+  for (const [skill, args] of [['switch-app', { appName: '设置' }], ['wait-for-text', { label: 'display' }]]) {
+    const report = await cli('run', '--device', deviceId, '--skill', 'omu.' + skill + '@1', '--skill-args', JSON.stringify(args));
+    assert.equal(report.status, 'succeeded', report.reason);
+  }
+  assert.deepEqual(phone.actions, [settings]);
+  assert.deepEqual(requests, []);
+});
 
 function toolOutcome(request) {
   const result = request.messages.findLast(m => m.role === 'tool');
@@ -158,6 +196,47 @@ test('HTTP chat invokes a bundled skill in its own session, observes the result 
   const replay = await run('script', { script });
   assert.equal(replay.status, 'succeeded', replay.reason);
   assert.deepEqual(phone.actions, [settings, settings]);
+});
+
+test('chat verifies the notification shade from new controls and replays the edge gesture exactly once', async t => {
+  const { api, run, phone, requests } = await fixture(t, { skillId: 'omu.notifications', skillVersion: 1 });
+  const chat = await run('chat', { message: '打开通知中心' });
+  assert.equal(chat.status, 'succeeded', chat.reason);
+  const [first, second, third] = requests;
+  assert.deepEqual(first.observation.skills.map(s => s.id), ['omu.notifications']);
+  assert.equal(second.observation.app, first.observation.app);
+  const panel = second.observation.controls.find(c => c.id === 'notifications');
+  const finish = second.tools.find(t => t.function.name === 'finish');
+  assert.deepEqual(finish.function.parameters.properties.evidence.enum, [panel.ref]);
+  assert.equal(toolOutcome(third), 'INVALID_ARGUMENTS');
+  assert.equal(phone.actions.length, 1);
+  const recording = await api.json(chat.artifacts.find(a => a.kind === 'recording').url);
+  assert.deepEqual(recording.steps.map(s => s.action), ['swipe', 'check']);
+  phone.shade = false;
+  const replay = await run('script', { script: recording });
+  assert.equal(replay.status, 'succeeded', replay.reason);
+  assert.equal(phone.shade, true);
+  assert.deepEqual(phone.actions, [phone.actions[0], phone.actions[0]]);
+});
+
+test('HTTP chat, recorded script and direct skill use the same long press', async t => {
+  const args = { skillId: 'omu.long-press', skillVersion: 1 };
+  const { api, run, requests, phone } = await fixture(t, { ...args, x: 0.4, y: 0.3 });
+  const chat = await run('chat', { message: '长按 settings' });
+  assert.equal(chat.status, 'succeeded', chat.reason);
+  assert.deepEqual(requests[0].observation.skills.find(s => s.id === args.skillId).gestureFields, ['x', 'y']);
+  const recording = await api.json(chat.artifacts.find(a => a.kind === 'recording').url);
+  assert.deepEqual(recording.steps.map(s => s.action), ['longPress', 'check']);
+  assert.equal(recording.steps[0].screen.width, 100);
+  const calls = requests.length;
+  phone.shade = false;
+  const replay = await run('script', { script: recording });
+  assert.equal(replay.status, 'succeeded', replay.reason);
+  phone.shade = false;
+  const direct = await run('script', { ...args, skillArgs: { x: '0.4', y: '0.3' } });
+  assert.equal(direct.status, 'succeeded', direct.reason);
+  assert.equal(requests.length, calls);
+  assert.deepEqual(phone.actions, Array(3).fill({ kind: 'longPress', duration: 800, point: { x: 0.4, y: 0.3 } }));
 });
 
 test('HTTP chat resolves a local skill at the selected version and runs its nested actions', async t => {

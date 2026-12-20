@@ -4,6 +4,7 @@ import {
 import type { Device, Move, Screen } from '../../features/bluetooth/navigation.js';
 import { commentCloseTarget, commentVideo, type CommentVideo } from '../../features/video/comment-panel.js';
 import { nodeXPath, xmlControls } from '../../perception/layout/native.js';
+import { androidFocusedInput } from '../android/focused-input.js';
 import { AndroidAdapter, androidCapabilities } from '../android/adapter.js';
 import { androidTitle, classifyAndroidSettings } from '../android/settings.js';
 import { androidTapURL, closeCommentPanel } from '../android/tap.js';
@@ -29,6 +30,7 @@ export class WebDriver implements Device, StepDevice {
   private readonly adapter: AndroidAdapter | IOSAdapter;
   readonly screen: AndroidAdapter['screen'] | IOSAdapter['screen'];
   commentOrigin?: CommentVideo;
+  readonly focusedInput?: StepDevice['focusedInput'];
 
   private constructor(private readonly session: AppiumSession) {
     this.platform = session.platform;
@@ -43,6 +45,7 @@ export class WebDriver implements Device, StepDevice {
       ? new IOSAdapter(session, probes)
       : new AndroidAdapter(session, probes, (...args) => this.screenShell(...args));
     this.screen = this.adapter.screen;
+    if (this.adapter instanceof AndroidAdapter) this.focusedInput = androidFocusedInput(this.adapter);
   }
 
   static async open(
@@ -190,11 +193,16 @@ export class WebDriver implements Device, StepDevice {
   }
 
   async perform(step: Step, view: View, node?: Control, signal?: AbortSignal, verify?: () => Promise<boolean>) {
+    signal?.throwIfAborted();
+    if (step.kind === 'recentApps') {
+      await this.session.recentApps(view, verify);
+      return;
+    }
     if (this.adapter instanceof AndroidAdapter && step.kind === 'tap') {
       const close = commentCloseTarget(view, step, node);
       if (close) return closeCommentPanel(this.adapter, view, step, close, this.commentOrigin, await this.gestureDisplay(), signal);
     }
-    if (step.kind === 'swipe' || 'point' in step) {
+    if ('from' in step || 'point' in step) {
       await this.session.touch(step, view, verify);
       return;
     }

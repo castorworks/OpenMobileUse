@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bluetoothTask } from '../../ai/agent/agent.js';
 import { continuationReply, continuing } from '../../ai/conversation/continuation.js';
+import { resolvePortableSkill } from '../../automation/workflows/portable.js';
 import { compileScript } from '../../automation/runner.js';
 import { parseSkillInvocation } from '../../automation/workflows/discovery.js';
 import { isSkillArguments } from '../../automation/workflows/parameters.js';
@@ -35,6 +36,11 @@ export function requireProfile(profiles: readonly ModelProfile[], name?: string)
   const profile = name ? profiles.find(({ id }) => id === name) : profiles[0];
   if (!profile) throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
   return profile;
+}
+
+function localInvocation(message: string) {
+  try { return parseSkillInvocation(message); }
+  catch { throw new ServiceError(422, 'INVALID_SKILL_ARGUMENTS'); }
 }
 
 interface SubmissionOptions {
@@ -86,6 +92,17 @@ export class RunSubmission {
     const { data, resources, profiles } = this.options;
     const { input, kind } = request;
     if (kind === 'script') {
+      if (input.skill !== undefined) {
+        if (Object.keys(input).some(key => !['skill', 'skillArgs', 'repeat'].includes(key))) throw new ServiceError(422, 'INVALID_SKILL');
+        if (input.skillArgs !== undefined && !isSkillArguments(input.skillArgs)) throw new ServiceError(422, 'INVALID_SKILL_ARGUMENTS');
+        try {
+          const script = await resolvePortableSkill(input.skill, platform, input.skillArgs);
+          return { inlineSkill: true, script };
+        } catch (error) {
+          const code = reason(error);
+          throw new ServiceError(422, ['SKILL_PLATFORM_MISMATCH', 'INVALID_SKILL_ARGUMENTS'].includes(code) ? code : 'INVALID_SKILL');
+        }
+      }
       if (input.skillId !== undefined || input.skillVersion !== undefined || input.skillArgs !== undefined) {
         if (typeof input.skillId !== 'string' || typeof input.skillVersion !== 'number' ||
             Object.keys(input).some(key => !['skillId', 'skillVersion', 'skillArgs', 'repeat'].includes(key)))
@@ -112,6 +129,8 @@ export class RunSubmission {
       return { script };
     }
     if (kind === 'step') {
+      if (input.recordSkill === true && (input.conversationId !== undefined || input.conversationETag !== undefined ||
+          request.onBusy === 'queue')) throw new ServiceError(422, 'INVALID_STEP');
       if (object(input.step) && input.step.action === 'ensureDeviceReady') {
         if (Object.keys(input.step).length !== 1 || Object.keys(input).some(key => key !== 'step'))
           throw new ServiceError(422, 'INVALID_STEP');
@@ -120,13 +139,16 @@ export class RunSubmission {
       let step: CommandStep;
       try {
         const compiled = await compileStep(input.step, platform);
-        if (compiled.observation) throw Error('INVALID_STEP');
+        if (compiled.observation || compiled.step.kind === 'recentApps') throw Error('INVALID_STEP');
         step = compiled.step;
-        const gesture = step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step);
+        const gesture = step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step) ||
+          (input.recordSkill === true && step.kind === 'longPress');
+        if (input.recordSkill === true && step.kind === 'waitFor') throw Error('INVALID_STEP');
         if (input.livePreview !== undefined) {
           if (input.observationId !== undefined || request.onBusy === 'queue' || request.preview ||
               (!gesture && !(step.kind === 'back' && !step.selector))) throw Error('INVALID_STEP');
-        } else if (gesture && typeof input.observationId !== 'string') throw Error('OBSERVATION_REQUIRED');
+        } else if ((gesture || 'point' in step || step.kind === 'drag' || step.kind === 'editMenu') &&
+            typeof input.observationId !== 'string') throw Error('OBSERVATION_REQUIRED');
       } catch (error) {
         throw new ServiceError(422, reason(error));
       }
@@ -139,11 +161,9 @@ export class RunSubmission {
     if (kind === 'chat') {
       if (typeof input.message !== 'string' || !input.message.trim() || input.message.length > 2000)
         throw new ServiceError(422, 'INVALID_MESSAGE');
-      try {
-        if (parseSkillInvocation(input.message)) return {};
-      } catch { throw new ServiceError(422, 'INVALID_SKILL_ARGUMENTS'); }
-      // A saved search plan can resume without another model call. Verify
-      // the host checkpoint once the conversation and ETag have been checked.
+      if (localInvocation(input.message)) return {};
+      // A saved search plan or local invocation can resume without a model.
+      // Verify the host checkpoint after checking the conversation and ETag.
       if (!profiles.length && input.conversationId && !input.modelProfile && !input.useImages &&
           continuationReply(input.message)) return {};
     }
@@ -182,6 +202,7 @@ export class RunSubmission {
       throw new ServiceError(422, 'RUN_TIMEOUT_LIMIT');
     const job = await this.prepare(request, principal, device.platform);
     // The HTTP contract validates the shape. The service repeats the checks that can change during prepare.
+    let inlineId: string | undefined;
     const accepted = data.transaction(() => {
       checkAuthorization(principal, request);
       const prior = this.existingRequest(principal, idempotencyKey, checksum);
@@ -211,7 +232,8 @@ export class RunSubmission {
         if (message && !job.modelProfile && continuationReply(message)) {
           const { id, turn, dialogue } = job.conversation;
           const last = (dialogue ?? resources.conversationDialogue?.(principal, id, turn))?.at(-1);
-          if (!continuing(message, last?.reason) || !resources.previousCheckpoint?.(principal, id, turn)?.collection)
+          const previous = continuing(message, last?.reason) && resources.previousCheckpoint?.(principal, id, turn);
+          if (!previous || (!previous.collection && !localInvocation(previous.request)))
             throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
         }
         if ((kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)
@@ -220,6 +242,7 @@ export class RunSubmission {
       const queued = request.onBusy === 'queue';
       const queueUntil = queued ? Date.now() + (request.startWithinMs ?? 0) : null;
       let title: string | undefined;
+      if (job.inlineSkill || (kind === 'step' && input.recordSkill === true)) inlineId = id;
       if (message) title = message.trim().slice(0, 64);
       else if (kind === 'script' && typeof input.skillId === 'string')
         title = input.skillId + '@' + String(input.skillVersion);
@@ -228,13 +251,19 @@ export class RunSubmission {
       data.db.prepare(`
         INSERT INTO service_runs(id,owner,deviceId,kind,status,title,principal,request,job,createdAt,queueUntil,conversationId)
         VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?)
-      `).run(id, principal.subject, deviceId, kind, title ?? null, JSON.stringify(principal), JSON.stringify(request),
-        JSON.stringify(job), clock(), queueUntil, job.conversation?.id ?? null);
+      `).run(id, principal.subject, deviceId, kind, title ?? null, JSON.stringify(principal),
+        JSON.stringify(job.inlineSkill ? { ...request, input: { repeat: input.repeat } } :
+          inlineId ? { ...request, input: { recordSkill: true } } : request),
+        JSON.stringify(job.inlineSkill ? { inlineSkill: true } : job), clock(), queueUntil, job.conversation?.id ?? null);
       data.db.prepare('INSERT INTO service_idempotency(subject,key,digest,runId) VALUES(?,?,?,?)')
         .run(principal.subject, idempotencyKey, checksum, id);
       store.event(id, 'run.status', { status: 'queued' });
       return store.summary(store.runRow(id));
     });
+    if (inlineId) {
+      if (job.inlineSkill) store.inlineSkills.set(inlineId, job.script);
+      else store.manualInputs.set(inlineId, input);
+    }
     setImmediate(schedule);
     return accepted;
   }

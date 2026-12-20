@@ -1,8 +1,10 @@
 import { pointInView, type Step, type View } from '../../execution/step-model.js';
+import { motionPoints, type Motion } from '../gestures.js';
 import { ActionRejected, type Dispatch } from '../session.js';
 import { appiumEndpoint, AppiumError, elementKey, lostElement, observed, request, type Locator } from './protocol.js';
 
 export type Family = 'android' | 'ios';
+type Touch = Motion | Extract<Step, { point: unknown }>;
 // Platform adapters may refresh evidence, but cannot call the driver's write API.
 export type DeviceProbes = {
   readonly snapshot: () => Promise<View>;
@@ -85,28 +87,49 @@ export class AppiumSession {
     return Buffer.from(image, 'base64');
   }
 
-  async touch(step: Extract<Step, { kind: 'swipe' } | { point: unknown }>, view: View,
-    verify?: () => Promise<boolean>, operation: 'swipe' | 'tap' | 'dismissLockScreen' = step.kind) {
-    const swipe = step.kind === 'swipe';
-    const a = pointInView(view, swipe ? step.from : step.point);
+  async touch(step: Touch, view: View, verify?: () => Promise<boolean>,
+    operation: Touch['kind'] | 'dismissLockScreen' = step.kind) {
+    const { from, to } = 'from' in step ? motionPoints(view, step) : { from: pointInView(view, step.point) };
     const actions: object[] = [
-      { type: 'pointerMove', duration: 0, origin: 'viewport', ...a },
+      { type: 'pointerMove', duration: 0, origin: 'viewport', ...from },
       { type: 'pointerDown', button: 0 },
     ];
-    if (swipe)
-      actions.push({
-        type: 'pointerMove',
-        duration: step.duration,
-        origin: 'viewport',
-        ...pointInView(view, step.to),
-      });
-    else actions.push({ type: 'pause', duration: 70 });
+    if ('from' in step) {
+      if (step.kind === 'drag') actions.push({ type: 'pause', duration: 800 });
+      actions.push({ type: 'pointerMove', duration: step.duration, origin: 'viewport', ...to });
+    } else {
+      actions.push({ type: 'pause', duration: step.kind === 'longPress' ? step.duration : 70 });
+      // Both taps share a single request and dispatch receipt.
+      if (step.kind === 'doubleTap') actions.push(
+        { type: 'pointerUp', button: 0 },
+        { type: 'pause', duration: 90 },
+        { type: 'pointerDown', button: 0 },
+        { type: 'pause', duration: 70 },
+      );
+    }
     actions.push({ type: 'pointerUp', button: 0 });
     await this.dispatch(operation, () =>
       request(this.url + '/actions', 'POST', {
         actions: [{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions }],
       }), verify,
     );
+  }
+
+  async recentApps(view: View, verify?: () => Promise<boolean>) {
+    if (this.platform === 'android')
+      return this.dispatch('recentApps', () => this.mobile('pressKey', { keycode: 187 }), verify);
+    // On gesture-navigation iPhones hold at the end of the upward drag.
+    // Releasing immediately would request Home.
+    const actions = [
+      { type: 'pointerMove', duration: 0, origin: 'viewport', ...pointInView(view, { x: .5, y: 1 }) },
+      { type: 'pointerDown', button: 0 },
+      { type: 'pointerMove', duration: 410, origin: 'viewport', ...pointInView(view, { x: .5, y: .48 }) },
+      { type: 'pause', duration: 550 },
+      { type: 'pointerUp', button: 0 },
+    ];
+    await this.dispatch('recentApps', () => request(this.url + '/actions', 'POST', {
+      actions: [{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions }],
+    }), verify);
   }
 
   async elementURLs(locator: Locator) {

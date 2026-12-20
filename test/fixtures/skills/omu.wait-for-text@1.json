@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.wait-for-text",
+  "version": 1,
+  "title": "Wait for visible text",
+  "description": "只观察，等待当前应用中出现指定的完整文本。 Wait for an exact visible label without touching the screen.",
+  "keywords": ["等待文字出现", "等待文本", "wait for text"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "label": { "type": "string", "maxLength": 200 }
+  },
+  "steps": [
+    {
+      "action": "waitForText",
+      "label": { "param": "label" }
+    }
+  ]
+}

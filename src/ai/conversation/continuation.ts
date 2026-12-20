@@ -1,3 +1,4 @@
+import type { NavigationAnchor } from '../../perception/image/matching.js';
 import type { GoalSnapshot } from './goals.js';
 import type { RankedSearch } from './item-request.js';
 
@@ -14,6 +15,7 @@ export type Checkpoint = {
 };
 export type Continuation = {
   previous?: Checkpoint;
+  navigationAnchors?(app: string): NavigationAnchor[];
   save(state: Checkpoint): void;
 };
 export function continuationReply(message: string) {

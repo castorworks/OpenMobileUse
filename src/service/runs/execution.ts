@@ -4,12 +4,16 @@ import { extractChatTask } from '../../ai/conversation/task-plan.js';
 import { continuing } from '../../ai/conversation/continuation.js';
 import { chatClient } from '../../ai/models/chat.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
+import { describeTap, resolveLaunch } from '../../automation/recording/manual.js';
 import { executeRound, type compileScript, type Progress } from '../../automation/runner.js';
 import { compileStep } from '../../automation/scripts/compiler.js';
 import { maxScriptSteps } from '../../automation/scripts/document.js';
+import { parseSkillInvocation } from '../../automation/workflows/discovery.js';
+import { popupAction } from '../../automation/workflows/operation-request.js';
 import { object } from '../../shared/validation.js';
 import type { parseTask } from '../../automation/tasks/task.js';
 import { executeStep } from '../../execution/executor.js';
+import { recordingList } from '../../execution/list-actions.js';
 import { ActionIntent } from '../../execution/intent.js';
 import { reason } from '../../execution/observation.js';
 import {
@@ -28,7 +32,7 @@ import type { RunCaptures } from './capture.js';
 import { json, type LiveRun, type ModelProfile, type RunResources, type ServicePrincipal } from './contracts.js';
 import { failed, type RunResults } from './results.js';
 import { requireProfile } from './submission.js';
-import { conversationSkills, workflowDevice } from './workflows.js';
+import { conversationSkills, localHandoff, workflowDevice } from './workflows.js';
 
 function roundReport(value: Awaited<ReturnType<typeof executeRound>>) {
   const { status } = value;
@@ -75,6 +79,16 @@ export class RunExecution {
     const previous = chatLink && continuing(message, dialogue.at(-1)?.reason)
       ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn)
       : undefined;
+    // The reply may only acknowledge unlocking. Apply preparation and
+    // preview rules to the same original command that chat will resume.
+    const direct = chatLink && !previous?.collection ? parseSkillInvocation(previous?.request ?? message) : undefined;
+    const first = script?.kind === 'general' ? script.steps[0]?.action : undefined;
+    const popup = first === 'dismissPopup' || first === 'skipAd' ? first : popupAction(direct?.id);
+    // The source value is transient. Do not persist it as a preview image.
+    const local = chatLink && !previous?.collection && !previous?.review
+      ? await localHandoff(run, this.resources, previous?.request ?? message, direct) : undefined;
+    const handoff = !!local || direct?.id === 'omu.handoff-text' ||
+      script?.steps.some(s => 'action' in s && s.action === 'handoffText');
     // A locked screen can interrupt a continuation before the first observation.
     // Keep the original request and its authorization across that pause too.
     if (previous) this.resources.checkpoint?.(job.conversation!.id, row.id, previous);
@@ -88,13 +102,13 @@ export class RunExecution {
       (!previous?.collection && new ActionIntent(previous?.request ?? message).observeOnly));
     if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
       try {
-        await deviceSkills(device).ensureDeviceReady(signal);
+        await deviceSkills(device).ensureDeviceReady(signal, popup);
         check();
       } catch (error) {
         const code = reason(error);
         if (signal.aborted || !['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
           throw error;
-        const frame = request.preview && (prepareOnly || request.kind === 'chat')
+        const frame = request.preview && !handoff && (prepareOnly || request.kind === 'chat')
           ? await this.captures.frameResult(run) : {};
         const language = conversationLanguage([{ user: previous?.request ?? message }]);
         return { status: 'needs_review', reason: code, result: prepareOnly
@@ -116,7 +130,7 @@ export class RunExecution {
       this.results.event(row.id, 'run.progress', { name, status, phase });
     };
     let lastFrame = 0;
-    const preview = request.preview ? async (captured?: Buffer) => {
+    const preview = request.preview && !handoff ? async (captured?: Buffer) => {
       if (signal.aborted) return;
       if (Date.now() - lastFrame < 500) return captured;
       lastFrame = Date.now();
@@ -143,7 +157,7 @@ export class RunExecution {
       const capture = input.record !== false;
       const remaining = () => (conversation.remainingSteps ?? maxScriptSteps) - confirmed;
       const skills = conversationSkills({
-        run, resources: this.resources, results: this.results, progress, preview,
+        run, resources: this.resources, results: this.results, progress, preview, local,
         check: () => { lastView = undefined; check(); },
         recording: capture ? {
           remaining,
@@ -156,6 +170,15 @@ export class RunExecution {
       let lastViewAt = 0;
       const watched = preview ? {
         screen: device.screen,
+        focusedInput: device.focusedInput && {
+          locate: device.focusedInput.locate?.bind(device.focusedInput),
+          read: device.focusedInput.read.bind(device.focusedInput),
+          insert: (...args: Parameters<typeof device.focusedInput.insert>) => {
+            lastView = undefined;
+            check();
+            return device.focusedInput!.insert(...args);
+          },
+        },
         dismissKeyboard: device.dismissKeyboard && ((signal?: AbortSignal) => {
           lastView = undefined;
           return device.dismissKeyboard!(signal);
@@ -177,7 +200,7 @@ export class RunExecution {
       const activity = (message: string) => this.results.event(row.id, 'run.progress', { name: 'activity', message });
       const language = conversationLanguage([{ user: previous?.request ?? message }]);
       const deadline = Math.min(Date.now() + conversationTimeLimitMs, row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
-      const task = await extractChatTask(message, previous, decide, deadline, check, () => {
+      const task = await extractChatTask(message, previous, local ? undefined : decide, deadline, check, () => {
         // Planning can time out before the first device observation. Save
         // only the user's request until the host has verified a plan.
         if (!previous) this.resources.checkpoint?.(conversation.id, row.id, { request: message });
@@ -202,7 +225,11 @@ export class RunExecution {
         preview,
         undefined,
         skills,
-        { previous, save: state => this.resources.checkpoint?.(conversation.id, row.id, state) },
+        {
+          previous, save: state => this.resources.checkpoint?.(conversation.id, row.id, state),
+          navigationAnchors: app => this.resources.navigationAnchors?.(
+            json<ServicePrincipal>(row.principal), conversation.id, app) ?? [],
+        },
         deadline,
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
@@ -264,20 +291,25 @@ export class RunExecution {
         // A sleeping phone can expose exactly the same app tree after wake.
         // A read-only frame can never become permission for a later gesture.
         if (reference.blockedReason) throw Error('STALE_OBSERVATION');
-        if (step.kind === 'tap' || step.kind === 'swipe' || (step.kind === 'back' && !step.selector))
+        if (step.kind === 'tap' || 'point' in step || 'from' in step || step.kind === 'editMenu' ||
+            (step.kind === 'back' && !step.selector))
           validate(json<View>(observed.before));
         validate(view);
         if (expectedClose && !closeAt(view)) throw Error('STALE_OBSERVATION');
       };
     }
     let recorded: RecordedStep | undefined;
+    const manual = input.recordSkill === true;
+    let skillList: string | undefined;
     const capture = (view: View) => {
       screenAvailable(view);
       guard?.(view);
-      if (!job.conversation || step.kind === 'waitFor') return;
+      if (manual && (step.kind === 'swipe' || step.kind === 'tap')) skillList = recordingList(view, step);
+      if ((!job.conversation && !manual) || step.kind === 'waitFor' || (manual && recorded)) return;
       const node = 'selector' in step && step.selector ? resolveControl(view, step.selector, step.kind === 'input') : undefined;
       const selector = node && raw.id === undefined && raw.label === undefined
-        ? uniqueSelector(view, node) ?? (step.kind === 'input' ? anonymousInput(view, node) : undefined) : undefined;
+        ? uniqueSelector(view, node, step.kind !== 'input') ??
+          (step.kind === 'input' ? anonymousInput(view, node) : undefined) : undefined;
       if (node && raw.id === undefined && raw.label === undefined && !selector) throw Error('RECORDING_TARGET_UNAVAILABLE');
       recorded = recordStep(view, { ...raw, ...selector }, node);
     };
@@ -285,14 +317,20 @@ export class RunExecution {
     let frame: { frame?: Record<string, unknown>; captureError?: string } | undefined;
     try {
       let proof: CommentCloseProof | undefined;
-      if (input.livePreview !== undefined) {
+      const point = manual && step.kind === 'tap' && 'point' in step ? step.point : undefined;
+      if (input.livePreview !== undefined || point) {
         // A video frame has no control tree. Sample the current target under
-        // the device lock, then verify it again at dispatch without a PNG.
+        // the device lock and verify it again at dispatch. Only a manual
+        // point without a native target needs visual matching.
         const reference = await device.snapshot();
         signal.throwIfAborted();
-        checkLiveGeometry(input.livePreview, reference);
+        if (input.livePreview !== undefined) checkLiveGeometry(input.livePreview, reference);
         screenAvailable(reference);
-        guard = guardObservation(identity, reference, step, screenAvailable);
+        guard?.(reference);
+        const existing = guard;
+        const validate = guardObservation(identity, reference, step, screenAvailable);
+        guard = view => { existing?.(view); validate(view); };
+        if (point) recorded = await describeTap(device, identity, reference, point, signal);
       }
       const result = await executeStep(device, identity, step, capture, signal,
         step.kind === 'tap' ? { commentClosed: value => { proof = value; } } : screenAvailable);
@@ -312,7 +350,9 @@ export class RunExecution {
           if (state !== 'closed') throw new CommentCloseUnverified(state === 'open', displayed);
         }
       }
-      if (recorded) this.results.confirm(row, job, recorded);
+      if (recorded && job.conversation) this.results.confirm(row, job, recorded);
+      const skillStep = manual ? recorded : undefined;
+      const skillLaunch = skillStep && await resolveLaunch(device, skillStep, signal);
       this.results.event(row.id, 'step.result', {
         index: 1, action: result.action, status: 'succeeded',
         durationMs: Math.round(performance.now() - started),
@@ -321,6 +361,7 @@ export class RunExecution {
         status: 'succeeded',
         result: {
           kind: 'step', action: result.action, observationId: input.observationId,
+          ...(skillStep && { skillStep, skillList, skillLaunch }),
           foregroundApp: 'foregroundApp' in result ? result.foregroundApp : undefined,
           foregroundVerified: 'foregroundVerified' in result ? result.foregroundVerified : undefined,
           inputVerified: 'inputVerified' in result ? result.inputVerified : undefined,

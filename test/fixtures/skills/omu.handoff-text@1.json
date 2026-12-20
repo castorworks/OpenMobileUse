@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.handoff-text",
+  "version": 1,
+  "title": "Transfer text to another app",
+  "description": "把当前聚焦普通输入框中的文字填入目标应用指定空白框，不提交。 Fill a named empty field in another app from the current focused field. Never submit.",
+  "keywords": ["跨应用填入", "跨应用复制", "transfer text"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "appName": { "type": "string", "maxLength": 200 },
+    "label": { "type": "string", "maxLength": 200 }
+  },
+  "steps": [
+    {
+      "action": "handoffText",
+      "appName": { "param": "appName" },
+      "label": { "param": "label" }
+    }
+  ]
+}

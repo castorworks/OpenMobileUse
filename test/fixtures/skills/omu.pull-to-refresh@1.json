@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.pull-to-refresh",
+  "version": 1,
+  "title": "Pull to refresh the current list",
+  "description": "仅用于已在顶部且支持下拉刷新的列表。从内容区向下拉一次，保留当前应用。 Pull down within the current list at its top. Check for a refresh or new data.",
+  "keywords": ["下拉刷新", "下拉更新", "刷新列表", "刷新当前列表", "刷新一下列表", "刷新当前页面", "pull to refresh", "pull down to refresh", "refresh list", "refresh feed"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    { "action": "swipe", "fromX": 0.5, "fromY": 0.24, "toX": 0.5, "toY": 0.8, "durationMs": 520 }
+  ]
+}

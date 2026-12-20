@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.control-center",
+  "version": 1,
+  "title": "Pull down the top-right controls",
+  "description": "从右上角下拉一次，尝试打开控制中心或快捷设置。适用无主屏幕按钮的 iPhone、鸿蒙和安卓。 Pull down from the top right for controls or Quick Settings on iPhones without a Home button, HarmonyOS or Android. Android may combine panels.",
+  "keywords": ["控制中心", "控制面板", "快捷设置", "快捷开关", "快捷面板", "快速设置", "右上角下拉", "control center", "control centre", "quick settings", "quick panel", "quick toggles"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    { "action": "swipe", "fromX": 0.88, "fromY": 0, "toX": 0.88, "toY": 0.73, "durationMs": 400, "platforms": ["android", "harmony"] },
+    { "action": "swipe", "fromX": 0.88, "fromY": 0, "toX": 0.88, "toY": 0.4, "durationMs": 320, "platforms": ["ios"] }
+  ]
+}

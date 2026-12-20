@@ -61,11 +61,11 @@ test('app switching is idempotent and keyboard dismissal uses the same guarded p
   assert.deepEqual(actions, ['launch', 'hide']);
 });
 
-test('preparation waits for transient dialogs and hands protected prompts to the user without a tap', async () => {
+test('preparation waits for transient dialogs and returns persistent prompts without a tap', async () => {
   const alert = { ...view, controls: [{ role: 'Alert' }] };
   const queue = [alert, view, { ...view, controls: [{ role: 'Dialog', editable: true }] }];
   const skills = deviceSkills({ snapshot: async () => queue.shift(), perform: assert.fail });
   assert.equal(await skills.ensureDeviceReady(signal), view);
-  await assert.rejects(skills.ensureDeviceReady(signal), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  assert.equal((await skills.ensureDeviceReady(signal)).controls[0].role, 'Dialog');
   assert.equal(queue.length, 0);
 });

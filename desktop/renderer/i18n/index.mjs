@@ -19,7 +19,7 @@ function counted(key, count) {
   return t(form, { count: new Intl.NumberFormat(displayLanguage).format(count) });
 }
 
-const nice = (value) => localized(statusLabels, value, value || '—');
+const nice = (value) => localized(statusLabels, value, localized(issueMessages, value, value || '—'));
 const describe = (code) => {
   const message = localized(issueMessages, code);
   return message ? message + ' (' + code + ')' : code || '';

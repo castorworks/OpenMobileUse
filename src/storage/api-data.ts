@@ -1,3 +1,4 @@
+import { navigationAnchor, type NavigationAnchor } from '../perception/image/matching.js';
 import { HistoryQuery, type HistoryFilter } from './history-query.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -287,13 +288,7 @@ export class ApiData {
 
   getScript(grant: Grant, id: string) {
     const item = this.scriptRow(grant, id);
-    return { summary: { ...this.scriptSummary(item), canContinueRecording: !!this.recordingSource(item) }, etag: resourceTag(item) };
-  }
-
-  private recordingSource(source: Script): { platform: Platform; steps: unknown[] } | undefined {
-    const script = JSON.parse(source.document);
-    if (script.platform && !script.targets && script.steps.length < maxScriptSteps &&
-      script.steps.every((step: { inApp?: string }) => step.inApp)) return script;
+    return { summary: this.scriptSummary(item), etag: resourceTag(item) };
   }
 
   getScriptContent(grant: Grant, id: string, etag?: string) {
@@ -364,21 +359,6 @@ export class ApiData {
     this.db.prepare(`INSERT INTO api_conversations (id,owner,device_id,platform,title,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?)`).run(id, grant.subject, device.id, device.platform, title, now, now);
     return this.getConversation(grant, id);
-  }
-
-  continueRecording(grant: Grant, device: { id: string; platform: Platform }, scriptId: string, etag: string, title?: string) {
-    requirePermission(grant, 'scripts:read');
-    return this.transaction(() => {
-      const source = this.scriptRow(grant, scriptId);
-      requireMatch(resourceTag(source), etag);
-      const script = this.recordingSource(source);
-      if (!script || script.platform !== device.platform)
-        throw new ApiError(422, 'INVALID_CONVERSATION_RECORDING');
-      const { summary } = this.createConversation(grant, device, title ?? source.title);
-      const insert = this.db.prepare('INSERT INTO api_conversation_steps VALUES (?,?,0,?)');
-      script.steps.forEach((step: unknown, index: number) => insert.run(summary.id, index + 1, JSON.stringify(step)));
-      return this.getConversation(grant, summary.id);
-    });
   }
 
   getConversation(grant: Grant, id: string) {
@@ -550,6 +530,29 @@ export class ApiData {
     } catch { return false; }
   }
 
+  navigationAnchors(grant: Grant, id: string, app: string) {
+    if (!hasPermission(grant, 'conversations:read')) return [];
+    const item = this.conversationRow(grant, id);
+    if (item.owner !== grant.subject) return [];
+    // Reuse the retained recordings directly. Deleting history removes the
+    // associated suggestions and there is no separate cache to invalidate.
+    const rows = this.db.prepare(`
+      SELECT s.document FROM api_conversation_steps s
+      JOIN api_turns t ON t.conversation_id=s.conversation_id AND t.turn=s.turn
+      JOIN api_conversations c ON c.id=s.conversation_id
+      WHERE c.owner=? AND c.device_id=? AND t.status='succeeded'
+        AND json_extract(s.document,'$.action')='tapImage' AND json_extract(s.document,'$.inApp')=?
+      ORDER BY t.finished_at DESC, s.sequence LIMIT 48
+    `).all(item.owner, item.device_id, app);
+    const results: NavigationAnchor[] = [];
+    for (const row of rows) {
+      const candidate = navigationAnchor(JSON.parse(String(row.document)));
+      if (candidate && !results.some(r => r.anchor.rgb === candidate.anchor.rgb)) results.push(candidate);
+      if (results.length >= 6) break;
+    }
+    return results;
+  }
+
   previousCheckpoint(grant: Grant, id: string, turn: number): Checkpoint | undefined {
     const item = this.conversationRow(grant, id);
     // Manual actions may occur between the paused chat and its continuation.
@@ -561,7 +564,10 @@ export class ApiData {
       WHERE m.conversation_id=? AND m.turn<? AND m.role='user' ORDER BY m.turn DESC LIMIT 1
     `).get(id, turn);
     if (!row || row.status === 'succeeded') return;
-    if (['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'ACTION_NOT_AUTHORIZED', 'RESUME_REVIEW_REQUIRED']
+    // Older builds paused before dispatch. Resume from the last observation on an explicit continuation.
+    if (row.reason === 'ACTION_NOT_AUTHORIZED')
+      return { request: String(row.content), ...(row.body ? JSON.parse(String(row.body)) as Checkpoint : {}), review: false };
+    if (['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'RESUME_REVIEW_REQUIRED']
       .includes(String(row.reason))) return { request: String(row.content), review: true };
     // A hard service timeout can race the final turn deadline. Preserve the
     // same review gate as interruption, including a missing/in-flight snapshot.

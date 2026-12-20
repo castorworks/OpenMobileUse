@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.app-drawer",
+  "version": 1,
+  "title": "Swipe up for the Android app drawer",
+  "description": "先回桌面，再从桌面内容区上滑，尝试打开全部应用列表。仅适用于支持应用抽屉的桌面。 Return to the Android launcher and swipe up for the app drawer, if enabled.",
+  "keywords": ["应用抽屉", "程序抽屉", "所有应用列表", "全部应用列表", "打开应用列表", "桌面上滑", "打开抽屉", "app drawer", "all apps", "apps drawer"],
+  "platforms": ["android"],
+  "steps": [
+    { "skillId": "omu.home", "skillVersion": 1 },
+    { "action": "swipe", "fromX": 0.5, "fromY": 0.82, "toX": 0.5, "toY": 0.24, "durationMs": 360 }
+  ]
+}

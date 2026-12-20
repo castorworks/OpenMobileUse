@@ -39,7 +39,7 @@
             <span class="nav-icon chat-icon" aria-hidden="true"></span><span data-i18n="chat">Chat</span>
           </button>
           <button id="script-mode">
-            <span class="nav-icon scripts-icon" aria-hidden="true"></span><span data-i18n="scripts">Scripts</span>
+            <span class="nav-icon scripts-icon" aria-hidden="true"></span><span data-i18n="scripts">Skills</span>
           </button>
         </nav>
         <div class="rail-heading">
@@ -54,6 +54,21 @@
           >↻</button>
         </div>
         <nav id="devices" aria-label="Target devices" data-i18n-aria-label="targetDevices"></nav>
+        <section id="anti-idle" hidden aria-labelledby="anti-idle-title">
+          <label class="awake-default" data-i18n-title="antiIdleHint">
+            <span id="anti-idle-title" data-i18n="antiIdle">Keep screens on</span>
+            <input type="checkbox" role="switch" id="awake-global" data-i18n-aria-label="antiIdleGlobal" />
+          </label>
+          <div id="awake-device" hidden>
+            <label for="awake-mode" id="awake-name"></label>
+            <select id="awake-mode" aria-describedby="awake-status">
+              <option value="inherit" id="awake-inherit"></option>
+              <option value="on" data-i18n="antiIdleOn">On for this device</option>
+              <option value="off" data-i18n="antiIdleOff">Off for this device</option>
+            </select>
+          </div>
+          <p id="awake-status" role="status"></p>
+        </section>
         <p id="scan-status" class="rail-note" role="status"></p>
         <p id="service-warning" class="rail-note" role="status"></p>
         <button id="prepare-android" class="primary rail-android" hidden>Set up Android</button>
@@ -75,14 +90,29 @@
         <header class="workspace-head">
           <h1 id="workspace-title">Chat</h1>
           <button id="new-chat" class="outline" data-i18n="newChatButton">＋ New chat</button>
-          <button id="import-script" class="outline" hidden data-i18n="importScriptButton">＋ Import script</button>
-          <input id="script-file" type="file" accept=".json,application/json" hidden />
+          <div class="manage-actions" id="skill-actions" hidden>
+            <button id="import-skill" class="outline" data-i18n="importSkillButton">Import file</button>
+            <button id="new-skill" class="outline" data-i18n="newSkill">＋ New skill</button>
+            <button id="record-skill" class="primary" data-i18n="recordSkill">Record skill</button>
+          </div>
+          <input id="skill-file" type="file" accept=".json,.zip,application/json,application/zip" hidden />
         </header>
         <section id="chat-panel" aria-label="Task chat" data-i18n-aria-label="taskChat">
           <div class="chat-history">
             <label for="chats" data-i18n="chatHistory">Chat history</label>
             <select id="chats" aria-label="Chat history" data-i18n-aria-label="chatHistory"></select>
-            <button class="text-button" id="open-recording" hidden>View recording</button>
+            <input
+              type="search"
+              id="chat-search"
+              aria-label="Search chats"
+              data-i18n-aria-label="searchChats"
+              placeholder="Search chats"
+              data-i18n-placeholder="searchChats"
+            />
+            <button class="text-button" id="rename-chat" data-i18n="renameChat">Rename</button>
+            <button class="text-button" id="delete-chat" data-i18n="deleteChat">Delete</button>
+            <button class="text-button" id="more-chats" data-i18n="moreChats" hidden>Load more chats</button>
+            <button class="text-button" id="open-recording" hidden>Create skill</button>
           </div>
           <div class="chat-stream" id="chat-stream">
             <div class="chat-empty" id="chat-empty">
@@ -107,15 +137,61 @@
               <button class="stop" id="chat-stop" hidden>Stop</button>
             </div>
           </div>
-          <p class="hint recording-note" data-i18n="recordingNote">AI can read controls, screen text and skill summaries, then run matching skills. Save confirmed actions as a script.</p>
+          <p class="hint recording-note" data-i18n="recordingNote">AI can read controls, screen text and skill summaries, then run matching skills. Turn confirmed actions into a skill.</p>
         </section>
-        <section id="script-panel" aria-label="Scripts and skills" data-i18n-aria-label="scriptLibrary" hidden>
+        <section id="script-panel" aria-label="Skills" data-i18n-aria-label="scriptLibrary" hidden>
           <label for="script-search" class="sr-only" data-i18n="searchScripts">Search by name, skill ID or version</label>
           <input type="search" id="script-search" placeholder="Search by name, skill ID or version" data-i18n-placeholder="searchScripts" />
-          <label class="checkbox"><input type="checkbox" id="show-archived" /><span data-i18n="showArchived">Show archived scripts</span></label>
+          <div class="skill-filters">
+            <div class="seg" role="group" aria-label="Skill source" data-i18n-aria-label="skillSource">
+              <button id="skills-mine" aria-pressed="true" data-i18n="skillMine">This window</button>
+              <button id="skills-installed" aria-pressed="false" data-i18n="skillInstalled">Installed</button>
+            </div>
+          </div>
+          <p class="hint" id="skill-note" hidden></p>
           <p class="hint" id="script-target"></p>
           <div id="script-list"></div>
           <p class="muted" role="status" id="script-feedback"></p>
+        </section>
+        <section id="recorder" hidden aria-label="Record skill" data-i18n-aria-label="recordSkill">
+          <div class="rec-line">
+            <strong id="rec-status"></strong><time id="rec-time">00:00</time>
+            <span class="muted" id="rec-device"></span>
+            <button class="outline" id="rec-pause"></button>
+          </div>
+          <p class="hint" id="rec-hint"></p>
+          <div class="rec-line">
+            <strong id="rec-count"></strong>
+            <label class="checkbox"><input type="checkbox" id="rec-tidy" checked /><span data-i18n="recTidy">Organize steps</span></label>
+            <button class="text-button" id="rec-undo" data-i18n="recUndo" data-i18n-title="recUndoHint">Undo</button>
+          </div>
+          <div id="rec-steps" role="log" aria-live="polite"></div>
+          <p class="hint" id="rec-feedback" role="status"></p>
+          <div class="rec-line">
+            <button class="text-button" id="rec-home" data-i18n="recHome">Go home</button>
+            <button class="text-button" id="rec-keyboard" data-i18n="recKeyboard">Dismiss keyboard</button>
+          </div>
+          <div class="rec-line" id="rec-selected" hidden>
+            <span class="hint" id="rec-control"></span>
+            <button class="outline" id="rec-wait-control" data-i18n="recWaitSelected">Wait for control</button>
+            <button class="outline" id="rec-check-control" data-i18n="recCheckSelected">Check control</button>
+          </div>
+          <form id="rec-entry" class="rec-line" autocomplete="off">
+            <select id="rec-action" aria-label="Step" data-i18n-aria-label="skillStep">
+              <option value="replace" data-i18n="recReplace">Replace text</option>
+              <option value="append" data-i18n="recAppend">Append text</option>
+              <option value="launchApp" data-i18n="recLaunch">Launch app</option>
+              <option value="waitFor" data-i18n="recWait">Wait for label</option>
+              <option value="check" data-i18n="recCheck">Check result</option>
+            </select>
+            <input id="rec-text" maxlength="200" required />
+            <button id="rec-add" class="outline" type="submit"></button>
+          </form>
+          <div class="rec-line">
+            <button id="rec-cancel" class="text-button" data-i18n="cancel">Cancel</button>
+            <button id="rec-restart" class="outline" data-i18n="recRestart">Restart</button>
+            <button id="rec-finish" class="primary" data-i18n="recFinish">Finish and edit</button>
+          </div>
         </section>
         <section class="journal" id="script-journal" hidden>
           <div class="section-head">
@@ -135,7 +211,7 @@
               <div><small data-i18n="rechecked">Rechecked</small><b>—</b></div>
             </div>
             <ol id="events"></ol>
-            <p id="journal-empty" class="muted" data-i18n="journalEmpty">Run a script or skill to see its steps and verification results.</p>
+            <p id="journal-empty" class="muted" data-i18n="journalEmpty">Run a skill to see its steps and verification results.</p>
           </div>
         </section>
       </main>
@@ -200,12 +276,35 @@
           </div>
           <label id="manual-record-label" class="checkbox" hidden>
             <input id="manual-record" type="checkbox" />
-            <span data-i18n="recordManual">Add manual actions to this chat recording</span>
+            <span data-i18n="recordManual">Include manual steps in this skill</span>
           </label>
           <p id="manual-hint" class="hint"></p>
         </section>
       </aside>
     </div>
+    <dialog id="chat-rename-dialog" aria-labelledby="chat-rename-title">
+      <form id="chat-rename-form" method="dialog" autocomplete="off">
+        <h2 id="chat-rename-title" data-i18n="renameChatTitle">Rename conversation</h2>
+        <label for="chat-rename-name" data-i18n="chatTitleLabel">Conversation title</label>
+        <input id="chat-rename-name" type="text" maxlength="100" required />
+        <p id="chat-rename-error" class="hint" role="status"></p>
+        <div class="manage-actions">
+          <button type="submit" class="primary" data-i18n="saveChatTitle">Save</button>
+          <button type="button" id="chat-rename-cancel" class="outline" data-i18n="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="chat-delete-dialog" aria-labelledby="chat-delete-title">
+      <form id="chat-delete-form" method="dialog">
+        <h2 id="chat-delete-title" data-i18n="deleteChatTitle">Delete conversation</h2>
+        <p id="chat-delete-message"></p>
+        <p id="chat-delete-error" class="hint" role="status"></p>
+        <div class="manage-actions">
+          <button type="submit" class="stop" data-i18n="deleteChat">Delete</button>
+          <button type="button" id="chat-delete-cancel" class="outline" data-i18n="cancel">Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="skill-dialog" aria-labelledby="skill-title" aria-describedby="skill-target skill-privacy">
       <h2 id="skill-title"></h2>
       <p id="skill-target"></p>
@@ -218,23 +317,58 @@
         </div>
       </form>
     </dialog>
-    <dialog id="script-dialog" aria-labelledby="manage-title">
-      <form method="dialog"><button class="dialog-close" aria-label="Close" data-i18n-aria-label="close">×</button></form>
-      <h2 id="manage-title" data-i18n="manageScript">Manage script</h2>
-      <label for="script-name" data-i18n="scriptName">Script name</label><input id="script-name" maxlength="100" />
-      <div class="manage-actions">
-        <button id="save-name" class="primary" data-i18n="saveName">Save name</button>
-        <button id="export-script" class="outline" data-i18n="exportJson">Export JSON</button>
-        <button id="continue-recording" class="outline" hidden data-i18n="continueRecording">Continue recording in a new chat</button>
-        <button id="remove-script" class="text-button danger" data-i18n="removeScript">Remove</button>
-        <button id="restore-script" class="outline" hidden data-i18n="restoreScript">Restore to library</button>
-      </div>
-      <div id="remove-confirm" hidden>
-        <p id="remove-question"></p>
-        <button id="cancel-remove" class="outline" data-i18n="cancel">Cancel</button>
-        <button id="confirm-remove" class="outline danger" data-i18n="confirmRemove">Confirm removal</button>
-      </div>
-      <p class="hint" id="manage-feedback" role="status"></p>
+    <dialog id="skill-studio" aria-labelledby="studio-heading">
+      <form id="studio-form" autocomplete="off">
+        <div class="studio-top">
+          <button type="button" class="dialog-close" id="studio-close" aria-label="Close" data-i18n-aria-label="close">×</button>
+          <h2 id="studio-heading" data-i18n="makeSkill">Create skill</h2>
+          <p class="hint" data-i18n="studioPrivacy">Export a portable file for the OpenMobileUse API. The service does not store the skill.</p>
+        </div>
+        <div class="studio-content">
+          <div class="studio-identity">
+            <label><span data-i18n="skillName">Skill name</span><input id="studio-name" maxlength="120" required /></label>
+            <label><span data-i18n="skillIdLabel">Skill ID</span><input id="studio-id" maxlength="64" required spellcheck="false" /></label>
+            <label><span data-i18n="skillVersionLabel">Version</span><input id="studio-version" type="number" min="1" max="2147483647" required /></label>
+          </div>
+          <label><span data-i18n="skillPurpose">When to use</span><input id="studio-purpose" maxlength="240" data-i18n-placeholder="skillPurposeHint" /></label>
+          <label><span data-i18n="skillKeywords">Keywords</span><input id="studio-keywords" data-i18n-placeholder="skillKeywordsHint" /></label>
+          <div class="studio-platforms">
+            <span data-i18n="skillPlatforms">Platforms</span>
+            <label class="checkbox"><input type="checkbox" id="studio-android" />Android</label>
+            <label class="checkbox"><input type="checkbox" id="studio-harmony" />HarmonyOS</label>
+            <label class="checkbox"><input type="checkbox" id="studio-ios" />iOS</label>
+          </div>
+          <div class="studio-controls">
+            <h3 id="studio-count"></h3>
+            <select id="studio-picker" aria-label="Step" data-i18n-aria-label="skillStep"></select>
+            <button id="studio-add" class="outline" type="button" data-i18n="addSkillStep">＋ Add step</button>
+          </div>
+          <div class="rec-line studio-tools">
+            <button type="button" class="outline" id="studio-debug" data-i18n="debugAll">Test all</button>
+            <span class="hint" id="studio-device"></span>
+          </div>
+          <div id="studio-suggestions"></div>
+          <div id="studio-steps"></div>
+          <details class="studio-api" id="studio-api">
+            <summary data-i18n="studioApi">Preview API request</summary>
+            <p class="hint" data-i18n="studioApiHint">Provide your own device ID, token and idempotency key.</p>
+            <pre id="studio-payload"></pre>
+          </details>
+          <p class="hint" data-i18n="skillLiteralHint">Check fixed values and screen checks before saving. Use parameters for text that changes.</p>
+        </div>
+        <div class="studio-bottom">
+          <span id="studio-feedback" class="hint" role="status"></span>
+          <button id="studio-next" type="button" class="outline" data-i18n="debugNext" hidden>Next step</button>
+          <button id="studio-stop" type="button" class="outline" data-i18n="stop" hidden>Stop</button>
+          <button id="studio-cancel" type="button" class="outline" data-i18n="cancel">Cancel</button>
+          <button id="studio-keep" type="button" class="outline" data-i18n="keepSkill">Keep in window</button>
+          <select id="studio-format" aria-label="Format" data-i18n-aria-label="studioFormat">
+            <option value="json" data-i18n="studioJson">API JSON</option>
+            <option value="zip" data-i18n="studioZip">Skill ZIP</option>
+          </select>
+          <button id="studio-save" type="submit" class="primary" data-i18n="saveSkill">Export</button>
+        </div>
+      </form>
     </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form method="dialog"><button class="dialog-close" aria-label="Close" data-i18n-aria-label="close">×</button></form>

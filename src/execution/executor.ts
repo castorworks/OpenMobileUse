@@ -2,9 +2,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { CommentCloseProof } from '../features/video/comment-panel.js';
 import type { Device } from '../features/bluetooth/navigation.js';
 import { deviceSkills } from '../skills/registry.js';
+import { editMenuTarget } from './edit-menu.js';
 import { isTransientObservation, reason } from './observation.js';
 import {
-  matchingControls, observationId, resolveControl, visibleCenter,
+  containsPoint, matchingControls, observationId, pointInView, resolveControl, visibleCenter,
   type CommandStep, type Point, type StepDevice, type View, type WaitStep,
 } from './step-model.js';
 
@@ -129,8 +130,26 @@ export class ActionExecutor {
       await skills.dismissKeyboard(signal);
       return { action: step.kind, status: 'succeeded', observationId: id };
     }
+    if (step.kind === 'placeCursor') {
+      const editor = resolveControl(view, {}, true);
+      const point = pointInView(view, step.point);
+      // A clear button or an overlaid suggestion can sit inside an editor.
+      if (!containsPoint(editor.bounds, point) || view.controls.some(c => c !== editor &&
+          (c.editable || c.clickable === true || /Button|Switch|Toggle/i.test(c.role)) &&
+          c.bounds.width <= editor.bounds.width && c.bounds.height <= editor.bounds.height &&
+          containsPoint(c.bounds, point))) throw Error('INPUT_TARGET_CHANGED');
+      await device.perform({ kind: 'tap', point: step.point }, view, undefined, signal);
+      return { action: step.kind, status: 'succeeded', observationId: id };
+    }
+    if (step.kind === 'editMenu') {
+      const { node, selector } = editMenuTarget(view, step.commandName);
+      await device.perform({ kind: 'tap', selector }, view, node, signal);
+      return { action: step.kind, status: 'succeeded', observationId: id };
+    }
     const node =
       'selector' in step ? resolveControl(view, step.selector, step.kind === 'input') : undefined;
+    if (step.kind === 'input' && !step.selector.id && !step.selector.label && node?.value === undefined)
+      throw Error('INPUT_FOCUS_UNCONFIRMED');
     if (node) visibleCenter(view, node.bounds);
     if (step.kind === 'swipe' && typeof guard === 'object') guard.beforeSwipe?.(view);
     signal?.throwIfAborted();

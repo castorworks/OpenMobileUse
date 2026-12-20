@@ -3,6 +3,7 @@ import { actionObservation, canAct, canReview, label, preparation } from '../dev
 import { resumeState } from '../chat/continuation.mjs';
 
 export function renderButtons(ui) {
+  ui.recorder?.sync();
   const { $, state } = ui;
   const s = state(),
     device = ui.devices.find((x) => x.id === ui.selected),
@@ -47,6 +48,12 @@ export function renderButtons(ui) {
   $('open-recording').disabled = s.loadingChat || !!s.active;
   $('new-chat').disabled = !ui.selected || !free || s.loadingChat;
   $('chats').disabled = !ui.selected || !free || s.loadingChat;
+  const chatBusy = !!s.chat && (s.active?.chatId === s.chat.id || !!s.chat.activeRunId);
+  $('chat-search').disabled = !ui.selected || s.loadingChats;
+  $('rename-chat').disabled = !s.chat || s.loadingChat || s.chatAction || chatBusy;
+  $('delete-chat').disabled = !s.chat || s.loadingChat || s.chatAction || chatBusy;
+  $('more-chats').hidden = !s.chatCursor;
+  $('more-chats').disabled = s.loadingChats;
   $('prompt').disabled = !device?.available;
   $('manual-record').disabled = !canStart || !!s.blockedReason;
   if (ui.workspaceMode === 'script') {
@@ -55,7 +62,7 @@ export function renderButtons(ui) {
       : t('chooseScriptTarget');
     for (const button of $('script-list').querySelectorAll('[data-platforms]')) {
       const compatible = !!device && button.dataset.platforms.split(',').includes(device.platform);
-      button.disabled = !canStart || !compatible || button.dataset.archived === 'true';
+      button.disabled = !canStart || !compatible;
       button.title = device && !compatible ? t('incompatibleTarget') : '';
     }
   }

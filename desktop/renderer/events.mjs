@@ -68,6 +68,7 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
       return;
     }
     if (event.type === 'connection') return onConnection(event);
+    const debugging = ui.debugEvent?.(event);
     const s = state(event.device);
     if (event.type === 'run') {
       const r = event.record;
@@ -88,7 +89,7 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
           } else markFrame(event.device, null);
           s.reviewAfterRun = unknown ? 'review' : 'manual';
           if (ui.selected === event.device) void refresh(event.device);
-        } else if (ui.selected === event.device) {
+        } else if (ui.selected === event.device && !(debugging && ui.live?.streaming)) {
           delay(() => {
             if (ui.selected === event.device && !state().active && !state().busy && !hasCurrentChatFrame(ui, r))
               refresh(event.device);

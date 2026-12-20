@@ -2,13 +2,16 @@ import { t, nice, describe } from '../i18n/index.mjs';
 import { element } from '../components/dom.mjs';
 import { runActive, displayRun } from '../state.mjs';
 import { label, deviceWarning } from './access.mjs';
+import { bindAntiIdle } from './anti-idle.mjs';
 
 export function createDevices(ui, { refresh, refreshLibrary, render, status, showPlatformTools }) {
   const { $, api, state } = ui;
   const { message, feedback, setStatus } = status;
   let scanPending, androidScanTimer;
+  const antiIdle = bindAntiIdle(ui);
 
   function renderDevices() {
+    antiIdle.render();
     $('devices').replaceChildren(
       ...ui.devices.map((device) => {
         const b = element('button', undefined, 'device' + (device.available ? ' online' : ''));
@@ -80,6 +83,7 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
       const r = await api.devices();
       const previous = ui.devices.find((t) => t.id === ui.selected);
       ui.devices = r.devices;
+      antiIdle.connect(r.supportsAntiIdle);
       ui.scanErrors = r.scanErrors ?? {};
       ui.androidSetup = r.androidSetup;
       if (ui.model) ui.model.modelProfiles = r.modelProfiles || [];
@@ -214,5 +218,5 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
     await scan();
   }
 
-  return { renderDevices, selectDevice, scan, rescan, updateAndroidSetupButton, prepareAndroid, rescanAndroid };
+  return { renderDevices, selectDevice, scan, rescan, updateAndroidSetupButton, prepareAndroid, rescanAndroid, antiIdle };
 }

@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.pick-option",
+  "version": 1,
+  "title": "Open a picker and choose an option",
+  "description": "打开指定下拉框，等待选项出现后选择唯一匹配项，不提交。 Open a picker and select an exact visible option without submitting.",
+  "keywords": ["下拉框中选择", "选择下拉选项", "pick option"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "label": { "type": "string", "maxLength": 200 },
+    "option": { "type": "string", "maxLength": 200 }
+  },
+  "steps": [
+    {
+      "action": "pickOption",
+      "label": { "param": "label" },
+      "option": { "param": "option" }
+    }
+  ]
+}

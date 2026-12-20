@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.notifications",
+  "version": 1,
+  "title": "Pull down the notification shade",
+  "description": "从顶边左侧下拉一次，尝试打开通知中心，不点击或清除通知。 Pull down from the top left for notifications. Verify the list or empty state.",
+  "keywords": ["通知中心", "通知栏", "通知面板", "左上角下拉", "下拉通知", "查看未读通知", "看看新通知", "notification center", "notification centre", "notification shade", "notification panel", "show notifications"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    { "action": "swipe", "fromX": 0.18, "fromY": 0, "toX": 0.18, "toY": 0.78, "durationMs": 420 }
+  ]
+}

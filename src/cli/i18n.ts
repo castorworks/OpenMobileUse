@@ -4,7 +4,7 @@ const english = {
   environment: 'Environment: OMU_API_URL (default local service discovery or http://127.0.0.1:18765) and OMU_API_TOKEN',
   language: 'Use --lang <en|zh-CN> or OMU_LANG to choose the CLI language.',
   stepNotes: stepUsageNotes,
-  coordinateHelp: 'Coordinate taps and swipes require --observation from inspect.',
+  coordinateHelp: 'Coordinate gestures and editMenu require --observation from inspect.',
   commands: {
     serve: 'Start the Open Mobile Use service.',
     auth: 'Create or revoke a service access token.',
@@ -12,10 +12,15 @@ const english = {
     skills: 'List installed skills and versions.',
     doctor: 'Check whether the device can be controlled.',
     inspect: 'Capture the device screen and controls.',
-    run: 'Run a JSON script or an installed skill on the device.',
-    chat: 'Send a natural-language request to control the device.',
+    run: 'Run a skill file, an installed skill or a legacy script on the device.',
+    chat: 'Control the device and optionally export the confirmed steps as an API skill.',
     agent: 'Run an Agent task on the device.',
     tap: 'Tap a control or a point on the device screen.',
+    longPress: 'Hold and release a point once.',
+    doubleTap: 'Tap the same point twice in one gesture.',
+    drag: 'Hold, move and release an item.',
+    placeCursor: 'Tap a point inside the focused text field.',
+    editMenu: 'Choose a visible text editing command.',
     swipe: 'Swipe between two points on the device screen.',
     input: 'Enter text in a device input field.',
     launch: 'Launch an app on the device.',
@@ -37,14 +42,14 @@ const english = {
   inspectOnlyOption: '--include-layout requires inspect',
   repeatScope: '--repeat requires run or agent',
   repeatRange: '--repeat must be 1..100',
-  coordinateObservationRequired: 'Coordinate steps require --observation from inspect',
+  coordinateObservationRequired: 'Coordinate gestures and editMenu require --observation from inspect',
   inspectOutputRequired: '--output is required for inspect',
-  scriptRequired: 'run requires --script <file> or --skill <id>@<version>',
+  scriptRequired: 'run requires --skill-file <file>, --skill <id>@<version> or --script <file>',
   invalidSkill: 'Use run --skill <id>@<version> without --script',
-  invalidSkillArgs: 'Use --skill-args with --skill and a JSON object containing string values.',
+  invalidSkillArgs: 'Use --skill-args with --skill or --skill-file and a JSON object containing string values.',
   chatMessageRequired: 'chat requires --message (1–2000 characters)',
   chatInvalidOptions: 'chat does not accept --task or --script',
-  recordingExists: 'Recording output already exists',
+  recordingExists: 'Skill output already exists',
   agentTaskRequired: 'agent requires --task <registered ID or task.json>',
   bluetoothVisionUnsupported: 'Bluetooth Agent does not accept --vision',
 };
@@ -53,7 +58,7 @@ const chinese: typeof english = {
   environment: '环境变量：OMU_API_URL（默认发现本地服务，或使用 http://127.0.0.1:18765）和 OMU_API_TOKEN',
   language: '使用 --lang <en|zh-CN> 或 OMU_LANG 选择命令行语言。',
   stepNotes: 'Android 上有重复控件 ID 时，tap 和 waitFor 支持 --id <id> --role <role> --within <卡片名称> [--card-x <0..1> --card-y <0..1>]。\n--ability 和 --module 仅用于鸿蒙。单步命令均支持 [--observation <observationId>] [--json]。',
-  coordinateHelp: '按坐标点击或滑动时，须用 --observation 传入 inspect 返回的观察 ID。',
+  coordinateHelp: '坐标手势和 editMenu 须用 --observation 传入 inspect 返回的观察 ID。',
   commands: {
     serve: '启动 Open Mobile Use 服务。',
     auth: '创建或撤销服务访问令牌。',
@@ -61,10 +66,15 @@ const chinese: typeof english = {
     skills: '列出已安装的技能和版本。',
     doctor: '检查设备能否被控制。',
     inspect: '采集设备截图和控件信息。',
-    run: '在设备上运行 JSON 脚本或已安装的技能。',
-    chat: '发送自然语言指令来控制设备。',
+    run: '在设备上运行技能文件、已安装技能或旧脚本。',
+    chat: '通过自然语言控制设备，可将已确认的步骤导出为 API 技能。',
     agent: '在设备上执行 Agent 任务。',
     tap: '点击设备屏幕上的控件或坐标。',
+    longPress: '长按指定位置后松开。',
+    doubleTap: '在指定位置双击一次。',
+    drag: '按住目标，移动到指定位置后松开。',
+    placeCursor: '在已聚焦的输入框内点按一次，尝试移动光标。',
+    editMenu: '在已显示的编辑菜单中选择命令。',
     swipe: '在设备屏幕的两个坐标之间滑动。',
     input: '在设备的输入框中输入文字。',
     launch: '在设备上启动应用。',
@@ -86,14 +96,14 @@ const chinese: typeof english = {
   inspectOnlyOption: '--include-layout 仅用于 inspect',
   repeatScope: '--repeat 仅用于 run 或 agent',
   repeatRange: '--repeat 必须是 1 到 100 之间的整数',
-  coordinateObservationRequired: '坐标操作须用 --observation 传入 inspect 返回的观察 ID',
+  coordinateObservationRequired: '坐标手势和 editMenu 须用 --observation 传入 inspect 返回的观察 ID',
   inspectOutputRequired: 'inspect 需要通过 --output 指定输出目录',
-  scriptRequired: 'run 需要通过 --script 指定脚本或通过 --skill 指定技能和版本',
+  scriptRequired: 'run 需要通过 --skill-file 指定技能文件、--skill 指定已安装技能，或 --script 指定旧脚本',
   invalidSkill: '请使用 run --skill <技能 ID>@<版本号>，不能同时指定 --script',
-  invalidSkillArgs: '请配合 --skill 使用 --skill-args，参数必须是值为字符串的 JSON 对象。',
+  invalidSkillArgs: '请配合 --skill 或 --skill-file 使用 --skill-args，参数必须是值为字符串的 JSON 对象。',
   chatMessageRequired: 'chat 需要通过 --message 提供 1 到 2000 个字符的指令',
   chatInvalidOptions: 'chat 不支持 --task 或 --script',
-  recordingExists: '要保存的录制文件已存在',
+  recordingExists: '要导出的技能文件已存在',
   agentTaskRequired: 'agent 需要通过 --task 指定已注册的任务 ID 或 task.json 文件',
   bluetoothVisionUnsupported: '蓝牙 Agent 任务不支持 --vision',
 };
@@ -143,9 +153,10 @@ omu skills --json
 omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
 omu inspect --device <deviceId> --output <dir> [--include-layout]
+omu run --device <deviceId> --skill-file <file.json> [--skill-args <json>] [--repeat 5] --json
 omu run --device <deviceId> --script <file> [--repeat 5] [--output <dir>] --json
 omu run --device <deviceId> --skill <id>@<version> [--skill-args <json>] [--repeat 5] [--output <dir>] --json
-omu chat --device <deviceId> --message <request> [--vision] [--model-profile <id>] [--output <recording.json>] --json
+omu chat --device <deviceId> --message <request> [--vision] [--model-profile <id>] [--output <skill.json>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 
 export function cliHelp(messages: CliMessages) {

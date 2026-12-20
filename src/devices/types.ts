@@ -57,14 +57,34 @@ export type WaitStep = {
   state: 'visible' | 'hidden';
   timeoutMs: number;
 };
-export type CommandStep = Step | BackStep | WaitStep | LaunchStep | { kind: 'goHome' } | { kind: 'dismissKeyboard' };
+export type EditCommand = 'selectAll' | 'copy' | 'cut' | 'paste';
+export type CommandStep = Step | BackStep | WaitStep | LaunchStep | { kind: 'goHome' } | { kind: 'dismissKeyboard' }
+  | { kind: 'placeCursor'; point: Point }
+  | { kind: 'editMenu'; commandName: EditCommand };
 export type Step =
+  | { kind: 'recentApps' }
   | { kind: 'tap'; selector: Selector }
   | { kind: 'tap'; point: Point }
+  | { kind: 'longPress'; point: Point; duration: number }
+  | { kind: 'doubleTap'; point: Point }
+  | { kind: 'drag'; from: Point; to: Point; duration: number }
   | { kind: 'swipe'; from: Point; to: Point; duration: number }
   | { kind: 'input'; selector: Selector; text: string; replace: boolean };
 export type InstalledApp = { id: string; name?: string };
+// A live IME identity is valid only for the current observation. Record only
+// the stable field attributes, never the window token or editor instance.
+export type FocusedEditor = {
+  window: string; fieldId: string; inputType: number;
+  identity: string; cursor: number;
+};
+export type EditorTarget = { window: string; id: string; point: Point };
+export interface FocusedInput {
+  locate?(view: View, signal: AbortSignal): Promise<EditorTarget | undefined>;
+  read(view: View, signal: AbortSignal): Promise<FocusedEditor | undefined>;
+  insert(view: View, editor: FocusedEditor, text: string, signal: AbortSignal): Promise<void>;
+}
 export interface StepDevice {
+  readonly focusedInput?: FocusedInput;
   readonly screen?: ScreenDriver;
   // Only an active automation session can opt into recovery. Raw drivers,
   // previews, diagnostics and observation-bound manual steps never do.

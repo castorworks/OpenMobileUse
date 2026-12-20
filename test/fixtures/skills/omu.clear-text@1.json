@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.clear-text",
+  "version": 1,
+  "title": "Clear the focused text field",
+  "description": "清空当前聚焦的普通输入框，核对内容为空后停下。 Empty the focused non-secret field, verify that it is blank and stop without submitting.",
+  "keywords": ["清空输入框", "清空文本框", "清空搜索框", "清空输入内容", "清空输入框内容", "清除输入框内容", "清除输入内容", "clear the focused field", "clear input field", "clear search field", "clear text field", "clear search box"],
+  "platforms": ["android", "harmony", "ios"],
+  "steps": [
+    { "action": "input", "text": "", "replace": true }
+  ]
+}

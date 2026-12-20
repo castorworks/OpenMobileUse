@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import type { CommandStep, Control, Point, Selector, Step, StepDevice, View } from '../devices/types.js';
 import type { ScreenState } from '../skills/types.js';
 import { checkScreenState, getLockState } from '../skills/lock.js';
-import { hasSystemDialog } from '../skills/dialog.js';
 import { isWriteTarget } from './intent.js';
 import { containsPoint, matchingControls, pointInView, visibleCenter } from './selectors.js';
 
@@ -21,8 +20,7 @@ export function lockScreen(view: View) {
 
 export function screenAvailable(view: View) {
   if (lockScreen(view)) throw Error('DEVICE_LOCKED');
-  if (view.controls.some(c => c.secret) || hasSystemDialog(view))
-    throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+  if (view.controls.some(c => c.secret)) throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
 }
 
 // Never wake or swipe here. A sleeping device can still expose the previous

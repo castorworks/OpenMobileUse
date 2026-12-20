@@ -1,4 +1,4 @@
-import { imageFrame, modelImage } from '../../perception/image/matching.js';
+import { imageFrame, matchNavigation, modelImage, type NavigationAnchor } from '../../perception/image/matching.js';
 import { readScreenText, type ScreenTextRecognizer } from '../../perception/ocr/text.js';
 import {
   anonymousInput, isIconControl, isScreenContainer, pointInView, uniqueSelector, visibleCenter,
@@ -111,12 +111,13 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
 
 export async function inspectFrame(
   device: StepDevice, identity: string, view: View, signal: AbortSignal,
-  { inspectScreen, sendImage, visualPoint, captureIssue, imageIssue, recognizeText }: {
-    inspectScreen: boolean; sendImage: boolean; visualPoint?: Point; captureIssue?: string;
-    imageIssue?: string; recognizeText?: ScreenTextRecognizer;
+  { inspectScreen, sendImage, preferText, navigation, insertedText, visualPoint, captureIssue, imageIssue, recognizeText }: {
+    inspectScreen: boolean; sendImage: boolean; preferText?: boolean; insertedText?: string; visualPoint?: Point; captureIssue?: string;
+    imageIssue?: string; recognizeText?: ScreenTextRecognizer; navigation?: NavigationAnchor[];
   },
 ) {
   const screenText = new Map<string, { text: string; x: number; y: number }>();
+  const matched = new Map<string, NavigationAnchor & Point>();
   let textStatus = captureIssue ?? imageIssue;
   let frame: Buffer | undefined;
   let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;
@@ -124,12 +125,8 @@ export async function inspectFrame(
   let ocrView: View | undefined;
   if (inspectScreen && captureIssue === undefined) {
     try {
-      if (sendImage) {
-        frame = await imageFrame(device, identity, view, signal);
-        modelFrame = await modelImage(frame);
-      }
-      if (!sendImage || visualPoint) {
-        const scan = await readScreenText(device, identity, view, signal, frame, recognizeText);
+      if (!sendImage || visualPoint || preferText) {
+        const scan = await readScreenText(device, identity, view, signal, undefined, recognizeText, true);
         ocrImage = scan.image;
         ocrView = scan.view;
         for (const { text, x, y } of scan.targets.slice(0, observationItemLimit)) {
@@ -139,13 +136,31 @@ export async function inspectFrame(
             y: Math.round(y * 100) / 100,
           });
         }
-        if (!screenText.size) textStatus = 'No uniquely readable labels found';
+        if (scan.unavailable) textStatus = 'SCREEN_TEXT_UNAVAILABLE';
+        else if (!screenText.size) textStatus = 'No uniquely readable labels found';
       }
     } catch (error) {
       signal.throwIfAborted();
       if (reason(error) !== 'SCREEN_TEXT_UNAVAILABLE') throw error;
       textStatus = 'SCREEN_TEXT_UNAVAILABLE';
     }
+    if (ocrImage && navigation?.length) {
+      for (const icon of await matchNavigation(ocrImage, navigation))
+        matched.set('h' + (matched.size + 1), icon);
+    }
+    // If OCR produced no usable content, reuse its validated PNG. Decorative
+    // punctuation, keyboard letters and the status bar aren't enough to act.
+    const readable = [...screenText.values()].some(({ text, y }) =>
+      y > 0.05 && /\p{Script=Han}|[\p{L}\p{N}]{2}/u.test(text));
+    // A cursor advance cannot prove what an IME actually committed. When
+    // possible, show the existing frame if local text misses the expected echo.
+    const compact = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+    const missingEcho = insertedText && ![...screenText.values()].some(line =>
+      compact(line.text).includes(compact(insertedText)));
+    if (sendImage && (!preferText || missingEcho || (!readable && !matched.size))) {
+      frame = ocrImage ?? await imageFrame(device, identity, view, signal);
+      modelFrame = await modelImage(frame);
+    }
   }
-  return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText };
+  return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText, matched };
 }

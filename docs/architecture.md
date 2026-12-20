@@ -17,7 +17,7 @@ The CLI and desktop workbench share a service. For a manual action, the renderer
 | Host and shared code | `src/host/`, `src/shared/`, `src/paths.ts` | Host tool discovery, shared validation and installation paths have separate owners. |
 | Desktop | `desktop/main/`, `desktop/renderer/`, `desktop/build/` | The main process owns windows, IPC, local service management, preferences and host setup. The renderer groups chat, devices, scripts and settings by feature. Native OCR builds and macOS packaging live in `build/`. |
 
-For a new platform capability, implement the driver in `src/devices/<platform>/` and bind it in `src/skills/registry.ts`. Route device writes through the executor. To combine existing actions, see [workflow skills](skills.md) and `examples/skills/`. Keep regular scripts in `examples/scripts/` and agent tasks in `examples/tasks/`.
+For a new platform capability, implement the driver in `src/devices/<platform>/` and bind it in `src/skills/registry.ts`. Route device writes through the executor. To combine existing actions, see [workflow skills](skills.md) and `examples/skill-templates/`. The manifests in `test/fixtures/skills/` are development fixtures. They are excluded from the service and desktop packages. Keep regular scripts in `examples/scripts/` and agent tasks in `examples/tasks/`.
 
 ## One agent turn
 
@@ -51,7 +51,7 @@ Repeating the same sequence of 2–8 screen transitions twice without advancing 
 
 The tool receipt and the next observation's `lastSkill` report the result. See [device and workflow skills](skills.md) for examples and permissions.
 
-An exact `run omu.open-settings@1` invocation executes locally without model selection or fallback. A short, single search can also skip inference when a unique search form is visible. Ordinary chat still requires a configured model profile. Use the [task evaluation guide](task-eval.md) to measure model calls, completion time and false success reports with independent observations.
+After you install `demo.settings@1`, an exact `run demo.settings@1` invocation executes locally without model selection or fallback. A short, single search can also skip inference when a unique search form is visible. Ordinary chat still requires a configured model profile. Use the [task evaluation guide](task-eval.md) to measure model calls, completion time and false success reports with independent observations.
 
 ## Entry points and dependencies
 

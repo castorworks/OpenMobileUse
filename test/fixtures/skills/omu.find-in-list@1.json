@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.find-in-list",
+  "version": 1,
+  "title": "Find text in a list",
+  "description": "在当前列表中向后或向前逐屏查找唯一可见的目标行，找到后不点击。 Find an exact row in the current list and stop without tapping.",
+  "keywords": ["列表中查找", "在列表里找", "find in list"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "label": { "type": "string", "maxLength": 200 },
+    "direction": { "type": "string", "maxLength": 5 }
+  },
+  "steps": [
+    {
+      "action": "findInList",
+      "label": { "param": "label" },
+      "direction": { "param": "direction" }
+    }
+  ]
+}

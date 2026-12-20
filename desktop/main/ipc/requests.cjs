@@ -10,6 +10,7 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
   };
   const methods = [
     'devices',
+    'antiIdle',
     'probe',
     'refresh',
     'livePreview',
@@ -27,15 +28,13 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'saveSettings',
     'library',
     'conversation',
-    'scripts',
-    'scriptInfo',
-    'importScript',
-    'renameScript',
-    'removeScript',
-    'restoreRecording',
-    'saveRecording',
-    'continueRecording',
-    'exportScript',
+    'renameConversation',
+    'deleteConversation',
+    'skills',
+    'draftSkill',
+    'importSkill',
+    'validateSkill',
+    'exportSkill',
     'startEmulator',
     'environment',
     'diagnoseService',
@@ -78,19 +77,15 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
         });
         return { ok: true, value: folder.canceled ? null : await chooseAndroidSdk(folder.filePaths[0], workbench.language) };
       }
-      if (name === 'exportScript') {
-        const { script, title } = await workbench.exportScript(args[0]);
+      if (name === 'exportSkill') {
+        const { filename, data } = await workbench.exportSkill(args[0], args[1]);
+        const extension = args[1] === 'zip' ? 'zip' : 'json';
         const file = await dialog.showSaveDialog(window, {
-          title: text('exportScriptTitle'),
-          defaultPath: basename(title).replace(/[\x00-\x1f<>:"/\\|?*]/g, '_') + '.json',
-          filters: [{ name: text('scriptFileType'), extensions: ['json'] }],
+          title: text('exportSkillTitle'),
+          defaultPath: basename(filename),
+          filters: [{ name: text('skillFileType'), extensions: [extension] }],
         });
-        if (!file.canceled)
-          await writeFile(
-            file.filePath,
-            JSON.stringify(script, null, 2) + '\n',
-            { mode: 0o600 },
-          );
+        if (!file.canceled) await writeFile(file.filePath, data, { mode: 0o600 });
         return { ok: true, value: !file.canceled };
       }
       return { ok: true, value: await workbench[name](...args) };

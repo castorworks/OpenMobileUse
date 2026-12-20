@@ -25,43 +25,47 @@ function textTool(
 
 type DecisionState = {
   tryAlternative: boolean;
+  focusedInput?: boolean;
+  focusEditor?: boolean;
   capabilities: ReturnType<typeof deviceCapabilities>;
 };
 
 export function conversationTools(
   token: string, platform: Platform,
   nativeControls: ReturnType<typeof screenControls>, captured: Awaited<ReturnType<typeof inspectFrame>>,
-  { swipeRequest, player, form, sendImage, inspectScreen, useNativeView, swipeSpent, skillEvidence,
-    capabilities, tryAlternative }:
+  { swipeRequest, player, form, sendImage, inspectScreen, useNativeView, swipeSpent, skillEvidence, needsScreen,
+    capabilities, tryAlternative, focusedInput, focusEditor }:
     DecisionState & {
       swipeRequest: ReturnType<typeof singleSwipeRequest>; player: boolean; form: boolean;
       sendImage: boolean; inspectScreen: boolean; useNativeView: boolean; swipeSpent: boolean; skillEvidence: boolean;
+      needsScreen?: boolean;
     },
   findingTargets: string[] = [],
   collection?: { active?: string; needsReviews: boolean },
 ) {
   const { targets, tappable, fields, navigation } = nativeControls;
-  const { frame, screenText } = captured;
+  const { frame, screenText, matched = new Map() } = captured;
   const swipe = tool(
     token,
     'swipe',
-    'Move the finger once. Optional note records a distinct finding on this page before leaving.',
+    'Swipe inside. Up shows lower rows. A note saves a finding.',
     {
       direction: swipeRequest && !swipeRequest.anyDirection ? ['up'] : ['up', 'down', 'left', 'right'],
     },
   );
   if (collection) swipe.function.description = 'Move the finger once. Save visible items before moving.';
   else swipe.function.parameters.properties.note = { type: 'string', maxLength: 180 };
+  const evidence = needsScreen ? [] : ['foreground', ...(skillEvidence ? ['lastSkill'] : [])];
+  evidence.push(...targets.keys(), ...screenText.keys());
   let tools: Tool[] = [
     textTool(token, 'launch_app', 'Open settings or a known installed package/bundle ID. No names.',
       'app', 200, {}, launchIdPattern),
     ...(swipeSpent ? [] : [swipe]),
     tool(token, 'wait', 'Wait for a pending UI change.'),
     textTool(token, 'ask_user', 'Request a missing decision or manual action.', 'message', 800),
-    textTool(token, 'finish', 'Report the result and cite current proof.', 'message', 1000, {
-      evidence: ['foreground', ...(skillEvidence ? ['lastSkill'] : []), ...targets.keys(), ...screenText.keys()],
-    }),
   ];
+  if (evidence.length)
+    tools.push(textTool(token, 'finish', 'Report the result and cite current proof.', 'message', 1000, { evidence }));
   if (capabilities.installedApps)
     tools.push(textTool(token, 'open_app_by_name', 'Open a uniquely matching installed app by exact display name.',
       'name', 100, {}, /^[^\s\x00-\x1f\x7f][^\x00-\x1f\x7f]*$/));
@@ -71,7 +75,7 @@ export function conversationTools(
     tools.push(tool(token, 'dismiss_keyboard', 'Hide the software keyboard without submitting text.', {}));
   if (player)
     tools.push(tool(token, 'pause_video_center', 'Only for an explicit centre-tap pause. Check playback before and after one tap.'));
-  if (capabilities.screenshot && (!inspectScreen || useNativeView))
+  if (capabilities.screenshot && (!inspectScreen || useNativeView || (sendImage && !frame)))
     tools.push(
       tool(
         token,
@@ -104,10 +108,10 @@ export function conversationTools(
       tools.push(visual);
     }
   }
-  if (tappable.length || screenText.size)
+  if (tappable.length || screenText.size || matched.size)
     tools.push(
-      tool(token, 'tap', 'Tap the matching current control or OCR ref.', {
-        target: [...tappable, ...screenText.keys()],
+      tool(token, 'tap', 'Tap a current control, matched navigation icon or OCR ref.', {
+        target: [...tappable, ...matched.keys(), ...screenText.keys()],
       }),
     );
   if (fields.length)
@@ -116,13 +120,20 @@ export function conversationTools(
         target: fields,
       }),
     );
+  if (focusEditor)
+    tools.push(tool(token, 'focus_editor', 'Focus the single visible Android text box at visibleEditor without typing.'));
+  if (focusedInput && !fields.length)
+    tools.push(textTool(token, 'input_focused',
+      'Insert the complete requested text at the current Android cursor in one operation. Does not submit or clear.', 'text', 2000));
   if (platform !== 'ios' || navigation.length)
     tools.push(
-      tool(token, 'back', 'Navigate back.', platform === 'ios' ? { target: navigation } : {}),
+      platform === 'ios'
+        ? tool(token, 'back', 'Choose the parent page button.', { target: navigation })
+        : tool(token, 'back', 'Back once. Check which layer closed.'),
     );
   if (form) {
     // A raw tap on this form could submit an old query or choose an autocomplete suggestion.
-    tools = tools.filter(t => !['tap', 'tap_visual', 'input_text'].includes(t.function.name));
+    tools = tools.filter(t => !['tap', 'tap_visual', 'input_text', 'input_focused'].includes(t.function.name));
     tools.push(tool(token, 'verified_search', 'Verify the exact query, submit once and read results. report ends the task. continue allows follow-up steps.', {
       next: ['report', 'continue'],
     }));

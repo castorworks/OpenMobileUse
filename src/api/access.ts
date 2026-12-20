@@ -5,7 +5,7 @@ export function authorizeRun(grant: Grant, request: RunRequest) {
   requirePermission(grant, 'runs:submit');
   requireDevice(grant, request.deviceId);
   const input = request.input as Record<string, unknown>;
-  if (input.livePreview !== undefined) {
+  if (input.livePreview !== undefined || input.recordSkill === true) {
     for (const scope of ['devices:read', 'runs:read', 'artifacts:read']) requirePermission(grant, scope);
   }
   if (request.kind === 'diagnose' || input.includeLayout === true) requirePermission(grant, 'devices:diagnose');

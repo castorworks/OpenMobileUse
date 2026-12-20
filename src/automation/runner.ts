@@ -49,6 +49,8 @@ export async function prepareScript(raw: unknown, platform: Platform) {
     try {
       if (!object(step)) throw Error('INVALID_STEP');
       const { target, platforms, inApp, reading, screen, ...command } = step;
+      if (command.action === 'recentApps' && (target !== undefined || reading !== undefined ||
+          screen !== undefined || command.observation !== undefined)) throw Error('INVALID_STEP');
       if (platforms !== undefined) {
         if (!Array.isArray(platforms) || !platforms.length || !platforms.every(isScriptPlatform))
           throw Error('INVALID_STEP_PLATFORMS');

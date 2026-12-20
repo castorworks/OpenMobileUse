@@ -55,12 +55,24 @@ export async function readScreenText(
   signal: AbortSignal,
   captured?: Buffer,
   recognize: ScreenTextRecognizer = recognizeScreenText,
+  allowUnavailable = false,
 ) {
   screenAvailable(before);
   signal.throwIfAborted();
   const image = captured ?? (await device.screenshot());
   const size = screenshotSize(image, before);
-  const lines = await recognize(image, size, signal);
+  // The conversation can still use this frame for local icon matching or
+  // vision. A recorded OCR step must fail if its recognizer is unavailable.
+  let unavailable = false;
+  let lines: ScreenTextLine[];
+  try {
+    lines = await recognize(image, size, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!allowUnavailable || !(error instanceof Error && error.message === 'SCREEN_TEXT_UNAVAILABLE')) throw error;
+    lines = [];
+    unavailable = true;
+  }
   const fresh = await device.snapshot();
   signal.throwIfAborted();
   guardObservation(identity, before, { kind: 'check' }, screenAvailable)(fresh);
@@ -78,7 +90,7 @@ export async function readScreenText(
       line.y > 0 &&
       line.y < 1,
   );
-  return { targets, view: fresh, image };
+  return { targets, view: fresh, image, unavailable };
 }
 
 export async function executeTextTarget(

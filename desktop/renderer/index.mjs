@@ -26,7 +26,7 @@ const { busy, refresh, markFrame } = preview;
 const history = createHistory(ui, { message });
 const { refreshLibrary } = history;
 const { renderJournal, setJournal } = createJournal(ui);
-const library = createLibrary(ui, { status, busy, switchMode, refreshLibrary, setJournal });
+const library = createLibrary(ui, { status, busy, switchMode, setJournal, preview });
 const { refreshScripts, drawScripts } = library;
 ui.live = createLiveView(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts });
 const deviceList = createDevices(ui, {
@@ -58,7 +58,7 @@ function switchMode(value) {
   $('script-panel').hidden = chatting;
   $('script-journal').hidden = chatting;
   $('new-chat').hidden = !chatting;
-  $('import-script').hidden = chatting;
+  $('skill-actions').hidden = chatting;
   $(chatting ? 'chat-mode' : 'script-mode').setAttribute('aria-current', 'page');
   $(chatting ? 'script-mode' : 'chat-mode').removeAttribute('aria-current');
   $('manual-record-label').hidden = !chatting || !state().chat?.id;
@@ -80,6 +80,7 @@ function onConnection(event) {
     for (const [id, value] of states) if (value.frame) markFrame(id, null);
   }
   renderFrame();
+  ui.recorder.sync();
   if (event.reconnected) void scan().then(() => {
     if (ui.workspaceMode === 'script') void refreshScripts();
     const id = ui.selected;

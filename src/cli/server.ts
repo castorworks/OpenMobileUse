@@ -62,7 +62,7 @@ function limitsFromEnvironment(): RunServiceOptions['limits'] {
   catch { throw new ApiError(400, 'INVALID_API_LIMITS'); }
   const keys = new Set([
     'requestBytes', 'queuePerDevice', 'observationTtlMs', 'maximumTimeoutMs', 'defaultTimeoutMs',
-    'runRetentionMs', 'eventRetentionMs', 'screenshotRetentionMs',
+    'runRetentionMs', 'eventRetentionMs', 'screenshotRetentionMs', 'runHistoryLimit',
   ]);
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.entries(value).some(([key, item]) => !keys.has(key) || !Number.isSafeInteger(item) ||

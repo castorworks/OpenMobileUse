@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.control-center-button",
+  "version": 1,
+  "title": "Swipe up for controls on an iPhone with a Home button",
+  "description": "仅适用于有实体主屏幕按钮的 iPhone。从底边上滑一次尝试打开控制中心。 Only for iPhones with a physical Home button. Swipe up from the bottom edge for Control Center.",
+  "keywords": ["控制中心", "底边上滑控制中心", "底部上滑控制中心", "control center", "control centre", "swipe up for controls"],
+  "platforms": ["ios"],
+  "steps": [
+    { "action": "swipe", "fromX": 0.5, "fromY": 1, "toX": 0.5, "toY": 0.48, "durationMs": 380 }
+  ]
+}

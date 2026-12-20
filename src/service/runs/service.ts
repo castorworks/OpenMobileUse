@@ -17,6 +17,7 @@ import {
 } from '../../storage/run-store.js';
 import { NativeServiceDrivers, type ServiceDrivers } from '../devices/drivers.js';
 import { DeviceRegistry } from '../devices/registry.js';
+import { AntiIdle } from '../devices/anti-idle.js';
 import { LiveControls, type TouchInput } from '../devices/live-controls.js';
 import { NativeGestures } from '../devices/native-gestures.js';
 import { RunScheduler } from '../scheduler/scheduler.js';
@@ -36,6 +37,7 @@ export type { ModelProfile, RunRequest, RunResources, RunServiceOptions, Service
 const day = 24 * 60 * 60 * 1000;
 
 export class RunService {
+  readonly antiIdle: AntiIdle;
   private readonly store: RunStore;
   private readonly db: DatabaseSync;
   private readonly artifacts: ArtifactStore;
@@ -81,6 +83,7 @@ export class RunService {
       ],
     });
     this.devices = new DeviceRegistry(options.data, this.drivers, id => this.sessions.hasPending(id));
+    this.antiIdle = new AntiIdle(this.db, this.devices, this.drivers);
     this.authorized = options.authorized;
     this.limits = {
       requestBytes: 8 * 1024 * 1024,
@@ -91,6 +94,7 @@ export class RunService {
       runRetentionMs: 30 * day,
       eventRetentionMs: 7 * day,
       screenshotRetentionMs: day,
+      runHistoryLimit: 256,
       ...options.limits,
     };
     this.artifacts = new ArtifactStore(options.data, this.store, options.artifactDir, this.limits.screenshotRetentionMs);
@@ -145,6 +149,7 @@ export class RunService {
       await this.artifacts.removeOrphans();
       this.ready = true;
       await this.devices.scan();
+      this.antiIdle.start();
       this.scheduler.schedule();
       this.interval = setInterval(() => {
         this.scheduler.schedule();
@@ -165,6 +170,7 @@ export class RunService {
   async close() {
     this.draining = true;
     clearInterval(this.interval);
+    await this.antiIdle.close();
     await this.scheduler.drain();
     await this.touches.close();
     await Promise.allSettled([this.devices.scanning, this.retention]);
@@ -179,6 +185,7 @@ export class RunService {
     const { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs } = this.limits;
     return {
       ...serviceVersion,
+      antiIdle: true,
       kinds: [...kinds],
       drivers: this.devices.statuses(),
       modelProfiles: this.profiles.map(({ id, allowsImages }) => ({ id, allowsImages: allowsImages === true })),
@@ -270,7 +277,16 @@ export class RunService {
     let started = false;
     let result: Result;
     try {
+      if (request.kind === 'step' && request.input.recordSkill === true) {
+        const input = this.store.manualInputs.get(row.id);
+        if (!input) throw Error('RUN_INTERRUPTED');
+        Object.assign(request.input, input);
+      }
       this.checkAuthorization(principal, request);
+      if (job.inlineSkill) {
+        job.script = this.store.inlineSkills.get(row.id);
+        if (!job.script) throw Error('RUN_INTERRUPTED');
+      }
       const livePlatform = request.input.livePreview !== undefined ? this.devices.deviceRow(row.deviceId).platform : undefined;
       // Both the iPhone stream and XCUITest are bound directly to its UDID.
       // Avoid a multi-second Xcode enumeration while the stream is open.

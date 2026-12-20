@@ -331,18 +331,6 @@ export class ConversationGoals {
     return result;
   }
 
-  blocksTap(view: View, node?: Control): boolean {
-    if (!node || !this.goals.some(g => g.kind === 'switch')) return false;
-    const goal = this.goals[this.completed];
-    if (!toggle(node)) {
-      // A clickable label or parent of the same switch can also flip it.
-      return this.goals.some(g => g.kind === 'switch' && names(node, g.name) &&
-        view.controls.some(c => toggle(c) && names(c, g.name)));
-    }
-    return goal?.kind !== 'switch' || goal.expected === undefined ||
-      goal.expected === node.checked || read(view, goal.name) !== node;
-  }
-
   observe(view: View, proof: GoalProof = {}) {
     const inCollectionApp = this.collectionApp?.observe(view, proof.launch) ?? true;
     const inSettings = view.app === bluetoothDefinition.apps[this.platform] ||

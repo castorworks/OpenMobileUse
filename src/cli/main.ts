@@ -1,5 +1,5 @@
 import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, extname, join } from 'node:path';
 import { text as streamText } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { ApiClient, ApiError, type RunRequest } from '../api/client.js';
@@ -14,7 +14,8 @@ import { isSkillArguments } from '../automation/workflows/parameters.js';
 import { artifactBytes, saveCapture, uuid } from './artifacts.js';
 import { progressEvents, runAndWait } from './runs.js';
 
-const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor', 'switchApp', 'dismissKeyboard'];
+const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor', 'switchApp', 'dismissKeyboard',
+  'longPress', 'doubleTap', 'drag', 'placeCursor', 'editMenu'];
 const bluetoothTask = 'settings.bluetoothRoundTrip';
 const json = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
@@ -33,6 +34,7 @@ function commonArgs(args: string[]) {
       device: { type: 'string' },
       script: { type: 'string' },
       skill: { type: 'string' },
+      'skill-file': { type: 'string' },
       'skill-args': { type: 'string' },
       task: { type: 'string' },
       message: { type: 'string' },
@@ -98,8 +100,11 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     ? await readStepArguments(command, args, () => streamText(process.stdin))
     : undefined;
   const values = single ? { device: single.device } : commonArgs(args);
+  const skillFile = values['skill-file'];
+  if (skillFile !== undefined && (!skillFile.trim() || command !== 'run' || values.skill !== undefined ||
+      values.script !== undefined)) throw Error(messages.invalidSkill);
   if (values.skill !== undefined && command !== 'run') throw Error(messages.invalidSkill);
-  if (values['skill-args'] !== undefined && !values.skill) throw Error(messages.invalidSkillArgs);
+  if (values['skill-args'] !== undefined && !values.skill && !skillFile) throw Error(messages.invalidSkillArgs);
   if (command === 'skills') {
     json({ skills: await allPages<SkillSummary>(api, '/api/skills') });
     return;
@@ -136,7 +141,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     const observationId = typeof observation === 'string' ? observation : undefined;
     if (observationId !== undefined && (!observationId || observationId.length > 200))
       throw Error('INVALID_DEVICE_OR_OBSERVATION');
-    if ((command === 'swipe' || 'x' in args || 'y' in args) && !observationId)
+    if ((['swipe', 'drag', 'editMenu'].includes(command) || 'x' in args || 'y' in args) && !observationId)
       throw Error(messages.coordinateObservationRequired);
     request = { deviceId, kind: 'step', input: { step: { action: command, ...args }, observationId } };
   } else if (command === 'prepare') {
@@ -147,16 +152,18 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     if (!output) throw Error(messages.inspectOutputRequired);
     request = { deviceId, kind: 'capture', input: { includeLayout: !!values['include-layout'] } };
   } else if (command === 'run') {
-    if (values.skill !== undefined) {
-      const match = /^([a-z][a-z0-9_.-]{0,63})@([1-9]\d{0,9})$/.exec(values.skill);
-      if (values.script !== undefined || !match || Number(match[2]) > 2147483647) throw Error(messages.invalidSkill);
+    if (values.skill !== undefined || skillFile) {
+      const match = /^([a-z][a-z0-9_.-]{0,63})@([1-9]\d{0,9})$/.exec(values.skill ?? '');
+      if (values.script !== undefined || (!skillFile && (!match || Number(match[2]) > 2147483647))) throw Error(messages.invalidSkill);
       let skillArgs: unknown;
       if (values['skill-args'] !== undefined) {
         try { skillArgs = JSON.parse(values['skill-args']); }
         catch { throw Error(messages.invalidSkillArgs); }
         if (!isSkillArguments(skillArgs)) throw Error(messages.invalidSkillArgs);
       }
-      request = { deviceId, kind: 'script', input: { skillId: match[1], skillVersion: Number(match[2]), skillArgs, repeat } };
+      const source = skillFile ? { skill: JSON.parse(await readFile(skillFile, 'utf8')) } :
+        { skillId: match![1], skillVersion: Number(match![2]) };
+      request = { deviceId, kind: 'script', input: { ...source, skillArgs, repeat } };
     } else {
       if (!values.script) throw Error(messages.scriptRequired);
       const script = JSON.parse(await readFile(values.script, 'utf8'));
@@ -219,14 +226,17 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   }
   if (command === 'chat') {
     const recording = run.artifacts.find((artifact) => artifact.kind === 'recording');
-    let recordingFile: string | undefined;
-    let recordingError: string | undefined;
+    let skillFile: string | undefined;
+    let skillError: string | undefined;
     if (output && recording) {
       try {
-        await writeFile(output, await artifactBytes(api, recording), { flag: 'wx', mode: 0o600, flush: true });
-        recordingFile = output;
+        const { draftFromConversation } = await import('../automation/workflows/portable.js');
+        const source = JSON.parse((await artifactBytes(api, recording)).toString('utf8'));
+        const skill = await draftFromConversation(source, basename(output, extname(output)) || 'Mobile task');
+        await writeFile(output, JSON.stringify(skill) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+        skillFile = output;
       } catch (error) {
-        recordingError = (error as NodeJS.ErrnoException).code || 'RECORDING_WRITE_FAILED';
+        skillError = (error as NodeJS.ErrnoException).code || 'SKILL_EXPORT_FAILED';
       }
     }
     let events: Awaited<ReturnType<typeof progressEvents>> = [];
@@ -236,8 +246,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     } catch (error) {
       eventsError = error instanceof ApiError ? error.code : 'API_INVALID_RESPONSE';
     }
-    json({ ...report, stepCount: result.confirmedStepCount, events, eventsError, recordingFile, recordingError });
-    succeeded &&= !recordingError;
+    json({ ...report, stepCount: result.confirmedStepCount, events, eventsError, skillFile, skillError });
+    succeeded &&= !skillError;
   } else if (command === 'inspect' && succeeded) {
     const metadata = { ...report, controlsChangedDuringCapture: result.stable === false };
     try {

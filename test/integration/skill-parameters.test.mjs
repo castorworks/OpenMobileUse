@@ -1,3 +1,9 @@
+import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { buffer } from 'node:stream/consumers';
+import yauzl from 'yauzl';
+import { exportSkillFile, importSkillFile } from '../../desktop/main/workbench/skill-files.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -150,4 +156,69 @@ test('HTTP binds explicit chat and script arguments before execution, then repla
   const replay = await run('script', { script: recording });
   assert.equal(replay.status, 'succeeded', replay.reason);
   assert.deepEqual(writes, ['first', '小猫', '小猫']);
+
+  // Run an external manifest on a clean host without installing its ID.
+  const skill = { ...sample, id: 'external.search', steps: [input] };
+  const skillArgs = { query: '便携运行-42' };
+  const inline = { kind: 'script', deviceId, input: { skill, skillArgs } };
+  await assert.rejects(run('script', { skill }), { code: 'INVALID_SKILL_ARGUMENTS' });
+  await assert.rejects(run('script', { skill, skillArgs, ...ref }), { code: 'INVALID_REQUEST' });
+  await assert.rejects(run('script', { skill: { ...skill, platforms: ['ios'] }, skillArgs }), { code: 'SKILL_PLATFORM_MISMATCH' });
+  await assert.rejects(run('script', { skill: { ...skill, steps: [input, ref] }, skillArgs }), { code: 'INVALID_REQUEST' });
+  await assert.rejects(run('script', { skill: { ...skill, steps: [input, { action: 'bad' }] }, skillArgs }), { code: 'INVALID_SKILL' });
+  const key = randomUUID();
+  const { id } = await api.submitRun(inline, { idempotencyKey: key });
+  const complete = await api.waitRun(id, { intervalMs: 10, signal: AbortSignal.timeout(5000) });
+  assert.equal(complete.status, 'succeeded', complete.reason);
+  assert.equal((await api.submitRun(inline, { idempotencyKey: key })).id, id);
+  assert.deepEqual(writes.slice(3), [skillArgs.query]);
+  assert.deepEqual(complete.artifacts, []);
+  const db = new DatabaseSync(join(root, 'api', 'service.sqlite'), { readOnly: true });
+  try {
+    const saved = db.prepare('SELECT request,job,result FROM service_runs WHERE id=?').get(id);
+    assert.doesNotMatch(JSON.stringify(saved), /便携运行-42|external\.search|当前搜索页面/);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM api_scripts WHERE source='user'").get().n, 0);
+  } finally { db.close(); }
+  assert.ok(!(await api.json('/api/skills?limit=200')).items.some(entry => entry.id === skill.id));
+  await assert.rejects(run('script', { skillId: skill.id, skillVersion: 1, skillArgs }), { code: 'UNKNOWN_SKILL' });
+
+  // Round-trip and execute the real standalone runner against this test API.
+  const file = await exportSkillFile(skill, 'zip');
+  assert.deepEqual(await importSkillFile(file.data), skill);
+  const archive = await yauzl.fromBufferPromise(file.data);
+  const folder = join(root, 'external');
+  for await (const entry of archive.eachEntry()) {
+    assert.match(entry.fileName, /^omu-external-search\/(SKILL\.md|scripts\/run\.mjs|assets\/skill\.json)$/);
+    const path = entry.fileName.split('/').slice(1);
+    const bytes = await buffer(await archive.openReadStreamPromise(entry));
+    assert.ok(!bytes.toString().includes(token));
+    await mkdir(join(folder, ...path.slice(0, -1)), { recursive: true });
+    await writeFile(join(folder, ...path), bytes);
+  }
+  const exec = promisify(execFile);
+  const env = { ...process.env, OMU_API_URL: service.url, OMU_API_TOKEN: token, OMU_DEVICE_ID: deviceId,
+    OMU_IDEMPOTENCY_KEY: randomUUID() };
+  const scriptPath = join(folder, 'scripts', 'run.mjs');
+  const output = await exec(process.execPath, [scriptPath, JSON.stringify({ query: '包内调用' })], { env });
+  assert.equal(JSON.parse(output.stdout).status, 'succeeded');
+  assert.equal(writes.at(-1), '包内调用');
+  const command = await exec(process.execPath, ['dist/cli.js', 'run', '--device', deviceId, '--skill-file',
+    join(folder, 'assets', 'skill.json'), '--skill-args', JSON.stringify({ query: '调用 CLI' }), '--json'], { env });
+  assert.equal(JSON.parse(command.stdout).status, 'succeeded');
+  assert.equal(writes.at(-1), '调用 CLI');
+  const recorded = await run('step', { recordSkill: true, step: { action: 'input', text: '私有草稿', replace: true } });
+  assert.equal(recorded.status, 'succeeded', recorded.reason);
+  assert.deepEqual(recorded.result.skillStep, { action: 'input', text: '私有草稿', replace: true, inApp: 'demo.app',
+    id: 'query', role: 'EditText', reading: { value: '调用 CLI' } });
+  assert.deepEqual(recorded.artifacts, []);
+  const storage = new DatabaseSync(join(root, 'api', 'service.sqlite'), { readOnly: true });
+  try {
+    const row = storage.prepare('SELECT request,job,result FROM service_runs WHERE id=?').get(recorded.id);
+    assert.doesNotMatch(JSON.stringify(row), /私有草稿|调用 CLI|skillStep/);
+  } finally { storage.close(); }
+  const label = { param: 'query' };
+  const check = await run('script', { skill: { ...skill, steps: [
+    { action: 'waitFor', label, timeoutMs: 200 }, { action: 'check', label },
+  ] }, skillArgs: { query: 'Search' } });
+  assert.equal(check.status, 'succeeded', check.reason);
 });

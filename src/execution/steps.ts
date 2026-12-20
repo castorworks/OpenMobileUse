@@ -26,6 +26,7 @@ export const stepArgumentTypes = {
   toX: 'number',
   toY: 'number',
   durationMs: 'number',
+  commandName: 'string',
   timeoutMs: 'number',
 } as const;
 type ArgumentTypes = { string: string; boolean: boolean; number: number };
@@ -37,9 +38,15 @@ const stepArguments: Record<CommandStep['kind'], readonly StepArgument[]> = {
   tap: ['id', 'label', 'role', 'x', 'y', 'within', 'cardX', 'cardY'],
   input: ['id', 'label', 'role', 'text', 'replace'],
   swipe: ['fromX', 'fromY', 'toX', 'toY', 'durationMs'],
+  drag: ['fromX', 'fromY', 'toX', 'toY'],
+  longPress: ['x', 'y'],
+  doubleTap: ['x', 'y'],
+  placeCursor: ['x', 'y'],
+  editMenu: ['commandName'],
   waitFor: ['id', 'label', 'role', 'state', 'timeoutMs', 'within', 'cardX', 'cardY'],
   back: ['id', 'label', 'role'],
   goHome: [],
+  recentApps: [],
   dismissKeyboard: [],
   launch: ['app', 'ability', 'module'],
   switchApp: ['app', 'ability', 'module'],
@@ -80,7 +87,7 @@ export function validateStep(
   const observation = v.observation;
   if (observation !== undefined && !/^[a-f0-9]{64}$/.test(observation))
     throw new Error('INVALID_DEVICE_OR_OBSERVATION');
-  if (kind === 'goHome' || kind === 'dismissKeyboard') {
+  if (kind === 'goHome' || kind === 'dismissKeyboard' || kind === 'recentApps') {
     return { step: { kind }, observation };
   }
   if (kind === 'launch' || kind === 'switchApp') {
@@ -131,10 +138,18 @@ export function validateStep(
     step = { kind, selector, state, timeoutMs };
     return { step, observation };
   }
-  if (kind === 'swipe') {
+  if (kind === 'editMenu') {
+    const { commandName } = v;
+    if (commandName !== 'selectAll' && commandName !== 'copy' && commandName !== 'cut' && commandName !== 'paste')
+      throw Error('INVALID_STEP_ARGUMENT');
+    step = { kind, commandName };
+  } else if (kind === 'longPress' || kind === 'doubleTap' || kind === 'placeCursor') {
+    const point = { x: coordinate(v.x), y: coordinate(v.y) };
+    step = kind === 'longPress' ? { kind, point, duration: 800 } : { kind, point };
+  } else if (kind === 'swipe' || kind === 'drag') {
     const from = { x: coordinate(v.fromX), y: coordinate(v.fromY) },
       to = { x: coordinate(v.toX), y: coordinate(v.toY) };
-    const duration = v.durationMs ?? 400;
+    const duration = kind === 'drag' ? 600 : v.durationMs ?? 400;
     if (
       !Number.isInteger(duration) ||
       duration < 1 ||

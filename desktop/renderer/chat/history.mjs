@@ -5,20 +5,39 @@ import { runActive } from '../state.mjs';
 import { updateTurn } from './timeline.mjs';
 import { awaitingReply } from './continuation.mjs';
 
+const overview = ({ turns, nextCursor, recordingId, revision, ...row }) => row;
+const pageRows = (page) => (Array.isArray(page) ? page : page.items);
+const nextPage = (page) => (Array.isArray(page) ? undefined : page.nextCursor);
+
 export function createHistory(ui, { message }) {
   const { $, api, state } = ui;
+
+  async function readRequested(id, chatId) {
+    try {
+      return await api.conversation(id, chatId);
+    } catch (error) {
+      if (/^(?:UNKNOWN_CONVERSATION|CONVERSATION_NOT_FOUND)/.test(error.message)) return null;
+      throw error;
+    }
+  }
 
   async function refreshLibrary(id, requested) {
     const s = state(id),
       version = ++s.libraryVersion;
     s.loadingChat = true;
+    s.loadingChats = true;
     if (id === ui.selected) renderButtons(ui);
     try {
-      const chats = await api.library(id);
-      const chat =
-        requested && chats.some((c) => c.id === requested) ? await api.conversation(id, requested) : null;
+      const page = await api.library(id);
+      const chats = [...pageRows(page)];
+      let chat = null;
+      if (requested) {
+        chat = await readRequested(id, requested);
+        if (chat && !chats.some((c) => c.id === chat.id)) chats.unshift(overview(chat));
+      }
       if (version !== s.libraryVersion) return;
       s.chats = chats;
+      s.chatCursor = nextPage(page);
       s.chat = chat;
       if (chat?.turns.some((turn) => s.lastChatRun && turn.runId === s.lastChatRun.id))
         s.lastChatRun = null;
@@ -31,8 +50,126 @@ export function createHistory(ui, { message }) {
     } finally {
       if (version === s.libraryVersion) {
         s.loadingChat = false;
+        s.loadingChats = false;
         if (id === ui.selected) renderButtons(ui);
       }
+    }
+  }
+
+  async function loadMoreChats() {
+    const id = ui.selected, s = state();
+    if (!s.chatCursor || s.loadingChats) return;
+    const version = s.libraryVersion;
+    s.loadingChats = true;
+    renderButtons(ui);
+    try {
+      const page = await api.library(id, s.chatCursor);
+      if (version !== s.libraryVersion || s !== state(id)) return;
+      const existing = new Set(s.chats.map((c) => c.id));
+      s.chats = [...s.chats, ...pageRows(page).filter((c) => !existing.has(c.id))];
+      s.chatCursor = nextPage(page);
+    } catch (error) {
+      if (version === s.libraryVersion && s === state(id)) message(id, () => describe(error.message));
+    } finally {
+      if (s === state(id) && version === s.libraryVersion) {
+        s.loadingChats = false;
+        if (ui.selected === id) {
+          drawChat();
+          renderButtons(ui);
+        }
+      }
+    }
+  }
+
+  function selectedChat() {
+    const s = state(), chat = s.chat;
+    if (!chat || s.chatAction || s.active?.chatId === chat.id || chat.activeRunId) return;
+    return { s, chat };
+  }
+
+  function openRename() {
+    const id = ui.selected, target = selectedChat();
+    if (!id || !target) return;
+    const dialog = $('chat-rename-dialog');
+    dialog.dataset.device = id;
+    dialog.dataset.chatId = target.chat.id;
+    $('chat-rename-name').value = target.chat.title || '';
+    $('chat-rename-error').textContent = '';
+    if (!dialog.open) dialog.showModal();
+    $('chat-rename-name').focus();
+  }
+
+  async function submitRename() {
+    const dialog = $('chat-rename-dialog');
+    const id = dialog.dataset.device, chatId = dialog.dataset.chatId;
+    const input = $('chat-rename-name');
+    const title = typeof input.value === 'string' ? input.value.trim() : '';
+    if (!title || title.length > 100) {
+      $('chat-rename-error').textContent = describe('INVALID_TITLE');
+      input.focus();
+      return;
+    }
+    if (!id || !chatId) return dialog.close();
+    const s = state(id);
+    if (s.chatAction) return;
+    s.chatAction = true;
+    if (ui.selected === id) renderButtons(ui);
+    try {
+      const updated = await api.renameConversation(id, chatId, title);
+      s.chats = s.chats.map((c) => (c.id === chatId ? { ...c, ...updated } : c));
+      if (s.chat?.id === chatId) s.chat = { ...s.chat, ...updated };
+      dialog.close();
+      if (ui.selected === id) {
+        drawChat();
+        renderButtons(ui);
+      }
+    } catch (error) {
+      $('chat-rename-error').textContent = describe(error.message);
+    } finally {
+      s.chatAction = false;
+      if (ui.selected === id) renderButtons(ui);
+    }
+  }
+
+  function openDelete() {
+    const id = ui.selected, target = selectedChat();
+    if (!id || !target) return;
+    const dialog = $('chat-delete-dialog');
+    dialog.dataset.device = id;
+    dialog.dataset.chatId = target.chat.id;
+    $('chat-delete-message').textContent = t('deleteChatConfirm', { title: target.chat.title || t('untitledChat') });
+    $('chat-delete-error').textContent = '';
+    if (!dialog.open) dialog.showModal();
+    $('chat-delete-cancel').focus?.();
+  }
+
+  async function submitDelete() {
+    const dialog = $('chat-delete-dialog');
+    const id = dialog.dataset.device, chatId = dialog.dataset.chatId;
+    if (!id || !chatId) return dialog.close();
+    const s = state(id);
+    if (s.chatAction) return;
+    s.chatAction = true;
+    if (ui.selected === id) renderButtons(ui);
+    try {
+      await api.deleteConversation(id, chatId);
+      dialog.close();
+      s.chats = s.chats.filter((c) => c.id !== chatId);
+      if (s.chat?.id === chatId) {
+        s.chat = null;
+        s.draft = '';
+        s.lastChatRun = null;
+        s.recordManual = false;
+      }
+      if (ui.selected === id) {
+        drawChat();
+        renderButtons(ui);
+      }
+    } catch (error) {
+      $('chat-delete-error').textContent = describe(error.message);
+    } finally {
+      s.chatAction = false;
+      if (ui.selected === id) renderButtons(ui);
     }
   }
   async function loadTurnDetails(id, chat, turn) {
@@ -96,11 +233,17 @@ export function createHistory(ui, { message }) {
     const chat = s.chat;
     $('older-turns').hidden = !chat?.nextCursor;
     $('older-turns').disabled = !!chat?.loadingPage;
+    const query = (s.chatQuery || '').trim().toLocaleLowerCase();
+    const title = (c) => c.title || t('untitledChat');
+    const listed = s.chats.filter((c) => !query || title(c).toLocaleLowerCase().includes(query));
+    if (chat && !listed.some((c) => c.id === chat.id)) listed.unshift(chat);
     $('chats').replaceChildren(
       new Option(t('newChat'), ''),
-      ...s.chats.map((c) => new Option(c.title + ' · ' + counted('stepCount', c.stepCount), c.id)),
+      ...listed.map((c) => new Option(title(c) + ' · ' + counted('stepCount', c.stepCount || 0), c.id)),
     );
     $('chats').value = chat?.id || '';
+    if ($('chat-search').value !== (s.chatQuery || '')) $('chat-search').value = s.chatQuery || '';
+    $('more-chats').hidden = !s.chatCursor;
     if ($('prompt').value !== s.draft) $('prompt').value = s.draft;
     const run = s.active?.mode === 'chat' ? s.active : s.lastChatRun;
     const turns = [...(chat?.turns || [])];
@@ -168,5 +311,23 @@ export function createHistory(ui, { message }) {
     $('manual-record').checked = !!s.recordManual;
   }
 
-  return { drawChat, refreshLibrary, loadTurnDetails, loadOlderTurns };
+  $('chat-search').oninput = () => {
+    state().chatQuery = $('chat-search').value || '';
+    drawChat();
+  };
+  $('more-chats').onclick = () => loadMoreChats();
+  $('rename-chat').onclick = () => openRename();
+  $('delete-chat').onclick = () => openDelete();
+  $('chat-rename-cancel').onclick = () => $('chat-rename-dialog').close();
+  $('chat-rename-form').onsubmit = (event) => {
+    event.preventDefault();
+    return submitRename();
+  };
+  $('chat-delete-cancel').onclick = () => $('chat-delete-dialog').close();
+  $('chat-delete-form').onsubmit = (event) => {
+    event.preventDefault();
+    return submitDelete();
+  };
+
+  return { drawChat, refreshLibrary, loadTurnDetails, loadOlderTurns, loadMoreChats, openRename, openDelete };
 }

@@ -218,3 +218,37 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
     assert.deepEqual(JSON.parse(stored.body), state, 'the stored evidence remains unchanged');
   }
 });
+
+test('continue can resume an older pre-dispatch authorization pause', async t => {
+  const store = await fixture(t);
+  const request = '打开微信，给 ricl 发消息，说你好';
+  const first = store.begin(request);
+  store.save(first, { request, review: true, notes: ['微信'] });
+  store.complete(first, 'needs_review', 'ACTION_NOT_AUTHORIZED');
+  store.restart();
+  assert.deepEqual(store.previous(store.begin('继续', first.id)), { request, review: false, notes: ['微信'] });
+});
+
+test('only current-owner successful navigation anchors are reused and deletion removes them', async t => {
+  const store = await fixture(t);
+  const app = 'example.chat';
+  const record = (grant, label, status = 'succeeded') => {
+    const run = store.begin('navigate', undefined, grant);
+    store.data.recordConversationStep({ ...run, step: { action: 'tapImage', label, inApp: app,
+      anchor: { rgb: Buffer.alloc(25 * 17 * 3, label.length).toString('base64'), dx: 12, dy: 8 } } });
+    store.complete(run, status);
+    return run;
+  };
+  const good = record(owner, '搜索（放大镜）');
+  record(owner, '发送');
+  record(owner, '返回', 'failed');
+  record(other, 'Settings');
+  store.restart();
+  const current = store.begin('next');
+  const matches = (grant, pkg = app) => store.data.navigationAnchors(grant, current.id, pkg).map(x => x.label);
+  assert.deepEqual(matches(owner), ['搜索']);
+  assert.deepEqual(matches(owner, 'other.app'), []);
+  assert.deepEqual(matches({ ...owner, permissions: ['conversations:write'] }), []);
+  store.remove(good.id);
+  assert.deepEqual(matches(owner), []);
+});

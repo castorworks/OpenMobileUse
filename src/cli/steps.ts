@@ -3,6 +3,11 @@ import { checkStepArguments, isStepKind, stepArgumentTypes, validateStep, type S
 
 export const stepUsage = `omu tap --device <platform:id> (--id <id> | --label <label>) [--role <role>]
 omu tap --device <platform:id> --x <0..1> --y <0..1>
+omu longPress --device <platform:id> --x <0..1> --y <0..1> --observation <observationId>
+omu doubleTap --device <platform:id> --x <0..1> --y <0..1> --observation <observationId>
+omu drag --device <platform:id> --from-x <x> --from-y <y> --to-x <x> --to-y <y> --observation <observationId>
+omu placeCursor --device <platform:id> --x <0..1> --y <0..1> --observation <observationId>
+omu editMenu --device <platform:id> --command-name <selectAll|copy|cut|paste> --observation <observationId>
 omu swipe --device <platform:id> --from-x <x> --from-y <y> --to-x <x> --to-y <y> [--duration-ms 400]
 omu input --device <platform:id> [--id <id> | --label <label>] [--role <role>] (--text <text> | --stdin) [--replace]
 omu launch --device <platform:id> --app <settings|package-or-bundle-id> [--ability <name>] [--module <name>]
@@ -21,6 +26,7 @@ const cliArgumentNames: Partial<Record<string, StepArgument>> = {
   'to-x': 'toX',
   'to-y': 'toY',
   'duration-ms': 'durationMs',
+  'command-name': 'commandName',
   'timeout-ms': 'timeoutMs',
   'card-x': 'cardX',
   'card-y': 'cardY',
@@ -50,6 +56,7 @@ export async function readStepArguments(kind: string, args: string[], stdin: () 
       'to-x': str,
       'to-y': str,
       'duration-ms': str,
+      'command-name': str,
       text: str,
       stdin: flag,
       replace: flag,

@@ -4,12 +4,13 @@ import { join } from 'node:path';
 import { active, clock, ServiceError, type Artifact, type ArtifactKind, type MediaType, type RunData, type RunStore } from './run-store.js';
 
 type ArtifactRow = { metadata: string; file: string; expiresAt: string | null; purgedAt: string | null };
-type Retention = { eventRetentionMs: number; runRetentionMs: number };
+type Retention = { eventRetentionMs: number; runRetentionMs: number; runHistoryLimit?: number };
 
 export class ArtifactStore {
   private readonly db: RunData['db'];
   private readonly tx: RunData['transaction'];
   private cursor: [string, string] = ['', ''];
+  private countCursor: [string, string] = ['', ''];
 
   constructor(data: RunData, private readonly store: RunStore, private readonly artifactDir: string,
     private readonly screenshotRetentionMs: number) {
@@ -132,7 +133,26 @@ export class ArtifactStore {
     `).all(new Date(now - limits.runRetentionMs).toISOString(), ...this.cursor);
     const last = old.at(-1);
     this.cursor = old.length < 64 ? ['', ''] : [String(last!.finishedAt), String(last!.id)];
-    const ids = old.filter(r => !protectedRun(String(r.deviceId), String(r.id))).map(r => String(r.id));
+    // Keep only the newest runs per device as a ring buffer. Active runs and
+    // rows with pending device sessions are skipped and retried later.
+    const limit = limits.runHistoryLimit ?? 0;
+    const beyond = Number.isSafeInteger(limit) && limit > 0 ? this.db.prepare(`
+      SELECT r.id, r.deviceId FROM (
+        SELECT id, deviceId, status, createdAt,
+          ROW_NUMBER() OVER (PARTITION BY deviceId ORDER BY createdAt DESC, id DESC) AS position
+        FROM service_runs
+      ) r
+      WHERE r.position > ? AND r.status NOT IN ${active}
+        AND (r.createdAt, r.id) > (?, ?)
+        AND NOT EXISTS(SELECT 1 FROM service_owned_sessions s WHERE s.runId = r.id)
+      ORDER BY r.createdAt, r.id LIMIT 64
+    `).all(limit, ...this.countCursor) : [];
+    const countLast = beyond.at(-1);
+    this.countCursor = beyond.length < 64 ? ['', ''] : [String(countLast!.createdAt), String(countLast!.id)];
+    const ids = [...new Set([
+      ...old.map(r => ({ id: String(r.id), deviceId: String(r.deviceId) })),
+      ...beyond.map(r => ({ id: String(r.id), deviceId: String(r.deviceId) })),
+    ].filter(r => !protectedRun(r.deviceId, r.id)).map(r => r.id))];
     if (ids.length) this.tx(() => {
       const expire = this.db.prepare(`UPDATE service_artifacts SET expiresAt=?
         WHERE runId=? AND purgedAt IS NULL AND (expiresAt IS NULL OR expiresAt>?)`);

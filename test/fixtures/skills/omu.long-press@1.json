@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "omu.long-press",
+  "version": 1,
+  "title": "Long press a point",
+  "description": "长按可见目标中心后松开一次，核对菜单或选中状态。 Hold a visible target and release once. Check the menu or selection.",
+  "keywords": ["长按", "按住不放", "按住一会", "长时间按住", "long press", "press and hold", "touch and hold", "long tap"],
+  "platforms": ["android", "harmony", "ios"],
+  "parameters": {
+    "x": { "type": "string", "maxLength": 20 },
+    "y": { "type": "string", "maxLength": 20 }
+  },
+  "steps": [
+    { "action": "longPress", "x": { "param": "x" }, "y": { "param": "y" } }
+  ]
+}

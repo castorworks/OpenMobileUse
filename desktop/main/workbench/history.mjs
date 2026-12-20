@@ -4,6 +4,42 @@ import { listItems } from './requests.mjs';
 export const conversationPath = (id) => '/api/conversations/' + encodeURIComponent(id);
 export const chatOverview = (chat) => ({ ...chat, updated: chat.updatedAt, stepCount: chat.recordedStepCount });
 
+export async function conversationTag(api, signal, id, deviceId) {
+  const response = await api.request(conversationPath(id), { signal });
+  const etag = response.headers.get('etag');
+  const value = await response.json();
+  if (!etag) throw Error('API_INVALID_RESPONSE');
+  if (value.deviceId !== deviceId) throw Error('UNKNOWN_CONVERSATION');
+  return etag;
+}
+
+export async function libraryPage(api, signal, deviceId, cursor) {
+  const query = new URLSearchParams({ deviceId, limit: '50' });
+  if (cursor) query.set('cursor', cursor);
+  const page = await api.json('/api/conversations?' + query, { signal });
+  return { items: page.items.map(chatOverview), nextCursor: page.nextCursor };
+}
+
+export async function renameConversation(api, signal, deviceId, chatId, title) {
+  const value = typeof title === 'string' ? title.trim() : '';
+  if (!value || value.length > 100) throw Error('INVALID_TITLE');
+  const revision = await conversationTag(api, signal, chatId, deviceId);
+  const response = await api.request(conversationPath(chatId), {
+    method: 'PATCH', body: { title: value }, headers: { 'If-Match': revision }, signal,
+  });
+  const etag = response.headers.get('etag');
+  const chat = await response.json();
+  if (!etag) throw Error('API_INVALID_RESPONSE');
+  if (chat.deviceId !== deviceId) throw Error('UNKNOWN_CONVERSATION');
+  return { ...chatOverview(chat), revision: etag };
+}
+
+export async function deleteConversation(api, signal, deviceId, chatId) {
+  const revision = await conversationTag(api, signal, chatId, deviceId);
+  await api.request(conversationPath(chatId), { method: 'DELETE', headers: { 'If-Match': revision }, signal });
+  return { id: chatId };
+}
+
 // A legacy server has no persistent turn outcome in /messages. Answers can
 // describe a failure or a pause, so only explicit reply requests imply review.
 async function legacyTurns(api, signal, path, lastTurn) {

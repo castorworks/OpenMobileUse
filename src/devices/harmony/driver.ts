@@ -25,6 +25,7 @@ import {
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Device, Move, Screen } from '../../features/bluetooth/navigation.js';
 import { ActionRejected, type Dispatch } from '../session.js';
+import { motionPoints, type Motion } from '../gestures.js';
 const bundle = bluetoothDefinition.apps.harmony;
 const bluetoothTitle = 'bluetooth_entry.title';
 const bluetoothToggle = 'Setting.Fusion.BluetoothSwitchGroup.BluetoothSwitchItem.result';
@@ -135,7 +136,7 @@ export class Harmony implements Device {
     (...args) => this.shell(...args),
     () => this.snapshot(),
     verify => this.dispatch('wakeScreen', () => this.inject('keyEvent', 'Power'), verify),
-    (view, verify) => this.dispatch('dismissLockScreen', () => this.swipe(view, {
+    (view, verify) => this.dispatch('dismissLockScreen', this.motion(view, {
       kind: 'swipe', from: { x: 0.5, y: 0.91 }, to: { x: 0.5, y: 0.26 }, duration: 340,
     }), verify),
   );
@@ -336,21 +337,32 @@ export class Harmony implements Device {
     if (!confirmed) await verify();
     return desktop;
   }
-  private swipe(view: View, step: Extract<Step, { kind: 'swipe' }>) {
-    const a = pointInView(view, step.from);
-    const b = pointInView(view, step.to);
+  private motion(view: View, step: Motion) {
+    const { from: a, to: b } = motionPoints(view, step);
     const speed = Math.min(
       40000,
       Math.max(200, Math.round((1000 * Math.hypot(b.x - a.x, b.y - a.y)) / step.duration)),
     );
-    return this.inject('swipe', String(a.x), String(a.y), String(b.x), String(b.y), String(speed));
+    return () => this.inject(step.kind, String(a.x), String(a.y), String(b.x), String(b.y), String(speed));
   }
   async perform(step: Step, view: View, node?: Control, signal?: AbortSignal, verify?: () => Promise<boolean>) {
-    if (step.kind === 'swipe') {
-      await this.dispatch('swipe', () => this.swipe(view, step), verify);
+    signal?.throwIfAborted();
+    if (step.kind === 'recentApps') {
+      // HarmonyOS KEYCODE_VIRTUAL_MULTITASK.
+      await this.dispatch(step.kind, () => this.inject('keyEvent', '2210'), verify);
+      return;
+    }
+    if ('from' in step) {
+      await this.dispatch(step.kind, this.motion(view, step), verify);
       return;
     }
     const at = 'point' in step ? pointInView(view, step.point) : visibleCenter(view, node!.bounds);
+    if (step.kind === 'longPress' || step.kind === 'doubleTap') {
+      // uiInput owns the press duration and double-click interval.
+      const command = step.kind === 'longPress' ? 'longClick' : 'doubleClick';
+      await this.dispatch(step.kind, () => this.inject(command, String(at.x), String(at.y)), verify);
+      return;
+    }
     const tap = () => this.inject('click', String(at.x), String(at.y));
     if (step.kind === 'tap') {
       await this.dispatch('tap', tap, verify);

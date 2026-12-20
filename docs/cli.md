@@ -87,13 +87,18 @@ Leave the target app on the page you want to control. Run `inspect` and open `sc
 node dist/cli.js inspect --device "$DEVICE" --output "$HOME/omu-captures"
 ```
 
-Use the labels displayed on the phone. The examples use Simplified Chinese labels. When finding a control by label, add `--role` to distinguish controls with the same label. Coordinates are normalized over the full screenshot in its current orientation, from `(0, 0)` at the top left to `(1, 1)` at the bottom right. For coordinate taps and swipes, pass the `observationId` returned by `inspect`. If the screen changes or the observation expires, the CLI returns `STALE_OBSERVATION`. Capture the screen again before continuing.
+Use the labels displayed on the phone. The examples use Simplified Chinese labels. When finding a control by label, add `--role` to distinguish controls with the same label. Coordinates are normalized over the full screenshot in its current orientation, from `(0, 0)` at the top left to `(1, 1)` at the bottom right. For each coordinate gesture and `editMenu`, pass a fresh `observationId` returned by `inspect`. If the screen changes or the observation expires, the CLI returns `STALE_OBSERVATION`. Capture the screen again before continuing.
 
 ```sh
 node dist/cli.js tap --device "$DEVICE" --id "$CONTROL_ID"
 node dist/cli.js tap --device "$DEVICE" --label '蓝牙'
 node dist/cli.js tap --device "$DEVICE" --x 0.50 --y 0.35 --observation "$OBSERVATION_ID"
 node dist/cli.js swipe --device "$DEVICE" --from-x 0.5 --from-y 0.8 --to-x 0.5 --to-y 0.25 --duration-ms 400 --observation "$OBSERVATION_ID"
+node dist/cli.js longPress --device "$DEVICE" --x 0.5 --y 0.4 --observation "$OBSERVATION_ID"
+node dist/cli.js doubleTap --device "$DEVICE" --x 0.5 --y 0.4 --observation "$OBSERVATION_ID"
+node dist/cli.js drag --device "$DEVICE" --from-x 0.3 --from-y 0.6 --to-x 0.7 --to-y 0.4 --observation "$OBSERVATION_ID"
+node dist/cli.js placeCursor --device "$DEVICE" --x 0.45 --y 0.35 --observation "$OBSERVATION_ID"
+node dist/cli.js editMenu --device "$DEVICE" --command-name copy --observation "$OBSERVATION_ID"
 node dist/cli.js input --device "$DEVICE" --id "$FIELD_ID" --replace --text '手机 Open Mobile'
 printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 ```
@@ -102,9 +107,15 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 ## Scripts and Conditional Waits
 
-Use `node dist/cli.js skills --json` to list available versions. Run a [workflow skill](skills.md) with `node dist/cli.js run --device "$DEVICE" --skill omu.open-settings@1 --json`. Specify one of `--script` and `--skill` for each run.
+Use `node dist/cli.js skills --json` to list installed [workflows](skills.md). This list starts empty. Use `--skill-file` to run exported JSON directly. Choose one of `--script`, `--skill-file` and `--skill` per run.
 
 For parameterized workflows, pass a single JSON object with `--skill-args`. The [search template](skills.md) accepts `{"query":"cats"}`. Recordings may store the supplied text. Keep credentials out of the arguments.
+
+Save the search template as `skill.json` and open the search page on a test device. This example submits a search.
+
+```sh
+node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json --skill-args '{"query":"OpenMobileUse"}' --json
+```
 
 `run` executes JSON script steps in order without calling a model. Add `--repeat <count>` to run the script 1 to 100 times and `--output <directory>` to save a JSON report for each run. The following example uses [examples/scripts/settings-search.json](../examples/scripts/settings-search.json) to open search and return in system settings on all three platforms. The script targets a phone set to Simplified Chinese.
 
@@ -113,7 +124,7 @@ node dist/cli.js run --device "$DEVICE" --script examples/scripts/settings-searc
 node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
 ```
 
-Handwritten scripts and new chat recordings use the same JSON format. The CLI can also replay existing V2 recordings. The top-level `steps` array contains an object for each action and its arguments. Use the top-level `platform` to restrict the script to a phone platform, or define platform-specific controls in `targets` and refer to them with each step's `target`. Use `platforms` to limit an individual step to specific phone platforms.
+Handwritten scripts and legacy chat recordings use the same JSON format. The CLI can also replay existing V2 recordings. The top-level `steps` array contains an object for each action and its arguments. Use the top-level `platform` to restrict the script to a phone platform, or define platform-specific controls in `targets` and refer to them with each step's `target`. Use `platforms` to limit an individual step to specific phone platforms.
 
 In recordings, `goHome` verifies the home screen on Android, HarmonyOS and iOS, `pauseVideoCenter` verifies that the same video is paused, and `verifiedSearch` verifies the actual query and the requested result.
 
@@ -123,17 +134,17 @@ Common actions include `launchApp`, `tap`, `swipe`, `input`, `back`, and `waitFo
 
 If a script cannot find a control by label or ID, it checks again on the original page and attempts the step up to three times. A step with an explicit `observation` requires that exact capture. If a step fails, the report includes its one-based index in `failedStep` and the error code. Exit code 0 means success, 1 means execution failed, and 2 means invalid arguments or script.
 
-Use `run --script` to replay a chat recording exported from the workbench or saved by `chat`. Recorded steps include `inApp`. Some also check `reading` or `screen`. Choose a compatible device on the same phone platform and restore the starting screen before replaying. Steps that use on-screen text recognize it locally. [Recording and replay prerequisites](desktop.md#script-library)
+Use `run --skill-file` with a skill exported by the workbench or `chat`. Supply parameters with `--skill-args`. Use `run --script` for legacy files. Recorded steps include `inApp`. Some also check `reading` or `screen`. Choose a compatible device on the same phone platform and restore the starting screen before replaying. Steps that use on-screen text recognize it locally. [Recording and replay prerequisites](desktop.md#skill-studio)
 
 ## Free-Form Chat
 
-`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. Use `--output` to download the confirmed steps as a new script that you can replay from the CLI or import into the workbench.
+`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. Use `--output` to export the confirmed steps as an API skill file that you can replay from the CLI or import into the workbench.
 
 If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat can look up installed apps by display name. If names are unavailable or ambiguous, include the package or bundle ID in the request. Single-step `launch --app` and scripts still use an identifier or `settings`.
 
 ```sh
-node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./recording.json
-node dist/cli.js run --device "$DEVICE" --script ./recording.json
+node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./skill.json
+node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json
 ```
 
 ## Agent Navigation

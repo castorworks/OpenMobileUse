@@ -8,6 +8,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { RunService } from '../../dist/service/runs/service.js';
 import { ActionRejected, withDevice } from '../../dist/devices/session.js';
+import { SkillCatalog } from '../../dist/automation/workflows/catalog.js';
+import { skillFixtures } from '../helpers/skill-fixtures.mjs';
 
 const actor = { subject: 'fixture' };
 const png = Buffer.alloc(24);
@@ -98,6 +100,54 @@ async function fixture(t, options = {}) {
   };
 }
 
+test('anti-idle follows hardware across restarts and releases each connection without opening a run', async t => {
+  let targets = ['usb', 'second'];
+  const starts = [], stops = [];
+  const drivers = {
+    discover: async platform => (platform === 'ios' ? ['iphone'] : platform === 'android' ? targets : []).map(id => ({
+      platform, id, available: true, model: id, connection: id === 'tcp' ? 'network' : 'usb',
+      hardwareKey: id === 'tcp' ? 'usb' : id,
+    })),
+    status: async platform => ({ platform, available: true }),
+    async keepAwake(target, signal, report) {
+      starts.push(target.id);
+      report('active');
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+      stops.push(target.id);
+    },
+    async close() {},
+  };
+  const f = await fixture(t, { drivers });
+  const devices = await f.service.listDevices();
+  const first = devices.find(d => d.name === 'usb').id;
+  const second = devices.find(d => d.name === 'second').id;
+  const ios = devices.find(d => d.name === 'iphone').id;
+  const status = id => f.service.antiIdle.settings(() => true).devices.find(d => d.id === id).status;
+  assert.equal(status(ios), 'unsupported');
+  assert.throws(() => f.service.antiIdle.set('on', ios), /ANTI_IDLE_UNAVAILABLE/);
+  assert.deepEqual(starts, []);
+  f.service.antiIdle.set('off', second);
+  f.service.antiIdle.set('on');
+  await sleep(0);
+  assert.deepEqual(starts, ['usb']);
+  targets = ['tcp', 'second', 'new'];
+  await f.restart();
+  assert.equal(status(first), 'active');
+  assert.equal(status(second), 'off');
+  assert.deepEqual(stops, ['usb']);
+  assert.deepEqual(starts.slice(1).sort(), ['new', 'tcp']);
+  f.service.antiIdle.set('on', first);
+  f.service.antiIdle.set('off');
+  await sleep(0);
+  assert.equal(status(first), 'active');
+  assert.deepEqual(stops, ['usb', 'new']);
+  targets = ['second'];
+  await f.restart();
+  assert.equal(status(first), 'offline');
+  assert.deepEqual(stops, ['usb', 'new', 'tcp']);
+  assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM service_runs').get().n, 0);
+});
+
 async function waitForRun(service, id, status) {
   for (let attempt = 0; attempt < 200; attempt++) {
     const run = service.getRun(id);
@@ -111,6 +161,26 @@ async function waitForRun(service, id, status) {
 async function accept(service, deviceId, kind, input, key = randomUUID(), fields = {}) {
   return service.submit({ deviceId, kind, input, ...fields }, actor, key);
 }
+
+test('advanced manual steps require a full observation and reject stale controls', async t => {
+  const { service, state, id } = await fixture(t);
+  const run = async (kind, input) => waitForRun(service, (await accept(service, id, kind, input)).id);
+  const step = { action: 'drag', fromX: 0.5, fromY: 0.2, toX: 0.5, toY: 0.8 };
+  for (const command of [step, { action: 'editMenu', commandName: 'copy' },
+    ...['longPress', 'doubleTap', 'placeCursor'].map(action => ({ action, x: 0.5, y: 0.5 }))]) {
+    await assert.rejects(accept(service, id, 'step', { step: command }), /OBSERVATION_REQUIRED/);
+    await assert.rejects(accept(service, id, 'step', { step: command,
+      livePreview: { id: 'test', frame: 1, width: 100, height: 100 } }), /INVALID_STEP/);
+  }
+  const { result: { observationId } } = await run('capture', {});
+  state.controls = [{ id: 'item', role: 'Text', labels: ['new'], enabled: true, focused: false,
+    editable: false, secret: false, bounds: { x: 20, y: 10, width: 60, height: 25 } }];
+  assert.equal((await run('step', { step, observationId })).reason, 'STALE_OBSERVATION');
+  assert.equal(state.taps, 0);
+  const fresh = await run('capture', {});
+  assert.equal((await run('step', { step, observationId: fresh.result.observationId })).status, 'succeeded');
+  assert.equal(state.taps, 1);
+});
 
 test('capture and ordinary gestures never dismiss a lock, preparation and replay verify readiness', async t => {
   const { service, state, id } = await fixture(t);
@@ -211,6 +281,102 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
     assert.equal(run.result.modelCalls, 0);
     assert.deepEqual(writes, []);
   }
+});
+
+function resumeLocal(request, reason = 'DEVICE_LOCKED') {
+  const catalog = new SkillCatalog(join(skillFixtures, 'absent'), skillFixtures);
+  return {
+    beginConversation: (_, { input }) => ({ id: input.conversationId, turn: 2 }),
+    conversationDialogue: () => [{ user: request, reason }],
+    previousCheckpoint: () => ({ request }),
+    chatSkills: (_, platform) => ({
+      discover: query => catalog.discover(platform, query),
+      resolve: item => catalog.resolve(item.id, item.version, platform, item.fingerprint, item.skillArgs),
+    }),
+  };
+}
+
+for (const profiles of [[], [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }]]) {
+  test('resuming a local text handoff suppresses every preview with ' + profiles.length + ' model profiles', async t => {
+    const { service, id, state } = await fixture(t, {
+      profiles, resources: resumeLocal('把当前输入框的文字填入「example.maps」的「搜索」输入框'),
+    });
+    let value = '', lock = 'authentication';
+    state.screen = { getLockState: async () => ({ power: 'awake', lock }) };
+    state.controls = () => [{
+      id: 'field', role: 'TextInput', editable: true, enabled: true, secret: false,
+      bounds: { x: 0, y: 10, width: 90, height: 40 }, focused: state.app === 'com.example',
+      labels: [state.app === 'com.example' ? '正文' : '搜索'], value: state.app === 'com.example' ? '私人内容' : value,
+    }];
+    state.action = async () => { value = '私人内容'; };
+    const resume = async message => {
+      const input = { message, conversationId: randomUUID(), record: false };
+      const run = await waitForRun(service, (await accept(service, id, 'chat', input, randomUUID(), { preview: true })).id);
+      assert.equal(run.result.modelCalls, 0);
+      assert.equal(run.artifacts.length, 0);
+      assert.equal(run.result.frame, undefined);
+      return run;
+    };
+    assert.equal((await resume('已解锁')).reason, 'DEVICE_AUTH_REQUIRED');
+    assert.equal(state.taps, 0);
+    lock = 'unlocked';
+    const completed = await resume('继续');
+    assert.equal(completed.status, 'succeeded', completed.reason);
+    assert.equal(state.app, 'example.maps');
+    assert.equal(state.taps, 1);
+  });
+}
+
+for (const message of ['运行脚本「路线」', 'run script Directions', '运行 demo.directions@1']) {
+  test('a recorded handoff runs without model observations or preview artifacts via ' + message, async t => {
+    const item = { id: message.includes('@') ? 'demo.directions' : 'script:' + randomUUID(),
+      version: 1, title: 'Directions', platforms: ['android'] };
+    const { service, id, state } = await fixture(t, {
+      profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+      resources: {
+        beginConversation: () => ({ id: randomUUID(), turn: 1 }),
+        chatSkills: () => ({
+          discover: async query => { assert.equal(query, message); return [item]; },
+          resolve: async () => ({ steps: [{ action: 'handoffText', appName: 'example.maps', label: '搜索' }] }),
+        }),
+      },
+    });
+    let value = '';
+    state.controls = () => [{
+      id: 'field', role: 'TextInput', editable: true, enabled: true, secret: false,
+      bounds: { x: 0, y: 10, width: 90, height: 40 }, focused: state.app === 'com.example',
+      labels: [state.app === 'com.example' ? '正文' : '搜索'], value: state.app === 'com.example' ? '仅本机' : value,
+    }];
+    state.action = async () => { value = '仅本机'; };
+    const run = await waitForRun(service, (await accept(service, id, 'chat', { message, record: false },
+      randomUUID(), { preview: true })).id);
+    assert.equal(run.status, 'succeeded', run.reason);
+    assert.equal(run.result.modelCalls, 0);
+    assert.equal(run.artifacts.length, 0);
+    assert.equal(run.result.frame, undefined);
+    assert.equal(JSON.stringify(run).includes('仅本机'), false);
+    assert.equal(state.app, 'example.maps');
+    assert.equal(state.taps, 1);
+  });
+}
+
+test('an unlock reply restores the local popup guard only for a host-reported lock', async t => {
+  const resources = resumeLocal('关闭弹窗', 'DEVICE_AUTH_REQUIRED');
+  const { service, id, state } = await fixture(t, { resources });
+  state.screen = { getLockState: async () => ({ power: 'awake', lock: 'unlocked' }) };
+  const button = { id: 'close', role: 'Button', labels: ['关闭'], enabled: true, clickable: true,
+    secret: false, editable: false, bounds: { x: 10, y: 20, width: 50, height: 30 } };
+  state.controls = [{ ...button, id: 'notice', role: 'Dialog', clickable: false, labels: ['提示'] }, button];
+  state.action = async () => { state.controls = [{ ...button, id: 'main', labels: ['首页'] }]; };
+  const input = { message: '已解锁', conversationId: randomUUID(), record: false };
+  const completed = await waitForRun(service, (await accept(service, id, 'chat', input)).id);
+  assert.equal(completed.status, 'succeeded', completed.reason);
+  assert.equal(completed.result.modelCalls, 0);
+  Object.assign(resources, resumeLocal('关闭弹窗', 'SENSITIVE_OR_BLOCKED_SCREEN'));
+  await assert.rejects(accept(service, id, 'chat', input), /MODEL_PROFILE_UNAVAILABLE/);
+  Object.assign(resources, resumeLocal('帮我看天气'));
+  await assert.rejects(accept(service, id, 'chat', input), /MODEL_PROFILE_UNAVAILABLE/);
+  assert.equal(state.taps, 1);
 });
 
 test('a previewed chat can sleep during inference and finish in the same run with only the requested action recorded', async t => {

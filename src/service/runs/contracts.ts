@@ -1,3 +1,4 @@
+import type { NavigationAnchor } from '../../perception/image/matching.js';
 import type { ModelProfile } from '../../ai/models/chat.js';
 import type { Checkpoint } from '../../ai/conversation/continuation.js';
 import type { PortableStep } from '../../automation/runner.js';
@@ -33,6 +34,7 @@ export interface RunResources {
   beginConversation?(principal: ServicePrincipal, request: RunRequest, runId: string): ConversationLink;
   conversationDialogue?(principal: ServicePrincipal, id: string, turn: number, contextBytes?: number):
     NonNullable<ConversationLink['dialogue']>;
+  navigationAnchors?(principal: ServicePrincipal, id: string, app: string): NavigationAnchor[];
   previousCheckpoint?(principal: ServicePrincipal, id: string, turn: number): Checkpoint | undefined;
   checkpoint?(id: string, runId: string, state: Checkpoint): void;
   recordConversationStep?(item: { id: string; turn: number; runId: string; step: PortableStep }): void;
@@ -53,7 +55,7 @@ export interface RunServiceOptions {
   limits?: Partial<{
     requestBytes: number; queuePerDevice: number; observationTtlMs: number;
     maximumTimeoutMs: number; defaultTimeoutMs: number;
-    runRetentionMs: number; eventRetentionMs: number; screenshotRetentionMs: number;
+    runRetentionMs: number; eventRetentionMs: number; screenshotRetentionMs: number; runHistoryLimit: number;
   }>;
 }
 
@@ -62,6 +64,7 @@ export type RunLimits = Required<NonNullable<RunServiceOptions['limits']>>;
 // Persist the serializable plan only. A fresh driver and signal are supplied
 // after the scheduler claims a queued job and acquires all transport locks.
 export type Job = {
+  inlineSkill?: boolean;
   script?: unknown;
   task?: unknown;
   modelProfile?: string;
