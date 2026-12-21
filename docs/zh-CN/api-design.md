@@ -2,7 +2,7 @@
 
 [English](../api-design.md) · 简体中文
 
-Open Mobile Use 由运行在设备宿主上的 `omu serve` 统一管理手机连接、运行、对话、脚本和产物。Desktop、CLI 和外部程序通过同一套 HTTP API 操作设备。关闭 Desktop 或退出 CLI 后，服务继续工作。Windows 和 macOS 使用同一个服务程序及接口契约，具体设备能力由宿主环境决定。
+Open Mobile Use 由运行在设备宿主上的 `omu serve` 统一管理手机连接、运行、对话、技能和产物。Desktop、CLI 和外部程序通过同一套 HTTP API 操作设备。关闭 Desktop 或退出 CLI 后，服务继续工作。Windows 和 macOS 使用同一个服务程序及接口契约，具体设备能力由宿主环境决定。
 
 ## 运行架构
 
@@ -13,7 +13,7 @@ flowchart LR
     external[外部程序] --> http
     http --> service[设备与运行服务]
     service --> storage[SQLite 与产物目录]
-    service --> core[动作 对话 脚本与 Agent 核心]
+    service --> core[动作 对话 指引与 Agent 核心]
     core --> drivers[HDC 与 Appium]
     drivers --> devices[手机与模拟器]
 ```
@@ -22,13 +22,13 @@ flowchart LR
 | --- | --- |
 | `src/api/server.ts`、`src/api/routes/`、`src/api/contract.ts` | 监听、鉴权、请求校验、状态码、响应、SSE、OpenAPI。通过服务层发起设备运行。 |
 | `src/service/runs/service.ts`、`src/service/scheduler/scheduler.ts`、`src/service/devices/registry.ts` | 受理运行，按物理设备串行调度，校验连接身份并响应取消。 |
-| `src/storage/run-store.ts`、`src/storage/api-data.ts`、`src/storage/artifact-store.ts` | 在 SQLite 中保存运行、事件、对话和脚本，管理文件发布、过期与清理。 |
-| `src/execution/executor.ts`、`src/execution/step-model.ts` | 对话、手动操作和脚本共用写入前检查、控件定位和动作执行。 |
+| `src/storage/run-store.ts`、`src/storage/api-data.ts`、`src/storage/artifact-store.ts` | 在 SQLite 中保存运行、事件、对话和示范，管理文件发布、过期与清理。 |
+| `src/execution/executor.ts`、`src/execution/step-model.ts` | 对话、手动操作和 Agent 任务共用写入前检查、控件定位和动作执行。 |
 | `src/skills/` | 将设备技能绑定到驱动会话，判断屏幕状态。 |
-| `src/automation/workflows/` | 发现并解析版本化业务技能。手动提交时在入队前展开，对话中在模型选定后展开。 |
+| `src/guides/`、`src/storage/guides.ts` | 校验或提炼 SKILL.md，按账号存储当前版本，并为对话匹配指引。 |
 | `src/ai/conversation/conversation.ts`、`src/ai/conversation/goal-verifier.ts` | 组织画面读取、上下文裁剪、模型决策和结果核对。请求启动的目标应用需要出现在前台才能确认成功。 |
 | `src/service/devices/drivers.ts` | 在服务进程下管理设备适配器、Appium 生命周期和会话端口。 |
-| 现有核心 | 复用 `compileCommandStep`、`compileScript`、`executeRound`、`runConversation`、`captureView` 和诊断探针。保持与 HTTP、Electron 和存储无关。 |
+| 现有核心 | 复用 `compileCommandStep`、`executeRound`、`runConversation`、`captureView` 和诊断探针。保持与 HTTP、Electron 和存储无关。 |
 | Desktop 与 CLI | Desktop 保留 IPC 作为界面与主进程之间的桥，主进程调用 HTTP。CLI 的设备命令也调用 HTTP。`omu serve` 从 CLI 进入守护进程入口。 |
 
 每台接手机的宿主运行一个服务实例。启动时持有宿主级锁，设备操作都经过同一调度器。沿用本机设备锁作为底层保护。现有 `doctor` 内部也会获取设备锁，提取可在既有会话中执行的诊断探针，防止同一次运行重复加锁。诊断可对已登记但离线的设备运行，探针执行完即返回结果，由 `controllable` 表达设备是否可用。 [设备锁](../../src/devices/session.ts) · [现有诊断](../../src/devices/doctor.ts) · [现有工作台会话](../../desktop/main/workbench/workbench.mjs)
@@ -42,7 +42,7 @@ flowchart LR
 
 ## HTTP 契约
 
-业务路径统一用 `/api`。服务从同一份 OpenAPI 3.1.2 契约提供 `/openapi.json`，构建和测试按这份契约校验请求、响应、鉴权和错误。JSON 脚本继续使用 `{platform?, targets?, steps}`。可选的 `platform` 表示手机平台，动作和参数都在扁平步骤对象里。 [OpenAPI 契约（英文）](../openapi.yaml) · [OpenAPI 3.1.2](https://spec.openapis.org/oas/v3.1.2.html) · [脚本格式](cli.md#脚本和条件等待)
+业务路径统一用 `/api`。服务从同一份 OpenAPI 3.1.2 契约提供 `/openapi.json`，构建和测试按这份契约校验请求、响应、鉴权和错误。 [OpenAPI 契约（英文）](../openapi.yaml) · [OpenAPI 3.1.2](https://spec.openapis.org/oas/v3.1.2.html)
 
 | 方法与路径 | 契约 |
 | --- | --- |
@@ -54,6 +54,8 @@ flowchart LR
 | `GET /api/anti-idle`、`PUT /api/anti-idle` | 服务能力包含 `antiIdle: true` 时，使用 `devices:read` 读取全局亮屏设置和授权设备的状态。写入还需要 `devices:control`。具备全设备权限时可提交 `{"mode":"on"}` 或 `{"mode":"off"}` 设置全局开关。带上 `deviceId` 单独设置 Android 或鸿蒙手机，用 `"mode":"inherit"` 恢复跟随全局。 |
 | `GET /api/devices/{deviceId}/preview` | 持续读取画面，断开后停止。响应头包含实时操作所需的连接标识。不支持 H.264 解码的客户端可传 `images=true`。 |
 | `POST /api/devices/{deviceId}/preview/touch` | 向已就绪的原生控制通道发送触摸事件。除预览权限外还需 `devices:control`。 |
+| `POST /api/devices/{deviceId}/preview/clipboard` | 在 Android 实时画面中复制或粘贴纯文本。除预览权限外还需 `devices:control` 和 `devices:clipboard`。 |
+| `POST /api/devices/{deviceId}/preview/keyboard` | 向 Android 发送电脑输入法确认的文字或编辑键。与剪贴板接口共用权限和序号。 |
 | `GET /api/devices/{deviceId}/pending-actions` | 查询尚待核对的已派发动作。 |
 | `POST /api/devices/{deviceId}/pending-actions/{actionId}/ack` | 持有设备锁，核验该次动作之后的同设备观测记录，并保存核对结果。 |
 | `GET /api/tasks`、`GET /api/tasks/{taskId}` | 列出或读取可运行的注册 Agent 任务。 |
@@ -61,20 +63,19 @@ flowchart LR
 | `GET /api/runs`、`GET /api/runs/{runId}` | 按设备和状态列历史，或读取单次运行的状态、结果、失败步骤、事件游标和产物。 |
 | `POST /api/runs/{runId}/cancel` | 停止后续操作。正在取消时返回 `202`，已进入终态时返回 `200` 和当前运行。 |
 | `GET /api/runs/{runId}/events` | 使用 `Accept: text/event-stream` 订阅事件，或读取分页 JSON 事件。 |
-| `GET /api/runs/{runId}/artifacts/{artifactId}` | 下载该运行的 PNG、录制 JSON 或其他登记产物。 |
-| `GET /api/skills` | 列出手动安装的[业务技能](skills.md)及其版本和支持平台，默认列表为空。列出或按 ID 运行已安装技能需 `scripts:read`。 |
-| `GET`、`POST /api/scripts` | 列出脚本，或保存脚本 JSON、已有运行录制或对话录制的独立副本。 |
-| `GET`、`PATCH`、`DELETE /api/scripts/{scriptId}` | 读取、编辑、归档、恢复或删除用户脚本。内置脚本只读。 |
-| `GET /api/scripts/{scriptId}/content` | 下载可直接交给 CLI 或 API 的脚本 JSON。 |
+| `GET /api/runs/{runId}/artifacts/{artifactId}` | 下载该运行的 PNG、布局 或其他登记产物。 |
+| `GET`、`POST /api/guides` | 列出当前账号的[技能摘要](skills.md)，或保存审阅后的指引。 |
+| `GET`、`PUT`、`DELETE /api/guides/{guideId}` | 读取当前技能及 Markdown 正文、替换或删除技能。 |
+| `POST /api/guides/learn` | 调用已配置的模型，根据目标和示范提炼技能草稿。 |
 | `GET`、`POST /api/conversations` | 列出对话，或为空对话指定设备和标题。 |
 | `GET`、`PATCH`、`DELETE /api/conversations/{conversationId}` | 查询、改标题或删除对话。设备绑定在创建时确定。 |
 | `GET /api/conversations/{conversationId}/turns` | 从最新一轮开始分页返回对话。轮次保留用户消息、回复、状态、原因和结束时间。仅手动录制的步骤不占对话列表行。 |
 | `GET /api/conversations/{conversationId}/messages` | 按消息顺序查询。用户回复通过新建 `chat` 运行提交。 |
-| `GET /api/conversations/{conversationId}/recording` | 导出截至指定已完成轮次的确认步骤。省略轮次则导出至最近已完成轮次。 |
+| `GET /api/conversations/{conversationId}/recording` | 获取供学习使用的已确认操作。用 `throughTurn` 指定截止轮次，默认取到最近已完成的轮次。 |
 
-资源 ID 由服务分配。列表用不透明 `cursor` 和 `limit`。历史按创建时间倒序，时间相同时按 ID 排序。消息和事件按序号正序。`PATCH` 和 `DELETE` 使用资源详情返回的强 `ETag` 与 `If-Match`，缺失时返回 `428`，不匹配时返回 `412`。`scriptETag` 来自正文下载，`conversationETag` 来自对话详情。活跃对话的改名和删除返回 `409`。脚本编辑原子替换当前内容，已受理的运行保留提交时固定的正文。 [HTTP 条件请求](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) · [HTTP 428](https://www.rfc-editor.org/rfc/rfc6585.html#section-3)
+资源 ID 由服务分配。列表用不透明 `cursor` 和 `limit`。历史按创建时间倒序，时间相同时按 ID 排序。消息和事件按序号正序。`PATCH`、`PUT` 和 `DELETE` 使用资源详情返回的强 `ETag` 与 `If-Match`，缺失时返回 `428`，不匹配时返回 `412`。`conversationETag` 来自对话详情。活跃对话的改名和删除返回 `409`。 [HTTP 条件请求](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) · [HTTP 428](https://www.rfc-editor.org/rfc/rfc6585.html#section-3)
 
-运行列表支持 `activeOnly=true`。使用 `view=workbench` 限定对话、脚本和代理任务，使用 `view=scripts` 仅查看脚本和代理任务。会话轮次摘要的保留时间与会话一致。运行详情清理后仍可查看原状态，旧数据库无法恢复的字段留空。
+运行列表支持 `activeOnly=true`。会话轮次摘要的保留时间与会话一致。运行详情清理后仍可查看原状态，旧数据库无法恢复的字段留空。
 
 ### 运行请求和结果
 
@@ -84,10 +85,11 @@ flowchart LR
 | --- | --- | --- |
 | `capture` | `includeLayout?` | `observedAt`、前台应用、截图和控件坐标系各自的尺寸、方向、控件、稳定性、可操作时的 `observationId`、PNG 产物。原始布局需要诊断权限。 |
 | `diagnose` | 空对象 | 工具链、`probes`、`controllable` 和待确认动作摘要。 |
-| `step` | `step`、`observationId?`、`livePreview?`、`recordSkill?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可选择返回临时技能步骤或将动作加入指定对话的录制。 |
-| `script` | 从 `skill`（完整定义）、`script`、`scriptId`、`skillId` 加 `skillVersion` 中选择一种。带参技能需提供 `skillArgs`。引用脚本时可用 `scriptETag` 指定内容。可传 `repeat`。 | 每轮结果、展开后的脚本步骤索引、`failedStep` 和原因。 |
-| `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?` | `conversationId`、轮次、`answer`、`replyRequested`、`modelCalls` 和已确认录制。省略对话 ID 时创建新对话。具备 `scripts:read` 时，模型可选择[匹配的业务技能](skills.md#在对话中使用技能)。 |
+| `step` | `step`、`observationId?`、`livePreview?`、`recordSkill?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可选择返回临时录制步骤或将动作加入指定对话的录制。 |
+| `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?`、`guideRef?` | `conversationId`、轮次、`answer`、`replyRequested`、可选的 `autoContinuable`、`modelCalls` 和已确认动作数 `confirmedStepCount`。省略对话 ID 时创建新对话。模型参考技能时，结果中的 `guideRef` 包含 ID、版本和名称。 |
 | `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
+
+Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true` 表示本次使用截图代替缺失的控件树。采集结果的 `controls` 为空，不能据此判定控件已消失。使用有效的 `observationId` 和归一化坐标发送点击或滑动，服务会复核窗口身份和截图内容。操作后如有 `frame`，以该帧的模式为准。
 
 按排名采集条目完成后，`result.items` 按核实的顺序返回，每项包含 `title`、`details` 和 `reviews`，客户端可以直接读取。只采集名称且请求 JSON 数组时，`answer` 字符串也会包含名称数组。
 
@@ -114,9 +116,13 @@ flowchart LR
 
 继续暂停的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
 
+仅当 `chat` 运行以 `needs_review` 和 `TIME_BUDGET` 结束，且 `result.replyRequested` 为 `false`、`result.autoContinuable` 为 `true` 时，客户端才可以自动续跑。服务只在保存了可安全恢复的检查点后才返回此标记。若标记缺失、动作结果不确定、需要人工核对、运行已取消或清理失败，客户端必须停止自动续跑。
+
+用户在桌面端每发起一次请求，工作台最多自动续跑两轮。每轮提交前，工作台都会确认设备和对话未变、上一轮仍是该对话的最新轮次，且该对话中没有其他任务正在执行。查看历史记录不会触发续跑。直接调用 API 时，客户端需自行提交新的运行。
+
 截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用常规操作，直到取得允许操作的新画面。可根据 `screenState` 和 `availableSkills` 判断是否提供准备设备的入口。提交 `kind: "step"`，`input` 只传 `{"step":{"action":"ensureDeviceReady"}}`。服务会在派发前重新核对当前状态。准备完成后重新采集画面。
 
-基于静态截图的坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。脚本继续按其声明的控件及观测条件校验。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
+基于静态截图的坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
 
 带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `needs_review`，旧预览的点击在派发前取消并返回新画面。
 
@@ -125,51 +131,36 @@ flowchart LR
 ```json
 {
   "deviceId": "a8038141-136d-4d60-ad1b-a9cf255e3cc7",
-  "kind": "script",
+  "kind": "step",
   "input": {
-    "script": {
-      "platform": "android",
-      "steps": [
-        { "action": "launchApp", "app": "settings" },
-        { "action": "waitFor", "label": "蓝牙", "timeoutMs": 5000 }
-      ]
-    }
+    "step": { "action": "waitFor", "label": "蓝牙", "timeoutMs": 5000 }
   }
 }
 ```
 
-运行摘要包含 `id`、`deviceId`、`kind`、`status`、时间和 `lastEventId`。运行详情另含 `result`、`reason`、`cleanupError` 及产物引用。`reason` 是稳定的机器可读错误码。属于某个端点请求的错误用 `application/problem+json`，扩展字段 `code` 与现有错误码对应。请求结构错误为 `400`，脚本或动作语义校验失败为 `422`，忙碌或幂等冲突为 `409`。已经受理的运行即使失败，查询该运行仍返回 `200`。 [HTTP 202](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.3) · [Problem Details](https://www.rfc-editor.org/rfc/rfc9457.html#section-3)
+运行摘要包含 `id`、`deviceId`、`kind`、`status`、时间和 `lastEventId`。运行详情另含 `result`、`reason`、`cleanupError` 及产物引用。`reason` 是稳定的机器可读错误码。属于某个端点请求的错误用 `application/problem+json`，扩展字段 `code` 与现有错误码对应。请求结构错误为 `400`，动作语义校验失败为 `422`，忙碌或幂等冲突为 `409`。已经受理的运行即使失败，查询该运行仍返回 `200`。 [HTTP 202](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3.3) · [Problem Details](https://www.rfc-editor.org/rfc/rfc9457.html#section-3)
 
-### 直接调用技能文件
+### 提炼和引用技能
 
-外部程序读取[工作台导出的技能](desktop.md#技能制作)，把整个 JSON 对象放进 `input.skill`。也可使用[搜索示例](../../examples/skill-templates/demo.search@1.json)。在兼容设备上打开搜索页，设置 `OMU_API_URL`、`OMU_API_TOKEN` 和 `OMU_DEVICE_ID`，将示例另存为 `skill.json`。以下 Node.js 代码会在手机上提交搜索。
+1. 使用具备 `guides:write` 和 `runs:submit` 权限的令牌，将下方请求体发给 `POST /api/guides/learn`。可选的 `modelProfile` 指定已配置的模型。目标最多 500 个字符，录制包含 1 至 1000 个动作。服务将筛选、限长后的摘要交给模型，返回 `{"markdown":"…"}`。此过程不创建运行、不操作设备、不保存技能。
+2. 审阅 [SKILL.md](skills.md) 正文。用 `POST /api/guides` 提交 `{"markdown":"…"}` 保存，响应包含 UUID、版本 1 和 ETag。新建、替换和删除均需 `guides:write`。替换或删除时在 `If-Match` 中携带当前 ETag。替换后版本递增。
+3. 列出或读取技能需要 `guides:read`。明确指定技能时，提交 `kind: "chat"`，在消息之外传入 `input.guideRef`，值为 `{"id":"<UUID>","version":1}`。请使用当前版本。旧版本返回 `412 GUIDE_VERSION_MISMATCH`，手机平台不兼容返回 `422 GUIDE_PLATFORM_MISMATCH`。
 
-```js
-import { readFile } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
-
-const { OMU_API_URL, OMU_API_TOKEN, OMU_DEVICE_ID } = process.env;
-const skill = JSON.parse(await readFile('skill.json', 'utf8'));
-const key = randomUUID();
-const response = await fetch(new URL('/api/runs', OMU_API_URL), {
-  method: 'POST',
-  headers: {
-    Authorization: 'Bearer ' + OMU_API_TOKEN,
-    'Content-Type': 'application/json',
-    'Idempotency-Key': key,
-  },
-  body: JSON.stringify({
-    deviceId: OMU_DEVICE_ID,
-    kind: 'script',
-    input: { skill, skillArgs: { query: 'OpenMobileUse' } },
-  }),
-});
-console.log(response.status, key, await response.json());
+```json
+{
+  "goal": "查看蓝牙是否开启，不修改设置",
+  "language": "zh-CN",
+  "recording": {
+    "platform": "android",
+    "steps": [
+      {"action": "launchApp", "app": "settings"},
+      {"action": "check", "label": "蓝牙", "reading": {"checked": true}}
+    ]
+  }
+}
 ```
 
-请求需要 `runs:submit` 和目标设备权限。无参数时省略 `skillArgs`。服务返回 202 后，使用 `runs:read` 查询 `GET /api/runs/{id}` 的最终状态。网络重试应复用相同的请求和幂等键，每次主动执行新任务时更换键。
-
-工作台不会将技能加入服务目录。随请求提交的技能及展开后的参数仅在运行期间驻留内存，排队时服务重启会导致运行中断。服务仍保存幂等摘要、运行状态和结果。原始对话记录及显式请求的截图有各自的保留规则。文件必须自包含，不能引用其他已安装技能。
+普通对话未指定技能时，服务可自动匹配一份明确相关的指引。没有 `guides:read` 权限则跳过自动匹配。模型根据当前画面选择单步工具，读取指引本身不会触发手机操作。
 
 ## 调度、取消与故障恢复
 
@@ -191,10 +182,10 @@ stateDiagram-v2
     cancelling --> failed
 ```
 
-1. **受理。** 在一个短 SQLite 事务内按调用主体和 `Idempotency-Key` 查询原运行，校验请求摘要和当前权限，固定脚本正文或对话上下文，写入运行与首个事件。相同键和请求返回原运行。相同键、不同请求返回 `409 IDEMPOTENCY_CONFLICT`。重复请求先查已有映射，再判断脚本或对话是否已更新。
+1. **受理。** 在一个短 SQLite 事务内按调用主体和 `Idempotency-Key` 查询原运行，校验请求摘要和当前权限，检查对话上下文，写入运行与首个事件。相同键和请求返回原运行。相同键、不同请求返回 `409 IDEMPOTENCY_CONFLICT`。重复请求先查已有映射，再判断对话是否已更新。
 2. **调度。** 同设备的队列按受理顺序出队。`reject` 使用同一事务检查并预留即时运行名额，避免并发受理绕过 `DEVICE_BUSY`。后台出队时检查期限、权限、设备连接及可用驱动端口。排队超时以 `failed` 和 `QUEUE_TIMEOUT` 结束。跨进程锁覆盖会话创建、实际调度及关闭。运行结果未知的设备先允许采集和诊断，暂停后续写操作。
 3. **取消与超时。** 排队中的运行可直接取消。已开始的运行改为 `cancelling`，通过 `AbortSignal` 停止后续调度。主动取消通常以 `cancelled` 和 `CANCELLED` 结束。运行超时通常以 `failed` 和 `RUN_TIMEOUT` 结束。若对话已生成超时报告，服务会保留 `needs_review`、`TIME_BUDGET` 和已核实的进度。设备动作可能已经发出，须等回执和清理。回执仍无法确认时，以 `failed` 和 `ACTION_OUTCOME_UNKNOWN` 结算，保留待核对标记。客户端断开 HTTP 或 SSE 连接时，已受理运行继续执行。设备资源释放后才提交终态。
-4. **恢复。** 重启可继续派发未被领取、仍在有效期内的排队运行。已领取的运行以 `failed` 和 `RUN_INTERRUPTED` 结算。发现待确认动作时使用 `ACTION_OUTCOME_UNKNOWN` 并保留记录。运行中的脚本、聊天和单步动作均从不自动续跑。确认接口要求核对同一设备的新观测，将处理人和结果写入审计。需要操作时由调用方发起新的运行。
+4. **恢复。** 重启可继续派发未被领取、仍在有效期内的排队运行。已领取的运行以 `failed` 和 `RUN_INTERRUPTED` 结算。发现待确认动作时使用 `ACTION_OUTCOME_UNKNOWN` 并保留记录。运行中的 Agent 任务、聊天和单步动作不会自动续跑。确认接口要求核对同一设备的新观测，将处理人和结果写入审计。需要操作时由调用方发起新的运行。
 5. **关闭。** 服务先停止受理，协作取消已开始运行，等待设备会话关闭后回收自管 Appium 和转发。超出关闭期限的会话标记为待恢复。重启先清理服务能够确认拥有的遗留会话，再允许设备进入可运行状态。 [现有动作流水](../../src/devices/session.ts)
 
 ### 事件和实时画面
@@ -205,13 +196,19 @@ stateDiagram-v2
 
 原生手动操作需要带有 `devices:control` 权限的令牌，请求视频时附上 `X-OMU-Touch: 1`。零长度的类型 5 和 6 分别表示原生触控就绪或不可用。只有类型 1 至 4 计入帧序号。每次触摸向 touch 接口依次提交 `down`、零到多个 `move` 和一次 `up` 或 `cancel`。同一次触摸使用相同的预览标识、令牌、设备和 `gestureId`，同一预览内的 `sequence` 跨手势递增。每次均提供当前显示帧的序号、解码宽高和归一化坐标。
 
+要获知剪贴板是否可用，请在请求视频时同时附上 `X-OMU-Clipboard: 1`。零长度记录 7 表示触控和剪贴板均就绪，此时类型 5 表示仅触控可用，6 表示两者均不可用。向 clipboard 接口发送 `id`、`frame`、`width`、`height`、与触控共用的下一个 `sequence` 以及 `action: "copy"` 或 `action: "paste"`。复制会请求手机执行复制，再返回剪贴板中的 `text`。应用忽略复制键时可能返回原有内容。粘贴需附上 `text`（1 至 262130 个 UTF-8 字节），会覆盖手机剪贴板，派发后返回 `{}`。
+
+预览响应头含 `X-OMU-Keyboard: 1` 且收到记录 7 后，可向 keyboard 接口提交相同的预览引用和下一个 `sequence`。使用 `action: "type"` 和 `text` 提交输入法已确认的文字，每次最多 300 个 UTF-8 字节，不含控制字符。非 ASCII 文字会覆盖手机剪贴板并请求粘贴。使用 `action: "key"` 和 `key` 发送编辑键，可选值见 OpenAPI。
+
+剪贴板和键盘接口本身不会生成运行或录制步骤。仅在[录制技能示范](desktop.md#在投屏上演示)时，工作台才会把已确认派发的键入和粘贴文字合并为本地 `input` 步骤。向 `/api/guides/learn` 提交摘要前，工作台会过滤输入原文。对话录制不收录这些操作。
+
 原生通道允许用户直接操作手机，只应向可信操作者授权。服务检查权限、连接、设备锁、待核对操作和已知的受限状态，省去每次触摸前的控件树采集。按下至抬起共用一把设备锁，断开或超过 30 秒会结束触摸。接口成功表示控制通道已接受事件，实际效果请查看画面，结果不明时请勿自动重发。有 `conversations:write` 权限时可在 `down` 中附上 `conversationId` 和当前 `conversationETag`，抬起时会返回录制版本或录制错误。
 
 回退到单步核对流程或执行系统返回时，使用同一设备和令牌单独提交 `step` 运行。将 `input.livePreview` 设为 `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}`，填入实际显示帧的序号和解码宽高。只计画面帧，序号从 1 起算。使用归一化坐标，省略 `observationId`，保持 `preview` 关闭并使用 `onBusy: "reject"`。文字输入可单独提交，由服务核对当前聚焦的原生输入框。
 
-制作技能文件时，每次手动操作设置 `input.recordSkill` 为 `true`，不传对话字段，使用 `onBusy: "reject"`。此模式也支持在实时预览上长按。除提交运行的权限外，令牌还需具备预览权限 `devices:read`、`runs:read` 和 `artifacts:read`。
+要将手动提交的 `step` 运行加入示范，请将 `input.recordSkill` 设为 `true`，不传对话字段，使用 `onBusy: "reject"`。此模式也支持在实时预览上长按。除提交运行的权限外，令牌还需具备预览权限 `devices:read`、`runs:read` 和 `artifacts:read`。
 
-成功后在 60 秒内从 `GET /api/runs/{id}` 读取 `result.skillStep`。可选的 `skillLaunch` 提供直接启动应用的建议，`skillList` 用于判断是否在同一列表中操作。文件中只保留可执行步骤，等待和校验步骤在本地添加。服务重启会清除临时回执。运行状态、幂等摘要及显式请求的截图按原规则保留。回执缺失时先核对手机，避免重复执行。
+成功后在 60 秒内从 `GET /api/runs/{id}` 读取 `result.skillStep`。可选的 `skillLaunch` 提供直接启动应用的建议，`skillList` 用于判断是否在同一列表中操作。可用这些线索整理供模型学习的示范。服务重启会清除临时回执。运行状态、幂等摘要及显式请求的截图按原规则保留。回执缺失时先核对手机，避免重复执行。
 
 服务检查连接、帧时效和设备通路。静止画面的最后一帧在新帧到达前持续有效。取得设备锁后，服务会核对屏幕尺寸比例、锁屏状态和当前操作目标，过期手势直接取消。采集或实时操作后，同一预览可复用 Appium 连接，最多保留 45 秒空闲时间。每次操作都会单独获取设备锁并校验权限。确认的步骤沿用现有录制格式。
 
@@ -221,40 +218,40 @@ SSE 使用 `Last-Event-ID`，JSON 查询用 `after` 和 `limit`。服务按持�
 
 ## 数据所有权
 
-API 服务是运行、对话和用户脚本的唯一写入者。工作台通过接口读取对话历史和已确认的步骤。服务使用宿主本地的 SQLite 数据库，产物由服务管理的子目录保存。数据库事务只处理本地状态，设备和模型 I/O 在事务外执行。
+API 服务是运行、对话和已保存技能的唯一写入者。工作台通过接口读取对话历史和已确认的步骤。服务使用宿主本地的 SQLite 数据库，产物由服务管理的子目录保存。数据库事务只处理本地状态，设备和模型 I/O 在事务外执行。
 
-技能制作只接受完整的技能 JSON 或包含 `assets/skill.json` 的技能 ZIP 包。新对话从空白开始。工作台可从对话中已确认的步骤制作技能，文件由调用方保存。
+工作台可以从对话中已确认的动作提炼技能。未保存的草稿不会加入账号的技能库，导出的 `SKILL.md` 文件由调用方保存。
 
 | 数据 | 存储规则 |
 | --- | --- |
 | 设备和通路 | 稳定设备 ID、驱动标识、能力、最后发现时间及冲突状态。 |
 | 运行、事件和幂等键 | 保存请求快照、状态、结果、事件序号和受理映射。每次状态变更和事件同事务提交。 |
-| 脚本 | 标题和来源与脚本正文分开。更新时保存新内容，运行固定所读内容。移动或删除脚本不影响已经提交的运行。 |
 | 对话 | 绑定设备。每个对话一次只接受一个活跃的追加运行。底层为每次对话或单步录制追加分配轮次。追加前检查 `conversationETag`，轮次、用户消息（如有）、运行记录与幂等键同事务写入。 |
-| 已确认动作和产物 | 记录回调提交成功后再继续下一个动作。录制只包含已确认且已写入的步骤。写入失败以 `RECORDING_WRITE_FAILED` 报告，保留已经确认的可用产物。二进制文件先写临时文件并原子发布，再提交其产物记录。重启后清理没有产物记录的临时和孤立文件。 |
+| 技能 | SQLite 按账号保存当前 `SKILL.md` 正文及元数据。每次编辑都会替换当前版本，删除技能会保留原始录制。 |
+| 已确认动作和产物 | 记录回调提交成功后再继续下一个动作。录制只包含已确认且已写入的步骤。写入失败以 `RECORDING_WRITE_FAILED` 报告，保留此前已确认的动作。二进制文件先写临时文件并原子发布，再提交其产物记录。重启后清理没有产物记录的临时和孤立文件。 |
 | 凭据 | 按主体管理可撤销的 API 令牌，服务端保存令牌摘要。模型凭据单独交由宿主的凭据存储或进程环境加载。 |
 
-录制下载原样返回脚本 JSON。整段对话录制按提交顺序合并已确认的步骤并固定导出截止点。运行 ID、时间、是否部分完成和文件类型放在产物元数据中。没有确认步骤的运行无需生成空脚本。用户脚本和对话保留至删除。默认运行与其幂等记录保留 30 天，事件 7 天，截图 24 小时，坐标观测 ID 60 秒。运行记录同时按设备组成环形队列：每台设备只保留最新的 `runHistoryLimit` 条运行，默认 256 条。活跃中的运行和仍持有设备会话的运行不会被淘汰。运行被淘汰后，对话仍保留已记录的轮次、回复和结果；运行详情返回 `404`，工作台显示详情已过期。通过 `OMU_API_LIMITS` JSON 中的 `runRetentionMs`、`eventRetentionMs`、`screenshotRetentionMs`、`observationTtlMs` 和 `runHistoryLimit` 调整。受理的队列项和未核对的回执问题保留到处理完成。已过期产物返回 `410 ARTIFACT_EXPIRED`。 [录制生成](../../src/automation/recording/recording.ts) · [脚本校验](../../src/automation/scripts/compiler.ts)
+对话录制接口返回供学习使用的 `{platform, steps}`，按提交顺序收集截至指定轮次的已确认操作。录制与对话一同保留至删除。默认运行与其幂等记录保留 30 天，事件 7 天，截图 24 小时，坐标观测 ID 60 秒。运行记录同时按设备组成环形队列。每台设备只保留最新的 `runHistoryLimit` 条运行，默认 256 条。活跃中的运行和仍持有设备会话的运行不会被淘汰。运行被淘汰后，对话仍保留已记录的轮次、回复和结果。运行详情返回 `404`，工作台显示详情已过期。通过 `OMU_API_LIMITS` JSON 中的 `runRetentionMs`、`eventRetentionMs`、`screenshotRetentionMs`、`observationTtlMs` 和 `runHistoryLimit` 调整。受理的队列项和未核对的回执问题保留到处理完成。已过期产物返回 `410 ARTIFACT_EXPIRED`。
 
 ## 访问权限与部署
 
 - 手动启动的服务默认监听 `127.0.0.1:18765`。工作台自动启动时使用可用的本机端口。本机 HTTP 服务在状态目录发布连接信息，工作台和 CLI 用 `/healthz` 的进程标识核实实例。连接信息仅包含地址和进程标识。
-- 本机和远程请求使用同一套 Bearer 鉴权。宿主管理员通过 `omu auth token create` 和 `omu auth token revoke` 管理本地令牌，分配设备范围及读取设备、提交和取消运行、管理脚本与对话、读取产物、诊断等权限。同一主体下的多个令牌遵循各自权限。工作台自动为本机模式签发令牌，并通过系统凭据存储保存。令牌撤销后拒绝后续请求，排队运行重新校验权限，已开始的运行在下一次动作前请求取消。
+- 本机和远程请求使用同一套 Bearer 鉴权。宿主管理员通过 `omu auth token create` 和 `omu auth token revoke` 管理本地令牌，分配设备范围及读取设备、提交和取消运行、管理技能与对话、读取产物、诊断等权限。同一主体下的多个令牌遵循各自权限。工作台自动为本机模式签发令牌，并通过系统凭据存储保存。令牌撤销后拒绝后续请求，排队运行重新校验权限，已开始的运行在下一次动作前请求取消。
 - 对其他机器开放时由显式启用的 HTTPS 入口提供服务。Appium、HDC 及设备桥接留在宿主内部。浏览器跨域访问按配置允许具体来源。令牌只放在请求头，截图、录制和对话响应使用 `Cache-Control: no-store`。资源访问同时检查设备范围和资源归属，越权请求不返回资源元数据。
-- 模型配置在服务端声明。请求通过 `modelProfile` 选择获准配置，`useImages` 默认关闭，并受宿主策略约束。原始截图、输入、对话及布局属于受权限保护的内容，日志只记录请求 ID、主体、操作、结果、错误码和耗时。运行请求以 ID 或脚本正文引用数据，设备桥接子进程的环境只传递工具链配置。 [现有模型配置](../../src/ai/models/chat.ts)
+- 模型配置在服务端声明。请求通过 `modelProfile` 选择获准配置，`useImages` 默认关闭，并受宿主策略约束。原始截图、输入、对话及布局属于受权限保护的内容，日志只记录请求 ID、主体、操作、结果、错误码和耗时。设备桥接子进程的环境只传递工具链配置。 [现有模型配置](../../src/ai/models/chat.ts)
 - `omu serve` 可以由工作台启动并独立于工作台继续运行，也可以前台运行或交给系统管理。macOS 使用有设备与签名权限的登录用户 LaunchAgent。Windows 使用有相应工具链权限的用户后台任务。需要在无人登录时启动的部署应使用专用服务账户，并在该账户下验证设备授权和签名。SDK 安装确认、驱动签名和设备授权在宿主完成。
 - 独立分发包含 Node 服务、离线 OCR 资源，以及托管模式所需的 Appium 和移动驱动运行依赖。服务按配置探测外置 Appium，诊断分别报告本地组件和运行中的驱动版本。 [当前构建与依赖](../../package.json)
 
 ## 验收
 
-在仓库根目录执行 `npm ci` 和 `npm --prefix desktop ci` 安装依赖。`npm test` 构建服务并运行回归测试，`npm run smoke` 还会构建桌面组件，验证双语 CLI、本机 OCR、Electron 预加载和隐藏窗口中的交互。冒烟测试通过模拟 IPC 提供画面，避免接触已连接的手机。双平台 CI 会交换录制文件，在同一手机平台的模拟设备上验证重放，并检查 V2 兼容性。真机验收仍需单独执行。
+在仓库根目录执行 `npm ci` 和 `npm --prefix desktop ci` 安装依赖。`npm test` 构建服务并运行回归测试，`npm run smoke` 还会构建桌面组件，验证双语 CLI、本机 OCR、Electron 预加载和隐藏窗口中的交互。冒烟测试通过模拟 IPC 提供画面，避免接触已连接的手机。请在 Windows 和 macOS 上分别进行真机验收。
 
 | 场景 | 通过条件 |
 | --- | --- |
-| 完全脱离 Desktop | Windows 与 macOS 各自构建、关闭 Electron，经 HTTP 发现设备、截图、操作、对话并重放脚本。各实测结果单独记录。 |
-| 跨主机脚本 | 一端导出录制，另一端导入同一文件并在兼容设备重放。覆盖控件、画面文字和图像锚点。 |
+| 完全脱离 Desktop | Windows 与 macOS 各自构建、关闭 Electron，经 HTTP 发现设备、截图、操作、对话并引用技能。各实测结果单独记录。 |
+| 跨主机技能 | 在一端审阅并导出 `SKILL.md`，另一端导入后在兼容设备的对话中引用，检查模型能否根据不同起始页面调整操作。 |
 | 并发和幂等 | CLI、Desktop 和 HTTP 同时请求同一物理设备只有一方取得会话。同一提交键不会重复派发，不同设备按驱动端口容量并行。 |
 | 取消和重启 | 排队取消不执行，派发中取消不提前释放锁。模拟服务崩溃，重启后停在待核对状态，派发计数保持为一。 |
 | 观测和事件 | 过期画面、跨设备观测和不同窗口的坐标动作被拒绝。SSE 断线、重连与历史过期都有稳定响应。 |
-| 存储和权限 | 更新脚本不影响已受理运行，对话并发追加被拒绝，低权限令牌无法下载产物或操作其他设备。 |
+| 存储和权限 | 旧版本技能引用会被拒绝，对话并发追加被拒绝，低权限令牌无法下载产物或操作其他设备。 |
 | OpenAPI | 契约验证通过，测试用同一份契约验证路由、请求、成功响应和错误响应，所有受支持运行类型均有端到端用例。 |

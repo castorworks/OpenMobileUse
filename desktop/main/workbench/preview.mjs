@@ -26,13 +26,14 @@ export async function readImage(api, signal, run, artifact) {
 
 export function formatFrame(image, artifact, metadata, capabilities) {
   const geometry = { width: metadata?.actionWidth, height: metadata?.actionHeight };
+  const controls = metadata?.visualFallback ? [] : metadata?.controls || [];
   return {
     ...metadata,
     blockedReason: blockedReason(metadata),
     observedAt: metadata?.observedAt || artifact.observedAt || artifact.createdAt,
     observationTtlMs: capabilities?.limits?.observationTtlMs,
     image,
-    controls: (metadata?.controls || []).filter((control) => !control.secret && !isScreenContainer(geometry, control)).map((control) => ({
+    controls: controls.filter((control) => !control.secret && !isScreenContainer(geometry, control)).map((control) => ({
       ...control, id: control.id || '',
       ...(anonymousInput(metadata, control) && { focusOnly: true }),
     })),

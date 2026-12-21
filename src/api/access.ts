@@ -11,7 +11,7 @@ export function authorizeRun(grant: Grant, request: RunRequest) {
   if (request.kind === 'diagnose' || input.includeLayout === true) requirePermission(grant, 'devices:diagnose');
   if (request.kind === 'capture' && input.reconcilePendingActions === true) requirePermission(grant, 'devices:reconcile');
   if (request.kind === 'chat' || input.conversationId) requirePermission(grant, 'conversations:write');
-  if (typeof input.scriptId === 'string' || typeof input.skillId === 'string') requirePermission(grant, 'scripts:read');
+  if (request.kind === 'chat' && input.guideRef) requirePermission(grant, 'guides:read');
 }
 
 export function requireRunAccess(data: ApiData, runs: RunService, grant: Grant, id: string) {

@@ -55,6 +55,7 @@ export async function doctor(target: Target, runId: string, prepareAppium?: () =
     discovered: target.state !== undefined || target.available,
     connected: target.available,
     controllable: false,
+    visualFallback: undefined as true | undefined,
     unconfirmed: pending(target),
     bridge:
       target.platform === 'android'
@@ -108,6 +109,7 @@ export async function doctor(target: Target, runId: string, prepareAppium?: () =
       try {
         stage = 'observation';
         const v = await diagnosticView(device);
+        if (v.visualFallback) report.visualFallback = true;
         report.current = {
           app: v.app,
           page: device.settingsScreen(v).page,

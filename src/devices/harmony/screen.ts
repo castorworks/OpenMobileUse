@@ -31,15 +31,10 @@ function lockHome(view: View, focusId: string) {
       (c.role === 'WindowScene' && /^session\d+$/.test(c.id) && c.id !== 'session' + focusId));
 }
 
-export class HarmonyScreen implements ScreenDriver {
-  constructor(
-    private readonly shell: Probe,
-    private readonly snapshot: () => Promise<View>,
-    private readonly powerKey: (verify: Verify) => Promise<void>,
-    private readonly swipeUp: (view: View, verify: Verify) => Promise<void>,
-  ) {}
+export class HarmonyScreenProbe {
+  constructor(protected readonly shell: Probe) {}
 
-  private async power(): Promise<ScreenState['power']> {
+  protected async power(): Promise<ScreenState['power']> {
     const dump = await this.shell('hidumper', '-s', 'PowerManagerService', '-a', '-s').catch(() => '');
     const state = single(dump, /^\s*Current State:\s*(\w+)/gm);
     return state === 'AWAKE' ? 'awake' : state === 'SLEEP' ? 'asleep' : 'unknown';
@@ -52,6 +47,28 @@ export class HarmonyScreen implements ScreenDriver {
       screen: single(dump, /^\s*\*\s*screenLocked\s+(true|false)\b/gm),
     };
   }
+
+  // A system overlay may temporarily hide the lock screen's native controls.
+  async isLocked() {
+    const flags = await this.lockFlags();
+    return flags.device === 'true' || flags.screen === 'true';
+  }
+
+  async getLockState(): Promise<ScreenState> {
+    const [power, flags] = await Promise.all([this.power(), this.lockFlags()]);
+    const lock = flags.device === 'true' ? 'authentication' :
+      !flags.device || !flags.screen ? 'unknown' : flags.screen === 'true' ? 'swipe' : 'unlocked';
+    return { power, lock };
+  }
+}
+
+export class HarmonyScreen extends HarmonyScreenProbe implements ScreenDriver {
+  constructor(
+    shell: Probe,
+    private readonly snapshot: () => Promise<View>,
+    private readonly powerKey: (verify: Verify) => Promise<void>,
+    private readonly swipeUp: (view: View, verify: Verify) => Promise<void>,
+  ) { super(shell); }
 
   private async focus() {
     return focusedWindow(await this.shell('hidumper', '-s', 'WindowManagerService', '-a', '-a').catch(() => ''));
@@ -81,19 +98,6 @@ export class HarmonyScreen implements ScreenDriver {
     const panels = rows.filter(row => row[4] === '2105' || row[4] === '2134');
     if (panels.some(row => !/^-?\d+$/.test(row[7]) || (row[1] !== display && Number(row[7]) >= 0))) return;
     return { id, owner: [display, pid, id].join('/'), visible: panels.some(row => Number(row[7]) >= 0) };
-  }
-
-  // A system overlay may temporarily hide the lock screen's native controls.
-  async isLocked() {
-    const flags = await this.lockFlags();
-    return flags.device === 'true' || flags.screen === 'true';
-  }
-
-  async getLockState(): Promise<ScreenState> {
-    const [power, flags] = await Promise.all([this.power(), this.lockFlags()]);
-    const lock = flags.device === 'true' ? 'authentication' :
-      !flags.device || !flags.screen ? 'unknown' : flags.screen === 'true' ? 'swipe' : 'unlocked';
-    return { power, lock };
   }
 
   async wakeScreen(signal?: AbortSignal) {

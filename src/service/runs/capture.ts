@@ -76,7 +76,7 @@ export class RunCaptures {
       blockedReason = reason(error);
     }
     signal.throwIfAborted();
-    this.screen?.(row.deviceId, blockedReason);
+    this.screen?.(row.deviceId, blockedReason ?? (view.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined));
     const stable = !metadata.controlsChangedDuringCapture;
     const token = stable ? randomUUID() : undefined;
     const gestureToken = !stable && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
@@ -125,6 +125,7 @@ export class RunCaptures {
       status: 'succeeded',
       result: {
         kind: 'capture', observedAt: metadata.observedAt, stable, blockedReason, screenState,
+        ...(view.visualFallback && { visualFallback: true }),
         availableSkills: availableSkills(skills),
         observationId: token, gestureObservationId: gestureToken, backObservationId: backToken,
         width: metadata.width, height: metadata.height, rotation: metadata.rotation,

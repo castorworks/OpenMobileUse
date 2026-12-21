@@ -1,7 +1,8 @@
-import { screenshotSize } from '../capture.js';
+import { observationImage, screenshotSize } from '../capture.js';
 import { executeStep } from '../../execution/executor.js';
 import { object } from '../../shared/validation.js';
 import {
+  checkVisualTarget,
   guardObservation,
   pointInView,
   screenAvailable,
@@ -58,7 +59,7 @@ export function isImageTarget(value: unknown): value is ImageTarget {
 export async function imageFrame(device: StepDevice, identity: string, view: View, signal: AbortSignal) {
   signal.throwIfAborted();
   screenAvailable(view);
-  const png = await device.screenshot();
+  const png = await observationImage(device, view);
   screenshotSize(png, view);
   const fresh = await device.snapshot();
   signal.throwIfAborted();
@@ -342,6 +343,13 @@ export type NavigationAnchor = { label: string; anchor: ImageTarget };
 // labels, text entered on another turn, or coordinates from an old screen.
 export function navigationAnchor(step: unknown): NavigationAnchor | undefined {
   if (!object(step) || step.action !== 'tapImage' || typeof step.label !== 'string' || !isImageTarget(step.anchor)) return;
+  // A row landmark may contain a contact, query or message beside the icon.
+  // Keep it available for explicit replay only, never as a learned shortcut.
+  if (step.anchor.row || Object.keys(step).some(key => !['action', 'inApp', 'label', 'anchor'].includes(key))) return;
+  // A bare 视频 could be a recent query or a result title. Only the verified
+  // category has a dedicated recording label, scoped to WeChat.
+  if (step.inApp === 'com.tencent.mm' && step.label === '微信搜索视频分类')
+    return { label: '视频', anchor: step.anchor };
   const label = step.label.normalize('NFKC').trim().replace(/(?:按钮|图标|入口|\(放大镜\)| icon| button)$/i, '').trim();
   if (!/^(搜索|查找|放大镜|通讯录|联系人|设置|返回|首页|菜单|更多|search|contacts|settings|back|home|menu|more)$/i.test(label)) return;
   return { label, anchor: step.anchor };
@@ -385,6 +393,7 @@ export async function executeImageTarget(
     }
   }
   if (!point || point === 'ambiguous') throw Error('VISUAL_TARGET_UNCLEAR');
+  if (!tap) checkVisualTarget(view, { kind: 'visualTap', point });
   if (livePoint?.bounds) {
     const { x, y } = pointInView(view, point);
     const b = livePoint.bounds;

@@ -9,7 +9,6 @@ export type Checkpoint = {
   collection?: RankedSearch;
   goals?: GoalSnapshot;
   notes?: string[];
-  attempted?: string[];
   lastAction?: string;
   review?: boolean;
 };

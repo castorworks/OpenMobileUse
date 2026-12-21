@@ -6,7 +6,6 @@ import { androidWorkbench } from '../helpers/http-workbench.mjs';
 import { NativeServiceDrivers } from '../../dist/service/devices/drivers.js';
 import { openDevice } from '../../dist/devices/doctor.js';
 import { guardObservation, screenAvailable } from '../../dist/execution/steps.js';
-import { compileScript, executeRound } from '../../dist/automation/runner.js';
 
 test('only Android workbench sessions request a one-second UI idle wait', async (t) => {
   const capabilities = [];
@@ -87,21 +86,6 @@ test('swipe revalidation rejects a changed target, window, overlay or touch endp
   const endY = Math.round((2772 - 1) * swipe.to.y);
   const nearEdge = guardObservation('android:test', player(endY), swipe);
   assert.throws(() => nearEdge(player(endY + 1)), /STALE_OBSERVATION/);
-});
-
-test('an existing v2 recording replays a swipe across player edge jitter', async () => {
-  const script = await compileScript({ schemaVersion: 2, platform: 'android', steps: [{
-    inApp: 'example.feed',
-    command: { action: 'swipe', fromX: 0.5, fromY: 0.78, toX: 0.5, toY: 0.26 },
-    screen: { width: 1272, height: 2772, rotation: 0, anchors: [{ id: 'image' }] },
-  }] }, 'android');
-  let reads = 0, moves = 0;
-  const result = await executeRound({
-    snapshot: async () => reads++ % 2 ? player(297, 1690) : player(),
-    perform: async (step) => { assert.equal(step.kind, 'swipe'); moves++; },
-  }, 'android:test', { script }, new AbortController().signal, () => {});
-  assert.equal(result.status, 'succeeded');
-  assert.equal(moves, 1);
 });
 
 async function previewFixture(t) {
@@ -244,7 +228,7 @@ test('a stale screenshot after a confirmed tap preserves the successful action a
   assert.deepEqual(taps, ['comments']);
 });
 
-test('a conversation skill includes confirmed manual steps and excludes a stale tap', async t => {
+test('a conversation demonstration includes confirmed manual steps and excludes a stale tap', async t => {
   const { id, wb, api, phone, panel, preview, taps } = await previewFixture(t);
   await assert.rejects(api.json('/api/conversations', { method: 'POST', body: {
     deviceId: id, sourceScriptId: '11111111-1111-4111-8111-111111111111', sourceScriptETag: '"v1"',
@@ -257,7 +241,7 @@ test('a conversation skill includes confirmed manual steps and excludes a stale 
   assert.equal((await api.json('/api/conversations/' + chat.id)).recordedStepCount, 0);
   const ok = await wb.action(id, { action: 'tap', id: 'close' }, blocked.frame.observationId, chat.id);
   assert.equal(ok.result.status, 'succeeded');
-  const draft = await wb.draftSkill({ conversationId: chat.id, title: 'Close panel' });
+  const draft = await api.json('/api/conversations/' + chat.id + '/recording');
   assert.deepEqual(draft.steps.map(({ action, id }) => [action, id]), [['tap', 'close']]);
-  assert.deepEqual(draft.platforms, ['android']);
+  assert.equal(draft.platform, 'android');
 });

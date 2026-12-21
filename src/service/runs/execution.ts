@@ -1,15 +1,13 @@
 import { conversationLanguage, conversationText } from '../../ai/conversation/i18n.js';
 import { conversationTimeLimitMs, runConversation, type ConversationResult } from '../../ai/conversation/conversation.js';
 import { extractChatTask } from '../../ai/conversation/task-plan.js';
-import { continuing } from '../../ai/conversation/continuation.js';
-import { chatClient } from '../../ai/models/chat.js';
-import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
+import { continuing, type Checkpoint } from '../../ai/conversation/continuation.js';
+import { chatClient, chatRequestTimeout } from '../../ai/models/chat.js';
+import { maxDemonstrationSteps, recordStep, type RecordedStep } from '../../automation/recording/step.js';
 import { describeTap, resolveLaunch } from '../../automation/recording/manual.js';
-import { executeRound, type compileScript, type Progress } from '../../automation/runner.js';
-import { compileStep } from '../../automation/scripts/compiler.js';
-import { maxScriptSteps } from '../../automation/scripts/document.js';
-import { parseSkillInvocation } from '../../automation/workflows/discovery.js';
-import { popupAction } from '../../automation/workflows/operation-request.js';
+import { executeRound, type Progress } from '../../automation/runner.js';
+import { compileStep } from '../../execution/steps.js';
+import { isRetiredInvocation, localOperation } from '../../ai/conversation/local.js';
 import { object } from '../../shared/validation.js';
 import type { parseTask } from '../../automation/tasks/task.js';
 import { executeStep } from '../../execution/executor.js';
@@ -31,18 +29,39 @@ import { checkLiveGeometry } from '../devices/live-controls.js';
 import type { RunCaptures } from './capture.js';
 import { json, type LiveRun, type ModelProfile, type RunResources, type ServicePrincipal } from './contracts.js';
 import { failed, type RunResults } from './results.js';
-import { requireProfile } from './submission.js';
-import { conversationSkills, localHandoff, workflowDevice } from './workflows.js';
+import { requireProfile, resolveChatGuide } from './submission.js';
+
+// Keep the driver as the receiver. Both Settings navigation and foreground
+// commands use this run's existing session, transport lock and dispatch guard.
+export function previewDevice(device: ServiceDevice, check: () => void, preview?: () => Promise<unknown>): ServiceDevice {
+  const watch = <A extends unknown[], R>(operation: (...args: A) => Promise<R>) => async (...args: A) => {
+    check();
+    const result = await operation(...args);
+    await preview?.();
+    return result;
+  };
+  return {
+    screen: device.screen,
+    focusedInput: device.focusedInput && {
+      locate: device.focusedInput.locate?.bind(device.focusedInput),
+      read: device.focusedInput.read.bind(device.focusedInput),
+      insert: watch(device.focusedInput.insert.bind(device.focusedInput)),
+    },
+    dismissKeyboard: device.dismissKeyboard && watch(device.dismissKeyboard.bind(device)),
+    listApps: device.listApps?.bind(device),
+    isLocked: device.isLocked?.bind(device),
+    snapshot: device.snapshot.bind(device), screenshot: device.screenshot.bind(device),
+    foregroundApp: device.foregroundApp.bind(device), observe: device.observe.bind(device),
+    close: device.close.bind(device), launch: watch(device.launch.bind(device)),
+    perform: watch(device.perform.bind(device)), back: watch(device.back.bind(device)),
+    goHome: device.goHome && watch(device.goHome.bind(device)),
+    move: watch(device.move.bind(device)),
+  };
+}
 
 function roundReport(value: Awaited<ReturnType<typeof executeRound>>) {
-  const { status } = value;
-  return {
-    status,
-    steps: 'steps' in value ? value.steps : undefined,
-    failedStep: 'failedStep' in value ? value.failedStep : undefined,
-    reason: 'reason' in value ? value.reason : undefined,
-    evidence: 'evidence' in value ? value.evidence : undefined,
-  };
+  const { status, reason, evidence } = value;
+  return { status, reason, evidence };
 }
 
 // Execute only on an already claimed session. Keep the live guard in all
@@ -58,15 +77,13 @@ export class RunExecution {
 
   async execute(
     run: LiveRun, check: () => void,
-    script?: Awaited<ReturnType<typeof compileScript>>, task?: Awaited<ReturnType<typeof parseTask>>,
+    task?: Awaited<ReturnType<typeof parseTask>>,
   ): Promise<Result> {
     const { row, request, job, platform, signal } = run;
     let { device } = run;
     if (request.kind === 'capture') return this.captures.capture(run);
     const profile = job.modelProfile ? requireProfile(this.profiles, job.modelProfile) : undefined;
-    // Give large prompts more time for prefill while keeping the normal timeout for short requests.
-    const requestTimeoutMs = profile?.config.contextTokens
-      ? (bytes: number) => Math.max(15_000, Math.ceil(bytes / 20)) : 15_000;
+    const requestTimeoutMs = chatRequestTimeout(!!profile?.config.contextTokens);
     const model = profile && chatClient(request.kind === 'chat'
       ? { ...profile.config, requestTimeoutMs, maxRetries: 5 } : profile.config,
       fetch, undefined, signal, request.kind === 'chat');
@@ -81,14 +98,18 @@ export class RunExecution {
       : undefined;
     // The reply may only acknowledge unlocking. Apply preparation and
     // preview rules to the same original command that chat will resume.
-    const direct = chatLink && !previous?.collection ? parseSkillInvocation(previous?.request ?? message) : undefined;
-    const first = script?.kind === 'general' ? script.steps[0]?.action : undefined;
-    const popup = first === 'dismissPopup' || first === 'skipAd' ? first : popupAction(direct?.id);
+    const command = previous?.request ?? message;
+    if (chatLink && isRetiredInvocation(command)) throw Error('UNSUPPORTED_COMMAND');
+    const direct = chatLink && !previous?.collection ? localOperation(command) : undefined;
+    // Discover only from this turn's user message. Do not carry a previous
+    // guide or its body across continuation checkpoints.
+    const guide = chatLink && (request.input.guideRef !== undefined || (!previous && model))
+      ? resolveChatGuide(this.resources, json<ServicePrincipal>(row.principal), platform, previous?.request ?? message,
+          request.input.guideRef, direct) : undefined;
+    const guideRef = guide && { id: guide.id, version: guide.version };
+    const popup = direct?.kind === 'handoffText' ? undefined : direct?.kind;
     // The source value is transient. Do not persist it as a preview image.
-    const local = chatLink && !previous?.collection && !previous?.review
-      ? await localHandoff(run, this.resources, previous?.request ?? message, direct) : undefined;
-    const handoff = !!local || direct?.id === 'omu.handoff-text' ||
-      script?.steps.some(s => 'action' in s && s.action === 'handoffText');
+    const handoff = direct?.kind === 'handoffText';
     // A locked screen can interrupt a continuation before the first observation.
     // Keep the original request and its authorization across that pause too.
     if (previous) this.resources.checkpoint?.(job.conversation!.id, row.id, previous);
@@ -100,9 +121,11 @@ export class RunExecution {
     // alone must reach the lock check without these side effects.
     const passive = request.kind === 'chat' && (previous?.review ||
       (!previous?.collection && new ActionIntent(previous?.request ?? message).observeOnly));
+    let prepared: { view: View; at: number } | undefined;
     if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
       try {
-        await deviceSkills(device).ensureDeviceReady(signal, popup);
+        const view = await deviceSkills(device).ensureDeviceReady(signal, popup);
+        if (view.visualFallback && request.kind === 'chat') prepared = { view, at: performance.now() };
         check();
       } catch (error) {
         const code = reason(error);
@@ -148,6 +171,8 @@ export class RunExecution {
     const decide: typeof model = model && ((...args) => {
       lastView = undefined;
       check();
+      // A guide may be changed, deleted or revoked while observing a phone.
+      if (guideRef) resolveChatGuide(this.resources, json<ServicePrincipal>(row.principal), platform, message, guideRef);
       return model(...args);
     });
     if (decide) decide.contextBytes = model?.contextBytes;
@@ -155,18 +180,7 @@ export class RunExecution {
       const conversation = job.conversation!;
       let confirmed = 0;
       const capture = input.record !== false;
-      const remaining = () => (conversation.remainingSteps ?? maxScriptSteps) - confirmed;
-      const skills = conversationSkills({
-        run, resources: this.resources, results: this.results, progress, preview, local,
-        check: () => { lastView = undefined; check(); },
-        recording: capture ? {
-          remaining,
-          confirm: steps => {
-            this.results.confirmSteps(row, job, steps);
-            confirmed += steps.length;
-          },
-        } : undefined,
-      });
+      const remaining = () => (conversation.remainingSteps ?? maxDemonstrationSteps) - confirmed;
       let lastViewAt = 0;
       const watched = preview ? {
         screen: device.screen,
@@ -200,10 +214,17 @@ export class RunExecution {
       const activity = (message: string) => this.results.event(row.id, 'run.progress', { name: 'activity', message });
       const language = conversationLanguage([{ user: previous?.request ?? message }]);
       const deadline = Math.min(Date.now() + conversationTimeLimitMs, row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
-      const task = await extractChatTask(message, previous, local ? undefined : decide, deadline, check, () => {
+      const resume = { safe: false };
+      const save = (state: Checkpoint) => {
+        resume.safe = false;
+        if (!this.resources.checkpoint) return;
+        this.resources.checkpoint(conversation.id, row.id, state);
+        resume.safe = !state.review && !direct && !new ActionIntent(state.request).requested.length;
+      };
+      const task = await extractChatTask(message, previous, direct ? undefined : decide, deadline, check, () => {
         // Planning can time out before the first device observation. Save
         // only the user's request until the host has verified a plan.
-        if (!previous) this.resources.checkpoint?.(conversation.id, row.id, { request: message });
+        if (!previous) save({ request: message });
         activity(conversationText(language, 'planningTask'));
       }, signal);
       const chat: ConversationResult = task.reason ? {
@@ -224,9 +245,9 @@ export class RunExecution {
         input.useImages === true,
         preview,
         undefined,
-        skills,
+        { guidance: guide, initialView: prepared && performance.now() - prepared.at < 500 ? prepared.view : undefined },
         {
-          previous, save: state => this.resources.checkpoint?.(conversation.id, row.id, state),
+          previous, save,
           navigationAnchors: app => this.resources.navigationAnchors?.(
             json<ServicePrincipal>(row.principal), conversation.id, app) ?? [],
         },
@@ -243,7 +264,10 @@ export class RunExecution {
         result: {
           kind: 'chat', conversationId: conversation.id, turn: conversation.turn,
           answer: chat.answer, replyRequested: chat.replyRequested === true,
+          ...(resume.safe && chat.status === 'needs_review' && chat.reason === 'TIME_BUDGET' && !chat.replyRequested &&
+            (!signal.aborted || reason(signal.reason) === 'RUN_TIMEOUT') && { autoContinuable: true }),
           modelCalls: task.modelCalls + chat.modelCalls, confirmedStepCount: confirmed,
+          ...(guide && chat.modelCalls > 0 && { guideRef: { ...guideRef, name: guide.name } }),
           ...(chat.items && { items: chat.items }),
           ...(chat.partialItems && { partialItems: chat.partialItems }),
           ...(preview && !signal.aborted && chat.reason !== 'TIME_BUDGET'
@@ -254,14 +278,13 @@ export class RunExecution {
 
     const rounds: ReturnType<typeof roundReport>[] = [];
     const repeat = Number(input.repeat ?? 1);
-    if (preview) device = workflowDevice(device, check, preview);
+    if (preview) device = previewDevice(device, check, preview);
     device = activeTaskDevice(device, platform, signal);
     for (let index = 0; index < repeat; index++) {
       check();
       const result = roundReport(await executeRound(
-        device, platform + ':' + row.deviceId, { script, task, decide, vision: input.useImages === true }, signal, progress,
+        device, platform + ':' + row.deviceId, { task, decide, vision: input.useImages === true }, signal, progress,
       ));
-      this.results.roundSteps(row.id, result.steps);
       rounds.push(result);
       if (result.status !== 'succeeded')
         return { status: result.status === 'needs_review' ? 'needs_review' : 'failed',
@@ -299,11 +322,13 @@ export class RunExecution {
       };
     }
     let recorded: RecordedStep | undefined;
+    let visualFallback = false;
     const manual = input.recordSkill === true;
     let skillList: string | undefined;
     const capture = (view: View) => {
       screenAvailable(view);
       guard?.(view);
+      visualFallback = !!view.visualFallback;
       if (manual && (step.kind === 'swipe' || step.kind === 'tap')) skillList = recordingList(view, step);
       if ((!job.conversation && !manual) || step.kind === 'waitFor' || (manual && recorded)) return;
       const node = 'selector' in step && step.selector ? resolveControl(view, step.selector, step.kind === 'input') : undefined;
@@ -322,6 +347,7 @@ export class RunExecution {
         // A video frame has no control tree. Sample the current target under
         // the device lock and verify it again at dispatch. Only a manual
         // point without a native target needs visual matching.
+        if (input.livePreview !== undefined) device.deferHierarchyRetry?.();
         const reference = await device.snapshot();
         signal.throwIfAborted();
         if (input.livePreview !== undefined) checkLiveGeometry(input.livePreview, reference);
@@ -337,6 +363,7 @@ export class RunExecution {
       if (job.conversation && step.kind === 'waitFor') {
         const view = await device.snapshot();
         screenAvailable(view);
+        if (view.visualFallback) throw Error('LAYOUT_UNAVAILABLE');
         const hits = matchingControls(view, step.selector);
         if (hits.length !== (step.state === 'visible' ? 1 : 0)) throw Error('STALE_OBSERVATION');
         recorded = recordStep(view, raw, hits[0]);
@@ -361,6 +388,7 @@ export class RunExecution {
         status: 'succeeded',
         result: {
           kind: 'step', action: result.action, observationId: input.observationId,
+          visualFallback: visualFallback || undefined,
           ...(skillStep && { skillStep, skillList, skillLaunch }),
           foregroundApp: 'foregroundApp' in result ? result.foregroundApp : undefined,
           foregroundVerified: 'foregroundVerified' in result ? result.foregroundVerified : undefined,

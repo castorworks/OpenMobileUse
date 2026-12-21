@@ -147,15 +147,15 @@ test('History uses bounded run summaries and requests no run payloads until a ro
   const { bench, paths } = fixture(t, url => {
     const current = url.searchParams.get('activeOnly') === 'true';
     const items = current ? [] : Array.from({ length: 31 }, (_, index) => ({
-      id: 'run-' + index, deviceId: 'phone', kind: 'script', status: 'succeeded', title: 'script',
+      id: 'run-' + index, deviceId: 'phone', kind: 'agent', status: 'succeeded', title: 'agent',
     }));
     return Response.json({ items, nextCursor: current ? undefined : 'next' });
   });
-  const result = await bench.history('phone', true);
+  const result = await bench.history('phone');
   assert.equal(result.history.length, 30);
   assert.equal(result.history[0].summaryOnly, true);
   assert.deepEqual(paths, [
     '/api/runs?deviceId=phone&view=workbench&activeOnly=true&limit=200',
-    '/api/runs?deviceId=phone&view=scripts&limit=31',
+    '/api/runs?deviceId=phone&view=workbench&limit=31',
   ]);
 });

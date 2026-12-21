@@ -3,14 +3,17 @@ import type { Target, View } from '../../devices/types.js';
 import { object } from '../../shared/validation.js';
 import { ServiceError } from '../../storage/run-store.js';
 import type { RunRequest, ServicePrincipal } from '../runs/contracts.js';
-import type { BindPreviewTouch, PreviewFrame, PreviewTouch, TouchSender } from './live-preview.js';
+import type { BindPreviewTouch, ClipboardCommand, ClipboardSender, PreviewFrame, PreviewTouch, TouchSender } from './live-preview.js';
 
-export type TouchInput = PreviewTouch & {
-  id: string; gestureId: string; sequence: number; frame: number;
+type ControlReference = { id: string; sequence: number; frame: number; width: number; height: number };
+export type ClipboardInput = ControlReference & ClipboardCommand;
+export type TouchInput = ControlReference & PreviewTouch & {
+  gestureId: string;
   conversationId?: string; conversationETag?: string;
+  recordSkill?: boolean;
 };
 
-export type TouchChannel = { send: TouchSender; signal: AbortSignal };
+export type TouchChannel = { send: TouchSender; clipboard?: ClipboardSender; signal: AbortSignal };
 
 type Viewer = {
   deviceId: string;
@@ -31,22 +34,22 @@ export class LiveControls {
   private readonly viewers = new Map<string, Viewer>();
 
   open(deviceId: string, target: Target, principal: ServicePrincipal, signal: AbortSignal,
-    notify?: (ready: boolean) => void) {
+    notify?: (ready: boolean, clipboard: boolean) => void) {
     signal.throwIfAborted();
     const id = randomUUID();
     const viewer: Viewer = { deviceId, target, principal, signal, frame: 0, since: 0, sent: [], sequence: 0 };
     this.viewers.set(id, viewer);
     let channel: AbortController | undefined;
-    const bind: BindPreviewTouch = send => {
+    const bind: BindPreviewTouch = (send, clipboard) => {
       channel?.abort();
       channel = undefined;
       viewer.touch = undefined;
       if (signal.aborted) return;
       if (send) {
         channel = new AbortController();
-        viewer.touch = { send, signal: channel.signal };
+        viewer.touch = { send, clipboard, signal: channel.signal };
       }
-      notify?.(!!send);
+      notify?.(!!send, !!viewer.touch?.clipboard);
     };
     signal.addEventListener('abort', () => {
       this.viewers.delete(id);
@@ -67,9 +70,10 @@ export class LiveControls {
     };
   }
 
-  touch(deviceId: string, principal: ServicePrincipal, input: TouchInput, target: Target) {
+  channel(deviceId: string, principal: ServicePrincipal, input: TouchInput | ClipboardInput, target: Target) {
     // Releasing an existing contact needs no coordinates from an old picture.
-    const reference = input.phase === 'cancel' ? { ...input, frame: this.viewers.get(input.id)?.frame ?? input.frame } : input;
+    const reference = 'phase' in input && input.phase === 'cancel'
+      ? { ...input, frame: this.viewers.get(input.id)?.frame ?? input.frame } : input;
     this.check({ deviceId, kind: 'step', input: { livePreview: reference } }, principal, target);
     const viewer = this.viewers.get(input.id)!;
     if (!viewer.touch || viewer.format !== 'h264') throw new ServiceError(409, 'NATIVE_TOUCH_UNAVAILABLE');
@@ -83,7 +87,8 @@ export class LiveControls {
   // viewer can reuse the transport, and only while its stream is still open.
   viewer(request: RunRequest, principal: ServicePrincipal, target: Target) {
     const reference = request.input.livePreview;
-    if (request.kind !== 'capture' && !object(reference)) return;
+    const androidProbe = request.kind === 'diagnose' && target.platform === 'android';
+    if (request.kind !== 'capture' && !androidProbe && !object(reference)) return;
     for (const [id, viewer] of this.viewers) {
       if (object(reference) && reference.id !== id) continue;
       if (viewer.deviceId === request.deviceId && viewer.target.id === target.id &&

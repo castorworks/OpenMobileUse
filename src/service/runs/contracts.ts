@@ -1,8 +1,8 @@
 import type { NavigationAnchor } from '../../perception/image/matching.js';
 import type { ModelProfile } from '../../ai/models/chat.js';
 import type { Checkpoint } from '../../ai/conversation/continuation.js';
-import type { PortableStep } from '../../automation/runner.js';
-import type { SkillCandidate } from '../../automation/workflows/catalog.js';
+import type { ConversationGuide } from '../../ai/conversation/context.js';
+import type { DemonstrationStep } from '../../automation/recording/step.js';
 import type { Platform } from '../../devices/types.js';
 import type { RunData, RunKind, RunRow, TerminalStatus } from '../../storage/run-store.js';
 import type { NativeDriverOptions, ServiceDevice, ServiceDrivers } from '../devices/drivers.js';
@@ -17,6 +17,7 @@ export type RunRequest = {
   preview?: boolean;
 };
 export type ServicePrincipal = { subject: string; tokenId?: string };
+export type GuideRef = Pick<ConversationGuide, 'id' | 'version'>;
 type ConversationLink = {
   id: string;
   turn: number;
@@ -24,23 +25,18 @@ type ConversationLink = {
   remainingSteps?: number;
 };
 export interface RunResources {
-  chatSkills?(principal: ServicePrincipal, platform: Platform): {
-    discover(query: string): Promise<SkillCandidate[]>;
-    resolve(candidate: SkillCandidate): Promise<unknown>;
-  } | undefined;
-  resolveSkill?(id: string, version: number, platform: Platform, skillArgs?: Record<string, string>): Promise<unknown>;
-  resolveScript?(principal: ServicePrincipal, id: string, etag?: string): unknown;
-  scriptTitle?(principal: ServicePrincipal, id: string): string;
+  chatGuide?(principal: ServicePrincipal, platform: Platform, query: string, ref?: GuideRef): ConversationGuide | undefined;
   beginConversation?(principal: ServicePrincipal, request: RunRequest, runId: string): ConversationLink;
   conversationDialogue?(principal: ServicePrincipal, id: string, turn: number, contextBytes?: number):
     NonNullable<ConversationLink['dialogue']>;
   navigationAnchors?(principal: ServicePrincipal, id: string, app: string): NavigationAnchor[];
   previousCheckpoint?(principal: ServicePrincipal, id: string, turn: number): Checkpoint | undefined;
   checkpoint?(id: string, runId: string, state: Checkpoint): void;
-  recordConversationStep?(item: { id: string; turn: number; runId: string; step: PortableStep }): void;
+  recordConversationStep?(item: { id: string; turn: number; runId: string; step: DemonstrationStep }): void;
   completeConversation?(item: {
     id: string; turn: number; runId: string; status: TerminalStatus;
     answer?: string; reason?: string; replyRequested?: boolean;
+    guideRef?: Pick<ConversationGuide, 'id' | 'version' | 'name'>;
   }): number | undefined;
 }
 export type { ModelProfile } from '../../ai/models/chat.js';
@@ -64,8 +60,6 @@ export type RunLimits = Required<NonNullable<RunServiceOptions['limits']>>;
 // Persist the serializable plan only. A fresh driver and signal are supplied
 // after the scheduler claims a queued job and acquires all transport locks.
 export type Job = {
-  inlineSkill?: boolean;
-  script?: unknown;
   task?: unknown;
   modelProfile?: string;
   conversation?: ConversationLink;

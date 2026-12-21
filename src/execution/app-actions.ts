@@ -131,8 +131,8 @@ export async function executeAppAction(step: AppAction, view: View, device: Step
   } catch (error) {
     const code = reason(error);
     if (code !== 'ACTION_OUTCOME_UNKNOWN') signal.throwIfAborted();
-    // Never propagate a driver message containing the source value or let a
-    // guarded replay retry a partially completed cross-app action.
+    // Never propagate a driver message containing the source value or retry
+    // a partially completed cross-app action.
     if (isTargetUnavailable(code) || isTransientObservation(code))
       throw Error(source ? 'HANDOFF_FIELD_UNAVAILABLE' : 'APP_NOT_FOREGROUND');
     throw Error(code);

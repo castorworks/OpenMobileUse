@@ -36,12 +36,16 @@ async function appium(t, reply) {
   return WebDriver.open('android', 'phone', async (_kind, action) => action(), 'foreground');
 }
 
+// A successful recovery needs a real node. An empty hierarchy now requires
+// independent Android window and screenshot checks.
+const recoveredLayout = '<hierarchy><node package="example.app" class="Button" bounds="[0,0][100,20]"/></hierarchy>';
+
 test('Appium refreshes the native view after a truncated source and read timeouts', async (t) => {
   const replies = [
     new DOMException('expired', 'TimeoutError'),
     { error: 'timeout' },
     '<hierarchy><node',
-    '<hierarchy />',
+    recoveredLayout,
   ];
   const phone = await appium(t, (command) => {
     if (command === 'mobile: getCurrentPackage') return 'example.app';
@@ -54,7 +58,9 @@ test('Appium refreshes the native view after a truncated source and read timeout
     return value;
   });
   const view = await readObservation(() => phone.snapshot(), undefined, [0, 0, 0]);
-  assert.equal(view.layout, '<hierarchy />');
+  assert.equal(view.layout, recoveredLayout);
+  assert.equal(view.controls.length, 1);
+  assert.equal(view.visualFallback, undefined);
   assert.equal(replies.length, 0);
 });
 
@@ -116,7 +122,7 @@ test('Appium can read the next view after null rotation and window dimensions', 
     if (command === 'mobile: getCurrentPackage') return 'example.app';
     if (command === '/rotation') return angles.shift();
     if (command === '/window/rect') return sizes.shift();
-    if (command === '/source') return '<hierarchy />';
+    if (command === '/source') return recoveredLayout;
     assert.equal(command, 'mobile: getCurrentActivity');
     return '.Main';
   });

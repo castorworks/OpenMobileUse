@@ -7,7 +7,8 @@ function fixture() {
   const sent = [], closed = new AbortController(), first = Promise.withResolvers();
   const touch = new LiveTouch({
     async json(path, { method, body }) {
-      assert.equal(path, '/api/devices/phone/preview/touch');
+      const route = ['type', 'key'].includes(body.action) ? 'keyboard' : body.action ? 'clipboard' : 'touch';
+      assert.equal(path, '/api/devices/phone/preview/' + route);
       assert.equal(method, 'POST');
       sent.push(body);
       return sent.length === 1 ? first.promise : {};
@@ -32,6 +33,41 @@ test('Slow input transport keeps the latest movement and preserves contact bound
   assert.ok(sent.every(e => e.id === 'private' && e.frame === 19));
 });
 
+test('Paste follows the click that focused the field and is dropped if that click failed', async () => {
+  for (const reject of [false, true]) {
+    const { send, first, sent, touch, closed } = fixture();
+    const down = send('down', 0.5), up = send('up', 0.5);
+    const paste = touch.enqueue({ action: 'paste', text: '你好' }, { checkText() {} });
+    assert.equal(sent.length, 1);
+    if (reject) {
+      first.reject(Object.assign(Error('DEVICE_BUSY'), { status: 409 }));
+      await Promise.all([assert.rejects(down, /DEVICE_BUSY/), up, assert.rejects(paste, /STALE_OBSERVATION/)]);
+      assert.equal(sent.length, 1);
+    } else {
+      first.resolve({});
+      await Promise.all([down, up, paste]);
+      assert.deepEqual(sent.map(e => [e.sequence, e.phase ?? e.action]), [[1, 'down'], [2, 'up'], [3, 'paste']]);
+    }
+    assert.equal(closed.signal.aborted, false);
+  }
+});
+
+test('Keyboard bursts merge adjacent text, preserve editing order and never submit after a failed write', async () => {
+  for (const fail of [true, false]) {
+    const { first, sent, touch } = fixture();
+    const requests = [
+      { action: 'type', text: 'a' }, { action: 'type', text: 'b' }, { action: 'type', text: 'c' },
+      { action: 'type', text: '词' },
+      { action: 'key', key: 'Backspace' }, { action: 'type', text: '中文' }, { action: 'key', key: 'Enter' },
+    ].map(body => touch.enqueue(body, { checkText() {} }));
+    if (fail) first.reject(Error('DEVICE_BUSY'));
+    else first.resolve({});
+    const results = await Promise.allSettled(requests);
+    assert.ok(results.every(item => item.status === (fail ? 'rejected' : 'fulfilled')));
+    assert.deepEqual(sent.map(e => e.key ?? e.text), fail ? ['a'] : ['a', 'bc', '词', 'Backspace', '中文', 'Enter']);
+  }
+});
+
 test('Losing focus cancels an unsent contact without pressing the phone', async () => {
   const { send, first, sent } = fixture();
   const requests = [send('down', 0), send('up', 0), send('down', 0.25, 'b'),
@@ -39,6 +75,16 @@ test('Losing focus cancels an unsent contact without pressing the phone', async 
   first.resolve({});
   await Promise.all(requests);
   assert.deepEqual(sent.map(e => e.gestureId), ['a', 'a']);
+});
+
+test('a burst of 25 taps behind one delayed reply preserves every down and up', async () => {
+  const { send, first, sent, closed } = fixture();
+  const ids = Array.from({ length: 25 }, (_, i) => String(i));
+  const pending = ids.flatMap(id => [send('down', 0.5, id), send('up', 0.5, id)]);
+  first.resolve({});
+  await Promise.all(pending);
+  assert.equal(closed.signal.aborted, false);
+  assert.deepEqual(sent.map(e => [e.gestureId, e.phase]), ids.flatMap(id => [[id, 'down'], [id, 'up']]));
 });
 
 test('A lost DOWN response aborts the stream and is never retried', async () => {

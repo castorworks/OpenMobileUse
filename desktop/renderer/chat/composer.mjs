@@ -10,6 +10,7 @@ export function bindComposer(ui, { history, busy, showModel }) {
   $('chats').onchange = () => {
     const s = state();
     s.draft = '';
+    s.guideRef = undefined;
     s.lastChatRun = null;
     s.recordManual = false;
     refreshLibrary(ui.selected, $('chats').value);
@@ -20,6 +21,7 @@ export function bindComposer(ui, { history, busy, showModel }) {
     s.chat = null;
     s.lastChatRun = null;
     s.draft = '';
+    s.guideRef = undefined;
     s.recordManual = false;
     drawChat();
     renderButtons(ui);
@@ -27,6 +29,11 @@ export function bindComposer(ui, { history, busy, showModel }) {
   };
   $('manual-record').onchange = () => {
     state().recordManual = $('manual-record').checked;
+  };
+  $('guide-chip').onclick = () => {
+    state().guideRef = undefined;
+    drawChat();
+    $('prompt').focus();
   };
   $('prompt').oninput = () => {
     state().draft = $('prompt').value;
@@ -53,7 +60,10 @@ export function bindComposer(ui, { history, busy, showModel }) {
     }
     await busy(id, async (s) => {
       const submitted = resume ? t('resumeCommand') : s.draft;
-      await api.start(id, 'chat', { message: submitted.trim(), chatId: s.chat?.id, revision: s.chat?.revision });
+      const ref = !resume && s.guideRef;
+      await api.start(id, 'chat', { message: submitted.trim(), chatId: s.chat?.id, revision: s.chat?.revision,
+        ...(ref && { guideRef: { id: ref.id, version: ref.version } }) });
+      if (ref && s.guideRef === ref) s.guideRef = undefined;
       if (!resume && s.draft === submitted) s.draft = '';
     });
   }

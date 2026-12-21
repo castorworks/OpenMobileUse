@@ -11,7 +11,7 @@ node scripts/task-eval.mjs --manifest examples/benchmarks/settings.json --dry-ru
 
 ## Live run
 
-Build with `npm run build` and configure the [CLI and service](cli.md) with a model and `OMU_API_TOKEN`. The token needs access to the device plus `devices:read`, `runs:submit`, `runs:read`, `runs:cancel` and `conversations:write`. Grant `scripts:read` to include skill discovery. Use `node dist/cli.js devices --json` to refresh discovery. Put an unlocked test phone on its home screen. Keep other clients and people off the device during the run.
+Build with `npm run build` and configure the [CLI and service](cli.md) with a model and `OMU_API_TOKEN`. The token needs access to the device plus `devices:read`, `runs:submit`, `runs:read`, `runs:cancel` and `conversations:write`. Grant `guides:read` to include skill matching. Use `node dist/cli.js devices --json` to refresh discovery. Put an unlocked test phone on its home screen. Keep other clients and people off the device during the run.
 
 Replace `DEVICE_UUID` with the chosen device ID. The following command **operates that phone**. The sample asks for the foreground ID, opens Settings and returns home without requesting changes to settings. The model can still take unintended actions. Use a test account, review all messages before running a custom suite and supervise the run.
 

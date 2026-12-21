@@ -35,29 +35,6 @@ dialog input:not([type='checkbox']) {
   display: block;
   margin: 5px 0 var(--space-3);
 }
-#skill-title,
-#skill-fields label {
-  overflow-wrap: anywhere;
-}
-#skill-fields {
-  margin-block: var(--space-4);
-}
-#skill-fields input {
-  width: 100%;
-  min-width: 0;
-}
-#skill-fields select {
-  margin-top: 5px;
-}
-#skill-fields.gesture-fields {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  column-gap: var(--space-3);
-}
-.gesture-fields .hint,
-.gesture-fields label:has(input[inputmode='numeric']) {
-  grid-column: 1 / -1;
-}
 dialog input[readonly] {
   color: var(--text-secondary);
   background: var(--surface-panel);

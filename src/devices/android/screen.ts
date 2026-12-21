@@ -2,6 +2,7 @@ import type { View } from '../../execution/step-model.js';
 import type { ScreenDriver, ScreenState } from '../../skills/types.js';
 
 type Verify = () => Promise<boolean>;
+type Probe = (...args: string[]) => Promise<string>;
 
 // Restrict these private, vendor-dependent fields to their own dumpsys
 // sections. Unrelated windows and profiles can have their own secure flags.
@@ -49,15 +50,30 @@ function swipeOnly(view: View) {
       /password|passcode|pin_entry|pinentry|pin_view|bouncer|pattern|biometric|sim_pin/i.test(c.id));
 }
 
-export class AndroidScreen implements ScreenDriver {
-  constructor(
-    private readonly shell: (...args: string[]) => Promise<string>,
-    private readonly snapshot: () => Promise<View>,
-    private readonly wake: (verify: Verify) => Promise<void>,
-    private readonly swipe: (view: View, verify: Verify) => Promise<void>,
-  ) {}
+// The IME may retain its input view after its window closes. Confirm the
+// window is hidden before ignoring that view. During transitions neither
+// state is certain enough to dismiss the keyboard or rule out an editor.
+export function androidKeyboardState(dump: string) {
+  const flags = new Map<string, string>();
+  for (const [, key, value] of dump.matchAll(/(?:^|\s)(mInputShown|mIsInputViewShown|mDecorViewVisible|mInputViewStarted)=(\S+)/g)) {
+    if (flags.has(key) || !['true', 'false'].includes(value)) return;
+    flags.set(key, value);
+  }
+  const shown = flags.get('mInputShown');
+  if (shown === undefined) return;
+  const view = flags.get('mIsInputViewShown');
+  const decor = flags.get('mDecorViewVisible');
+  return {
+    visible: shown === 'true' && view === 'true' && decor !== 'false',
+    hidden: shown === 'false' && flags.get('mInputViewStarted') !== 'true' &&
+      (decor === 'false' || (decor === undefined && view !== 'true')),
+  };
+}
 
-  private async power(): Promise<ScreenState['power']> {
+export class AndroidScreenProbe {
+  constructor(protected readonly shell: Probe) {}
+
+  protected async power(): Promise<ScreenState['power']> {
     const dump = await this.shell('dumpsys', 'power').catch(() => '');
     const state = /^\s*mWakefulness=(\w+)\s*$/m.exec(dump)?.[1];
     if (state === 'Awake') return 'awake';
@@ -65,28 +81,34 @@ export class AndroidScreen implements ScreenDriver {
     return 'unknown';
   }
 
-  async getLockState(): Promise<ScreenState> {
-    const [power, policy] = await Promise.all([
-      this.power(), this.shell('dumpsys', 'window', 'policy').catch(() => ''),
-    ]);
-    return { power, lock: lockState(policy) };
+  async getLockState(windowDump?: Promise<string>): Promise<ScreenState> {
+    // A full WindowManager read often includes both keyguard reports.
+    // Keep the dedicated policy probe on builds which omit either section.
+    const policy = async () => {
+      const dump = await windowDump;
+      if (dump && /^\s*KeyguardServiceDelegate\s*$/m.test(dump) && /^\s*KeyguardStateMonitor\s*$/m.test(dump))
+        return dump;
+      return this.shell('dumpsys', 'window', 'policy').catch(() => '');
+    };
+    const [power, report] = await Promise.all([this.power(), policy()]);
+    return { power, lock: lockState(report) };
   }
+}
+
+export class AndroidScreen extends AndroidScreenProbe implements ScreenDriver {
+  constructor(
+    shell: Probe,
+    private readonly snapshot: () => Promise<View>,
+    private readonly wake: (verify: Verify) => Promise<void>,
+    private readonly swipe: (view: View, verify: Verify) => Promise<void>,
+  ) { super(shell); }
 
   async keyboardShown(): Promise<boolean | undefined> {
     // Appium returns false even when mInputShown was missing. Require an
     // explicit IME manager state and a visible input view before Escape.
-    const dump = await this.shell('dumpsys', 'input_method');
-    const flags = new Map<string, string>();
-    for (const [, key, value] of dump.matchAll(/(?:^|\s)(mInputShown|mIsInputViewShown|mDecorViewVisible)=(\S+)/g)) {
-      if (flags.has(key) || !['true', 'false'].includes(value)) return;
-      flags.set(key, value);
-    }
-    const shown = flags.get('mInputShown');
-    const view = flags.get('mIsInputViewShown');
-    const decor = flags.get('mDecorViewVisible');
-    if (shown === 'true' && view === 'true' && decor !== 'false') return true;
-    // An IME may retain its input view after the containing window closes.
-    if (shown === 'false' && (decor === 'false' || (decor === undefined && view !== 'true'))) return false;
+    const state = androidKeyboardState(await this.shell('dumpsys', 'input_method'));
+    if (state?.visible) return true;
+    if (state?.hidden) return false;
   }
 
   async wakeScreen(signal?: AbortSignal) {

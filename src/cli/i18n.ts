@@ -9,11 +9,10 @@ const english = {
     serve: 'Start the Open Mobile Use service.',
     auth: 'Create or revoke a service access token.',
     devices: 'List devices known to the service.',
-    skills: 'List installed skills and versions.',
+    guides: 'List chat guides or import a reviewed SKILL.md.',
     doctor: 'Check whether the device can be controlled.',
     inspect: 'Capture the device screen and controls.',
-    run: 'Run a skill file, an installed skill or a legacy script on the device.',
-    chat: 'Control the device and optionally export the confirmed steps as an API skill.',
+    chat: 'Control the device with optional guidance. Export a SKILL.md draft for review.',
     agent: 'Run an Agent task on the device.',
     tap: 'Tap a control or a point on the device screen.',
     longPress: 'Hold and release a point once.',
@@ -40,16 +39,15 @@ const english = {
   chatOrAgentOptions: '--vision and --model-profile require chat or agent',
   chatOnlyOption: '--message requires chat',
   inspectOnlyOption: '--include-layout requires inspect',
-  repeatScope: '--repeat requires run or agent',
+  repeatScope: '--repeat requires agent',
   repeatRange: '--repeat must be 1..100',
   coordinateObservationRequired: 'Coordinate gestures and editMenu require --observation from inspect',
   inspectOutputRequired: '--output is required for inspect',
-  scriptRequired: 'run requires --skill-file <file>, --skill <id>@<version> or --script <file>',
-  invalidSkill: 'Use run --skill <id>@<version> without --script',
-  invalidSkillArgs: 'Use --skill-args with --skill or --skill-file and a JSON object containing string values.',
+  guideOutputRequired: 'chat --output requires a Markdown (.md) path',
+  invalidGuide: 'Use chat --guide <uuid>@<version> or guides --import SKILL.md',
   chatMessageRequired: 'chat requires --message (1–2000 characters)',
-  chatInvalidOptions: 'chat does not accept --task or --script',
-  recordingExists: 'Skill output already exists',
+  chatInvalidOptions: 'chat does not accept --task',
+  recordingExists: 'Output file already exists',
   agentTaskRequired: 'agent requires --task <registered ID or task.json>',
   bluetoothVisionUnsupported: 'Bluetooth Agent does not accept --vision',
 };
@@ -63,11 +61,10 @@ const chinese: typeof english = {
     serve: '启动 Open Mobile Use 服务。',
     auth: '创建或撤销服务访问令牌。',
     devices: '列出服务发现的设备。',
-    skills: '列出已安装的技能和版本。',
+    guides: '列出对话技能，或导入已审阅的 SKILL.md。',
     doctor: '检查设备能否被控制。',
     inspect: '采集设备截图和控件信息。',
-    run: '在设备上运行技能文件、已安装技能或旧脚本。',
-    chat: '通过自然语言控制设备，可将已确认的步骤导出为 API 技能。',
+    chat: '通过自然语言控制设备，可引用技能，导出 SKILL.md 草稿。',
     agent: '在设备上执行 Agent 任务。',
     tap: '点击设备屏幕上的控件或坐标。',
     longPress: '长按指定位置后松开。',
@@ -94,16 +91,15 @@ const chinese: typeof english = {
   chatOrAgentOptions: '--vision 和 --model-profile 仅用于 chat 或 agent',
   chatOnlyOption: '--message 仅用于 chat',
   inspectOnlyOption: '--include-layout 仅用于 inspect',
-  repeatScope: '--repeat 仅用于 run 或 agent',
+  repeatScope: '--repeat 仅用于 agent',
   repeatRange: '--repeat 必须是 1 到 100 之间的整数',
   coordinateObservationRequired: '坐标手势和 editMenu 须用 --observation 传入 inspect 返回的观察 ID',
   inspectOutputRequired: 'inspect 需要通过 --output 指定输出目录',
-  scriptRequired: 'run 需要通过 --skill-file 指定技能文件、--skill 指定已安装技能，或 --script 指定旧脚本',
-  invalidSkill: '请使用 run --skill <技能 ID>@<版本号>，不能同时指定 --script',
-  invalidSkillArgs: '请配合 --skill 或 --skill-file 使用 --skill-args，参数必须是值为字符串的 JSON 对象。',
+  guideOutputRequired: 'chat --output 需要以 .md 结尾的 Markdown 文件路径',
+  invalidGuide: '请使用 chat --guide <UUID>@<版本号> 或 guides --import SKILL.md',
   chatMessageRequired: 'chat 需要通过 --message 提供 1 到 2000 个字符的指令',
-  chatInvalidOptions: 'chat 不支持 --task 或 --script',
-  recordingExists: '要导出的技能文件已存在',
+  chatInvalidOptions: 'chat 不支持 --task',
+  recordingExists: '输出文件已存在',
   agentTaskRequired: 'agent 需要通过 --task 指定已注册的任务 ID 或 task.json 文件',
   bluetoothVisionUnsupported: '蓝牙 Agent 任务不支持 --vision',
 };
@@ -149,14 +145,11 @@ const authUsage = `omu auth token create --subject <id> [--permissions <csv>] [-
 omu auth token revoke <tokenId> [--state-dir <dir>]`;
 const deviceStepUsage = stepUsage.replaceAll('<platform:id>', '<deviceId>');
 const deviceUsage = `omu devices --json
-omu skills --json
+omu guides [--import SKILL.md] --json
 omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
 omu inspect --device <deviceId> --output <dir> [--include-layout]
-omu run --device <deviceId> --skill-file <file.json> [--skill-args <json>] [--repeat 5] --json
-omu run --device <deviceId> --script <file> [--repeat 5] [--output <dir>] --json
-omu run --device <deviceId> --skill <id>@<version> [--skill-args <json>] [--repeat 5] [--output <dir>] --json
-omu chat --device <deviceId> --message <request> [--vision] [--model-profile <id>] [--output <skill.json>] --json
+omu chat --device <deviceId> --message <request> [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 
 export function cliHelp(messages: CliMessages) {
@@ -207,8 +200,7 @@ const chineseErrors: Record<string, string> = {
   SERVICE_ALREADY_RUNNING: '已有服务正在使用此状态目录',
   INVALID_REQUEST: '服务拒绝了无效的请求，请检查命令参数',
   INVALID_PARAMETER: '请求参数无效，请查看 --help',
-  INVALID_SCRIPT: '脚本格式无效，请检查脚本文件',
-  INVALID_STEP: '脚本步骤无效，请检查步骤的动作和参数',
+  INVALID_STEP: '操作无效，请检查动作和参数',
   UNKNOWN_STEP: '服务不支持此步骤动作',
   INVALID_SELECTOR: '控件定位参数无效，请检查 --id、--label 和 --role',
   COORDINATE_OUT_OF_RANGE: '坐标必须在 0 到 1 之间',
@@ -224,21 +216,21 @@ const chineseErrors: Record<string, string> = {
 };
 
 const apiErrors: Record<string, Record<CliLocale, string>> = {
-  SKILL_CHANGED: {
-    en: 'The selected workflow changed before it could run. Review the current version before retrying.',
-    'zh-CN': '所选技能或脚本在执行前发生了变化，请核对当前版本后重试。',
+  GUIDE_NOT_FOUND: {
+    en: 'Use omu guides to list the skills available to this account.',
+    'zh-CN': '用 omu guides 查看当前账号可用的技能。',
   },
-  UNKNOWN_SKILL: {
-    en: 'Use omu skills to check the installed skill IDs and versions.',
-    'zh-CN': '用 omu skills 查看已安装的技能 ID 和版本。',
+  GUIDE_VERSION_MISMATCH: {
+    en: 'Check the current version with omu guides before referencing this skill.',
+    'zh-CN': '技能已更新，请通过 omu guides 核对版本后再引用。',
   },
-  INVALID_SKILL: {
-    en: 'Check the skill file, its references and its steps on the service host.',
-    'zh-CN': '请在服务宿主上检查技能文件、引用和步骤。',
+  GUIDE_PLATFORM_MISMATCH: {
+    en: 'Choose a guide for the target phone platform.',
+    'zh-CN': '请选择适用于当前手机平台的技能。',
   },
-  SKILL_PLATFORM_MISMATCH: {
-    en: 'Select a compatible device or skill version.',
-    'zh-CN': '请选择兼容的设备或技能版本。',
+  INVALID_GUIDE_REQUEST: {
+    en: 'Use --guide with a chat task and a saved skill ID and version.',
+    'zh-CN': '请在对话任务中用 --guide 指定已保存的技能 ID 和版本。',
   },
   API_INVALID_URL: {
     en: 'Check OMU_API_URL. Use HTTPS or loopback HTTP.',

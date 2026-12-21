@@ -328,7 +328,7 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
       actual = undefined;
       lastList = undefined;
       lastMarker = undefined;
-      // Only the result read is retried after the submit receipt, including on replay.
+      // Only the result read is retried after the submit receipt.
       if (!isTransientObservation(reason(error))) {
         if (recovery) throw error;
         break;

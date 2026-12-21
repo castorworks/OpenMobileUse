@@ -2,8 +2,9 @@ import { uniqueSelector } from '../../execution/selectors.js';
 import type { Bounds, Control, Selector, View } from '../../devices/types.js';
 
 export type Reading = { checked?: boolean; value?: string; label?: string };
-type RecordingAction = Record<string, unknown> & { action: string };
-export type RecordedStep = RecordingAction & {
+export const maxDemonstrationSteps = 1000;
+export type DemonstrationStep = Record<string, unknown> & { action: string };
+export type RecordedStep = DemonstrationStep & {
   inApp: string;
   reading?: Reading;
   screen?: { width: number; height: number; rotation: number; anchors: Selector[];
@@ -19,7 +20,7 @@ function reading(node?: Control): Reading | undefined {
 }
 
 // Geometry-dependent gestures need the original orientation and recognizable page landmarks.
-export function recordStep(view: View, command: RecordingAction, node?: Control): RecordedStep {
+export function recordStep(view: View, command: DemonstrationStep, node?: Control): RecordedStep {
   const item: RecordedStep = { ...command, inApp: view.app };
   const observed = reading(node);
   if (observed) item.reading = observed;

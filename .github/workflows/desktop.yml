@@ -29,6 +29,8 @@ jobs:
       - run: npm ci
       - run: npm --prefix desktop ci
       - run: npm test
+        env:
+          OMU_TEST_EXPORT_GUIDES: portable-guides
       - run: node scripts/prompt-eval.mjs
       - run: npm run smoke
       - name: Verify the packaged macOS runtime
@@ -36,16 +38,17 @@ jobs:
         run: |
           node desktop/build/package-mac.mjs
           node scripts/smoke.mjs "desktop/dist/Open Mobile Use.app/Contents/Resources/app"
-      - run: node scripts/recording-compatibility.mjs record portable-recordings
+          test -f "desktop/dist/Open Mobile Use.app/Contents/Resources/app/node_modules/@langchain/core/package.json"
+          node scripts/prompt-eval.mjs "desktop/dist/Open Mobile Use.app/Contents/Resources/app/dist"
       - uses: actions/upload-artifact@v4
         with:
-          name: recordings-${{ matrix.host }}
-          path: portable-recordings/
+          name: guides-${{ matrix.host }}
+          path: portable-guides/
           if-no-files-found: error
           retention-days: 3
 
-  replay:
-    name: Replay from ${{ matrix.source }} on ${{ matrix.host }}
+  import-guides:
+    name: Import SKILL.md from ${{ matrix.source }} on ${{ matrix.host }}
     needs: verify
     runs-on: ${{ matrix.host }}
     timeout-minutes: 20
@@ -69,6 +72,9 @@ jobs:
       - run: npm run build:service
       - uses: actions/download-artifact@v4
         with:
-          name: recordings-${{ matrix.source }}
-          path: portable-recordings
-      - run: node scripts/recording-compatibility.mjs replay portable-recordings ${{ matrix.producer }}
+          name: guides-${{ matrix.source }}
+          path: portable-guides
+      - run: node --test test/compatibility/guides.test.mjs
+        env:
+          OMU_TEST_IMPORT_GUIDES: portable-guides
+          OMU_TEST_GUIDE_PRODUCER: ${{ matrix.producer }}

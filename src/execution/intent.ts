@@ -24,7 +24,7 @@ function effect(text: string) {
   return impacts.find(kind => actions[kind].test(text) || actions[kind].test(action));
 }
 
-// Text to enter, search for, or name a script is data. A quoted button name
+// Treat typed text and search terms as data. A quoted button name
 // directly after "tap" is a target and still requires an affirmative command.
 function instruction(raw: string) {
   return normalize(raw).replace(/「[^」]*」|『[^』]*』|“[^”]*”|‘[^’]*’|"[^"]*"|(?<![a-z])'[^']*'/g,

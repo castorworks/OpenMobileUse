@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
+import { nativeTapTarget } from '../../automation/recording/manual.js';
+import { recordingList } from '../../execution/list-actions.js';
+import { isAppIdentifier } from '../../execution/selectors.js';
 import type { Target, View } from '../../devices/types.js';
 import { reason } from '../../execution/observation.js';
 import { screenAvailable } from '../../execution/step-model.js';
@@ -7,12 +10,16 @@ import { ServiceError } from '../../storage/run-store.js';
 import type { RunSessions } from '../runs/sessions.js';
 import type { ServiceDrivers } from './drivers.js';
 import { checkLiveGeometry, type TouchChannel, type TouchInput } from './live-controls.js';
+import { maxPasteBytes, typingKeys, validTypingText, type ClipboardCommand } from './live-preview.js';
 import type { DeviceRegistry } from './registry.js';
 
 type Recording = {
   conversationId: string;
   conversationETag: string;
   step?: RecordedStep;
+};
+type SkillContext = {
+  inApp: string; screen: RecordedStep['screen']; tap?: RecordedStep; list?: string;
 };
 type Contact = {
   id: string;
@@ -23,6 +30,7 @@ type Contact = {
   moved: boolean;
   releasing: boolean;
   view?: Promise<View | undefined>;
+  sample?: View;
   finish(error?: Error): void;
   done: Promise<void>;
   cancel(): void;
@@ -33,13 +41,15 @@ type Contact = {
 // replay between the mouse and the device socket.
 export class NativeGestures {
   private readonly active = new Map<string, Contact>();
+  private readonly transfers = new Map<string, { id: string; done: Promise<string | undefined> }>();
   private readonly blocked = new Map<string, string>();
+  private readonly sampling = new Set<string>();
 
   constructor(private readonly devices: DeviceRegistry, private readonly sessions: RunSessions,
     private readonly drivers: ServiceDrivers) {}
 
-  owner(deviceId: string) { return this.active.get(deviceId)?.id; }
-  get busy() { return this.active.size > 0; }
+  owner(deviceId: string) { return this.active.get(deviceId)?.id ?? this.transfers.get(deviceId)?.id; }
+  get busy() { return this.active.size > 0 || this.transfers.size > 0; }
 
   screen(deviceId: string, blocked?: string) {
     if (blocked) {
@@ -51,19 +61,61 @@ export class NativeGestures {
   async close() {
     const contacts = [...this.active.values()];
     for (const c of contacts) c.cancel();
-    await Promise.allSettled(contacts.map(c => c.done));
+    await Promise.allSettled([...contacts, ...this.transfers.values()].map(c => c.done));
   }
 
-  async event(deviceId: string, target: Target, channel: TouchChannel, input: TouchInput): Promise<Recording | undefined> {
+  private available(deviceId: string) {
+    if (this.owner(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
+    const blocked = this.blocked.get(deviceId);
+    if (blocked) throw new ServiceError(409, blocked);
+    const device = this.devices.getDevice(deviceId);
+    if (device.state !== 'available') throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
+    if (device.busy) throw new ServiceError(409, 'DEVICE_BUSY');
+    if (device.needsReview) throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
+  }
+
+  async clipboard(deviceId: string, target: Target, channel: TouchChannel, input: ClipboardCommand) {
+    this.available(deviceId);
+    const send = channel.clipboard;
+    if (!send) throw new ServiceError(409, 'CLIPBOARD_UNAVAILABLE');
+    if (input.action === 'paste' && Buffer.byteLength(input.text) > maxPasteBytes)
+      throw new ServiceError(422, 'CLIPBOARD_TOO_LARGE');
+    if (input.action === 'type' && !validTypingText(input.text)) throw new ServiceError(422, 'INVALID_INPUT_TEXT');
+    if (input.action === 'key' && !typingKeys.includes(input.key)) throw new ServiceError(422, 'INVALID_STEP');
+    const id = randomUUID();
+    const done = this.sessions.withLocks(deviceId, target, id, async dispatch => {
+      const screen = await this.devices.screenState(deviceId);
+      if (screen?.lock === 'authentication') throw Error('DEVICE_AUTH_REQUIRED');
+      if (screen?.power === 'asleep' || screen?.lock === 'swipe') throw Error('DEVICE_LOCKED');
+      // COPY can return existing clipboard contents even if a lock screen
+      // ignores the key. Do not transfer text without confirming unlock.
+      if (screen?.lock !== 'unlocked') throw Error('CLIPBOARD_UNAVAILABLE');
+      this.devices.assertRoute(deviceId, target);
+      if (channel.signal.aborted) throw Error('STALE_OBSERVATION');
+      if (this.sessions.hasPending(deviceId)) throw Error('PENDING_ACTION_REVIEW_REQUIRED');
+      // Never put clipboard text into a step, run, recording or crash journal.
+      // Copy with an empty clipboard may legitimately receive no reply.
+      if (input.action === 'copy') {
+        const text = await send({ action: 'copy' });
+        if (channel.signal.aborted) throw Error('STALE_OBSERVATION');
+        if (!text) throw Error('CLIPBOARD_EMPTY');
+        return text;
+      }
+      const command = input.action === 'key' ? { action: input.action, key: input.key }
+        : { action: input.action, text: input.text };
+      await dispatch('input', () => send(command));
+    }).catch(error => {
+      throw new ServiceError(409, reason(error));
+    }).finally(() => this.transfers.delete(deviceId));
+    this.transfers.set(deviceId, { id, done });
+    return done;
+  }
+
+  async event(deviceId: string, target: Target, channel: TouchChannel, input: TouchInput):
+    Promise<Recording | { skillContext?: SkillContext; recordingError?: string } | undefined> {
     const active = this.active.get(deviceId);
     if (input.phase === 'down') {
-      if (active) throw new ServiceError(409, 'DEVICE_BUSY');
-      const blocked = this.blocked.get(deviceId);
-      if (blocked) throw new ServiceError(409, blocked);
-      const device = this.devices.getDevice(deviceId);
-      if (device.state !== 'available') throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
-      if (device.busy) throw new ServiceError(409, 'DEVICE_BUSY');
-      if (device.needsReview) throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
+      this.available(deviceId);
       await this.down(deviceId, target, channel, input);
       return;
     }
@@ -96,10 +148,28 @@ export class NativeGestures {
     if (input.phase !== 'up') return;
     active.finish();
     await active.done;
+    if (first.recordSkill) {
+      // Never wait for a device read on UP, and never use a sample that
+      // completed after release (it may belong to the destination page).
+      const view = active.sample;
+      if (!view || !isAppIdentifier(view.app)) return;
+      try {
+        checkLiveGeometry(first, view);
+        screenAvailable(view);
+        const from = { x: first.x, y: first.y }, to = { x: input.x, y: input.y };
+        const { inApp, screen } = recordStep(view, { action: 'tap', ...from });
+        const tap = !active.moved ? nativeTapTarget(view, from) : undefined;
+        const list = recordingList(view, active.moved
+          ? { kind: 'swipe', from, to, duration: ms } : { kind: 'tap', point: from });
+        return { skillContext: { inApp, screen, tap, list } };
+      } catch (error) {
+        return { recordingError: reason(error) };
+      }
+    }
     if (!first.conversationId || !first.conversationETag) return;
     const recording: Recording = { conversationId: first.conversationId, conversationETag: first.conversationETag };
-    // Current scripts support taps and straight swipes. A stationary long
-    // press or a drag back to the start must never become a tap on replay.
+    // Demonstrations capture taps and straight swipes. A stationary long
+    // press or a drag back to the start must never be recorded as a tap.
     if ((!active.moved && ms >= 500) || ms > 10000 ||
         (active.moved && input.x === first.x && input.y === first.y)) return recording;
     const view = await active.view;
@@ -110,7 +180,7 @@ export class NativeGestures {
       recording.step = recordStep(view, active.moved
         ? { action: 'swipe', fromX: first.x, fromY: first.y, toX: input.x, toY: input.y, durationMs: ms }
         : { action: 'tap', x: first.x, y: first.y });
-    } catch { /* Never invent replay guards if the original page was unavailable. */ }
+    } catch { /* Skip the sample when the original page was unavailable. */ }
     return recording;
   }
 
@@ -155,6 +225,17 @@ export class NativeGestures {
             const sent = channel.send(first);
             if (sent instanceof Promise) void sent.then(ready, () => contact.finish(Error('NATIVE_TOUCH_UNAVAILABLE')));
             else ready();
+            if (first.recordSkill && this.drivers.touchView && !this.sampling.has(deviceId)) {
+              this.sampling.add(deviceId);
+              setImmediate(async () => {
+                try {
+                  if (ended || contact.releasing) return;
+                  const view = await this.drivers.touchView!(target, channel.signal);
+                  if (!ended && !contact.releasing && !contact.moved) contact.sample = view;
+                } catch { /* A missing sample must not cancel or delay a live gesture. */ }
+                finally { this.sampling.delete(deviceId); }
+              });
+            }
           } catch {
             contact.cancel();
             reject(new ServiceError(409, 'NATIVE_TOUCH_UNAVAILABLE'));

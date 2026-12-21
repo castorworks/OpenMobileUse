@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { androidEditor, androidFocusedInput } from '../../../dist/devices/android/focused-input.js';
 import { androidEditorTarget } from '../../../dist/devices/android/editor-target.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 
 const view = { app: 'example.chat', window: '.Chat', width: 1080, height: 2310, rotation: 0, controls: [] };
 const dump = (cursor = 0, shown = true) => [
@@ -49,7 +48,7 @@ test('Android activity geometry resolves one visible nested field, excluding hid
     assert.equal(androidEditorTarget(bad, view), undefined);
 });
 
-test('portable Android input replay commits one Unicode string and verifies cursor even after IME hides', async () => {
+test('Android focused input commits one Unicode string and verifies cursor even after IME hides', async () => {
   const text = '蓝牙abc🙂';
   let cursor = 0;
   const calls = [];
@@ -70,13 +69,7 @@ test('portable Android input replay commits one Unicode string and verifies curs
   const editor = await device.focusedInput.read(view, signal);
   await assert.rejects(device.focusedInput.insert(view, { ...editor, identity: 'changed' }, text, signal), /STALE_OBSERVATION/);
   assert.deepEqual(calls, []);
-  const command = { action: 'inputFocused', inApp: view.app, window: view.window, fieldId: editor.fieldId,
-    inputType: editor.inputType, cursor: 0, text };
-  const script = await compileScript({ steps: [command] }, 'android');
-  const result = await executeRound(device, 'android:phone', { script }, signal);
-  assert.equal(result.status, 'succeeded', result.reason);
+  await device.focusedInput.insert(view, editor, text, signal);
+  assert.equal(cursor, text.length);
   assert.deepEqual(calls, [['type', { text }], ['ime', 'disable', 'io.appium.settings/.UnicodeIME']]);
-  for (const change of [{ text: 'hi\n' }, { cursor: -1 }, { inApp: undefined }, { fieldId: 'x' }])
-    await assert.rejects(compileScript({ steps: [{ ...command, ...change }] }, 'android'), /INVALID_SCRIPT_STEP/);
-  await assert.rejects(compileScript({ steps: [command] }, 'ios'), /INVALID_SCRIPT_STEP/);
 });

@@ -1,4 +1,5 @@
 import { ApiClient } from '../../../dist/api/client.js';
+import { request } from 'node:http';
 import { discoverLocalConnection } from '../../../dist/service/local-connection.js';
 import { serviceVersionWarning } from '../../../dist/service/version.js';
 import { readServiceSettings, saveServiceSettings } from '../service/environment.mjs';
@@ -22,15 +23,37 @@ function updatedSelection({ model, useImages }, profiles) {
   };
 }
 
+// Short, serialized loopback writes can spend a Windows timer tick waiting
+// for fetch to dispatch. Send both the instance check and touch immediately
+// on keep-alive HTTP. Never follow redirects or retry a lost response.
+function localTouchRequest(url, { signal, method, headers, body }) {
+  return new Promise((resolve, reject) => {
+    const req = request(url, { signal, method, headers: headers && Object.fromEntries(headers) }, async response => {
+      try {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of response) {
+          if ((size += chunk.length) > 256 * 1024) throw Error('API_INVALID_RESPONSE');
+          chunks.push(chunk);
+        }
+        resolve(new Response(Buffer.concat(chunks), { status: response.statusCode, headers: response.headers }));
+      } catch (error) { reject(error); }
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
 function createApiClient(config) {
   const { baseURL, stateDirectory } = config;
   if (!stateDirectory) return new ApiClient(config);
   const origin = new URL(baseURL).origin;
   return new ApiClient({ ...config, fetch: async (url, options) => {
+    const send = url.pathname.endsWith('/preview/touch') ? localTouchRequest : fetch;
     // A detached daemon's old port can later belong to another process.
-    const connection = await discoverLocalConnection(stateDirectory, { signal: options.signal });
+    const connection = await discoverLocalConnection(stateDirectory, { signal: options.signal, fetch: send });
     if (!connection || new URL(connection.url).origin !== origin) throw Error('API_UNREACHABLE');
-    return fetch(url, options);
+    return send(url, options);
   } });
 }
 
@@ -41,6 +64,7 @@ export class WorkbenchConnection {
   closing = false;
   capabilities = null;
   connectionStatus = 'idle';
+  disconnectVersion = 0;
   localReady = false;
   localStarted = false;
   pendingUpgrade = undefined;
@@ -99,6 +123,7 @@ export class WorkbenchConnection {
 
   connection(status, error, reconnected = false) {
     if (status === this.connectionStatus && error === this.connectionError && !reconnected) return;
+    if (reconnected || status === 'offline' || status === 'connecting') this.disconnectVersion++;
     this.connectionStatus = status;
     this.connectionError = error;
     this.emit({ type: 'connection', config: this.config(), reconnected });
@@ -293,7 +318,17 @@ export class WorkbenchConnection {
     return checks.flat();
   }
 
-  async devices() {
+  async devices(mode) {
+    if (mode === 'monitor') {
+      const { api, signal } = this.context();
+      const supported = this.capabilities?.deviceMonitor === true;
+      const rows = await listItems(api, '/api/devices', {
+        query: supported ? { monitor: 'true' } : { refresh: 'true' },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(supported ? 3000 : 10000)]),
+      });
+      signal.throwIfAborted();
+      return { devices: rows.map(desktopDevice) };
+    }
     let context = await this.ensureConnection();
     const read = ({ api, signal }) => Promise.all([
       listItems(api, '/api/devices', { query: { refresh: 'true' }, signal }), api.json('/api/capabilities', { signal }),
@@ -319,7 +354,8 @@ export class WorkbenchConnection {
     const unavailable = capabilities.drivers.filter((driver) => !driver.available);
     return {
       supportsAntiIdle: capabilities.antiIdle === true,
-      devices: rows.map((row) => ({ ...row, model: row.name, available: row.state === 'available' })),
+      supportsMonitor: capabilities.deviceMonitor === true,
+      devices: rows.map(desktopDevice),
       unavailable: unavailable.map((driver) => driver.platform),
       scanErrors: Object.fromEntries(unavailable.map((driver) => [driver.platform, driver.code || 'TOOL_NOT_FOUND'])),
       androidSetup: this.preferences.config().local ? androidSetupStatus(androidToolchain(), this.language) : null,
@@ -332,4 +368,8 @@ export class WorkbenchConnection {
     clearInterval(this.connectionTimer);
     this.lifecycle.abort(Error('CANCELLED'));
   }
+}
+
+function desktopDevice(row) {
+  return { ...row, model: row.name, available: row.state === 'available' };
 }

@@ -26,5 +26,5 @@ export async function androidWorkbench(t, phone, transport = fetch, profiles = [
     await rm(directory, { recursive: true, force: true });
   });
   const { devices: [target] } = await wb.devices();
-  return { id: target.id, wb, api, open };
+  return { id: target.id, wb, api, open, directory, url: service.url, token };
 }

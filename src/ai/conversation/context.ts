@@ -3,8 +3,6 @@ import type { PromptImage, Tool } from '../loop/protocol.js';
 import type { StepSummary } from '../loop/turn.js';
 import type { ToolArguments } from '../tools/definitions.js';
 import { conversationPrompt } from './prompts.js';
-import { skillSummary, skillTool, type SkillReceipt } from './skills.js';
-import type { SkillCandidate } from '../../automation/workflows/catalog.js';
 import type { screenControls } from './perception.js';
 import type { Point } from '../../execution/step-model.js';
 
@@ -14,7 +12,11 @@ type Evidence = {
   screenText: (Point & { ref: string; text: string })[];
   visualIconCenters?: Point[];
 };
-type Context = { platform?: string; dialogue: { user: string }[]; savedNotes: string[]; lastSkill?: SkillReceipt };
+export type ConversationGuide = { id: string; version: number; name: string; markdown: string };
+type Context = {
+  platform?: string; dialogue: { user: string }[]; savedNotes: string[];
+  guidance?: Pick<ConversationGuide, 'name' | 'markdown'>;
+};
 
 // A ref removed from the observation must disappear from both the provider's
 // tool schema and the decoder that authorizes actions on the host.
@@ -25,7 +27,7 @@ function restrictTools(tools: Tool[], visible: Set<string>) {
     const field = properties.target ? 'target' : 'evidence';
     const schema = properties[field];
     if (schema?.type !== 'string' || !schema.enum) return [tool];
-    const values = schema.enum.filter(ref => ref === 'foreground' || ref === 'lastSkill' || ref === 'active_item' || visible.has(ref));
+    const values = schema.enum.filter(ref => ref === 'foreground' || ref === 'active_item' || visible.has(ref));
     if (!values.length) return [];
     const scoped = { ...properties, [field]: { ...schema, enum: values } };
     for (const [name, arg] of Object.entries(properties)) {
@@ -59,11 +61,24 @@ function priorities(screen: Evidence, context: Context) {
 // Bound a dense screen even when the provider did not declare a window.
 const defaultContextBytes = 128_000;
 
-// Keep small text observations byte-for-byte. A workflow offer is transient,
+// Bound reference text independently of the live screen. Keep the beginning
+// and the final verification notes, marking the gap even for a single long line.
+function guideExcerpt({ name, markdown }: NonNullable<Context['guidance']>, limit = defaultContextBytes) {
+  const bytes = Buffer.from(markdown);
+  const cap = Math.min(16 * 1024, Math.floor(limit / 5));
+  if (bytes.length <= cap) return { name, markdown };
+  const head = Math.floor(cap * 0.7);
+  let tail = bytes.length - (cap - head);
+  while (tail < bytes.length && (bytes[tail] & 0xc0) === 0x80) tail++;
+  const opening = new TextDecoder().decode(bytes.subarray(0, head), { stream: true });
+  return { name, markdown: opening + '\n[…]\n' + bytes.toString('utf8', tail), truncated: true };
+}
+
+// Keep small text observations byte-for-byte. A guide is transient,
 // and a dense old page must not crowd out its own receipt. Reuse only the
 // host-validated refs when projecting a compact historical observation.
 function historyProjection(input: object, screen: Evidence, limit = defaultContextBytes) {
-  const plain = 'skills' in input ? screen : input;
+  const plain = 'guidance' in input ? screen : input;
   if (Buffer.byteLength(JSON.stringify(plain)) < limit / 8) return () => plain;
   return ({ target, evidence, details, reviews }: ToolArguments) => {
     const refs = new Set([target, evidence, ...(details ?? []), ...(reviews ?? [])]);
@@ -80,27 +95,16 @@ function historyProjection(input: object, screen: Evidence, limit = defaultConte
 
 export function conversationContext<T extends Evidence & { observationId: string }, C extends Context>(
   screen: T, context: C, tools: Tool[], history: History, limit?: number, image?: PromptImage,
-  candidates: SkillCandidate[] = [], previous?: StepSummary,
+  previous?: StepSummary,
 ) {
-  // Drop the lowest ranked candidate and its tool arguments together if a
-  // small context cannot even hold the compact prompt and one observation.
-  for (let count = candidates.length; count >= 0; count--) {
-    const skills = candidates.slice(0, count);
-    const offered = count ? [...tools, skillTool(screen.observationId, skills)] : tools;
-    const metadata = count ? { ...context, skills: skills.map(skillSummary) } : context;
-    try {
-      let prompt = buildContext(screen, metadata, offered, history, limit, image);
-      if (previous && !history.length) {
-        // The last exchange (possibly including long reasoning) was evicted.
-        // Rebudget the receipt as data, never as an orphan role=tool message.
-        prompt = buildContext(screen, { ...metadata, previousStep: previous }, offered, history, limit, image);
-      }
-      return { ...prompt, skills, options: { observationIdInInput: true } };
-    } catch (error) {
-      if (!count || !(error instanceof Error) || error.message !== 'CONTEXT_BUDGET') throw error;
-    }
+  const metadata = context.guidance ? { ...context, guidance: guideExcerpt(context.guidance, limit) } : context;
+  let prompt = buildContext(screen, metadata, tools, history, limit, image);
+  if (previous && !history.length) {
+    // The last exchange (possibly including long reasoning) was evicted.
+    // Rebudget the receipt as data, never as an orphan role=tool message.
+    prompt = buildContext(screen, { ...metadata, previousStep: previous }, tools, history, limit, image);
   }
-  throw Error('CONTEXT_BUDGET');
+  return { ...prompt, options: { observationIdInInput: true } };
 }
 
 function buildContext<T extends Evidence, C extends Context>(
@@ -147,8 +151,8 @@ function buildContext<T extends Evidence, C extends Context>(
   function size(candidate: ReturnType<typeof project>) {
     return promptBytes(candidate.system, candidate.input, candidate.tools, image, latestGoal);
   }
-  // Leave room for the live evidence even when candidate summaries are large.
-  let low = Math.min(tools.some(t => t.function.name === 'run_skill') ? 6 : 1, ranked.length);
+  // Leave room for the live evidence alongside guidance.
+  let low = Math.min(context.guidance ? 6 : 1, ranked.length);
   const minimum = size(project(low));
   // A short page can be smaller than its annotated "trimmed" variant.
   if (fullBytes <= limit && minimum >= fullBytes)

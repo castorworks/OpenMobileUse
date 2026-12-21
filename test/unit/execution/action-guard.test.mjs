@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
+import { executeRound } from '../../../dist/automation/runner.js';
 import { ActionExecutor, executeStep as dispatchStep } from '../../../dist/execution/executor.js';
 import { diagnose, diagnosticView } from '../../../dist/devices/doctor.js';
 import { checkDeviceLock } from '../../../dist/execution/step-model.js';
-import { executeStep, observationId } from '../../../dist/execution/steps.js';
+import { compileStep, executeStep, observationId } from '../../../dist/execution/steps.js';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
 
 const clear = { app: 'example.editor', window: 'main', width: 100, height: 100, rotation: 0, controls: [] };
@@ -19,19 +19,18 @@ function phone(view) {
 }
 
 for (const [view, reason] of [[locked, 'DEVICE_LOCKED'], [blocked, 'SENSITIVE_OR_BLOCKED_SCREEN']]) {
-  test(reason + ' blocks every script write with and without recording guards', async () => {
+  test(reason + ' blocks single actions with and without an observation', async () => {
     const identity = 'harmony:phone';
     const device = phone(view);
     for (const step of [
-      tap, { ...tap, observation: observationId(identity, view) }, { ...tap, inApp: view.app },
+      tap, { ...tap, observation: observationId(identity, view) },
       { action: 'tap', id: view.controls[0].id }, { action: 'input', text: 'x' },
       { action: 'swipe', fromX: 0.5, fromY: 0.8, toX: 0.5, toY: 0.2 },
       { action: 'back' }, { action: 'launchApp', app: 'settings' },
     ]) {
-      const script = await compileScript({ steps: [step] }, 'harmony');
-      const result = await executeRound(device, identity, { script }, signal);
-      assert.equal(result.reason, reason, JSON.stringify(step));
-      assert.equal(result.failedStep, 1);
+      const command = compileStep(step, 'harmony');
+      await assert.rejects(dispatchStep(device, identity, command.step, command.observation, signal),
+        { message: reason }, JSON.stringify(step));
     }
     assert.deepEqual(device.writes, []);
   });
@@ -42,9 +41,7 @@ test('Appium lock wins even when the native tree still shows the last app', asyn
   device.isLocked = async () => true;
   for (const step of [{ kind: 'goHome' }, { kind: 'launch', app: 'settings' }, { kind: 'back' }])
     await assert.rejects(executeStep(device, 'android:phone', step), /DEVICE_LOCKED/);
-  const script = await compileScript({ steps: [{ ...tap, inApp: clear.app }] }, 'android');
-  const result = await executeRound(device, 'android:phone', { script }, signal);
-  assert.equal(result.reason, 'DEVICE_LOCKED');
+  await assert.rejects(executeStep(device, 'android:phone', compileStep(tap, 'android').step), /DEVICE_LOCKED/);
   assert.deepEqual(device.writes, []);
 });
 
@@ -83,11 +80,10 @@ test('a supplied screen report is reused without masking an independent driver l
   assert.equal(probes, 2);
 });
 
-test('Bluetooth setup cannot open Settings on a locked device in either execution mode', async () => {
+test('Bluetooth setup cannot open Settings on a locked device', async () => {
   const device = phone(locked);
   const identity = 'harmony:phone';
-  const script = await compileScript({ steps: [{ action: 'route', name: 'settings.toBluetooth' }] }, 'harmony');
-  await assert.rejects(executeRound(device, identity, { script }, signal), /DEVICE_LOCKED/);
+  await assert.rejects(ActionExecutor.settings(device, signal).move('settings'), /DEVICE_LOCKED/);
   const result = await executeRound(device, identity, { decide: assert.fail }, signal);
   assert.equal(result.reason, 'DEVICE_LOCKED');
   assert.deepEqual(device.writes, []);

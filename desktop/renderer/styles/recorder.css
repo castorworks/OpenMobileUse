@@ -1,0 +1,41 @@
+#workspace-title { flex-shrink: 0; }
+#recorder {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow: auto;
+}
+.rec-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.rec-line .checkbox { display: inline-flex; align-items: center; }
+#rec-status { color: var(--danger); }
+#rec-status::before { content: "●"; margin-right: 6px; }
+#recorder[data-paused] #rec-status { color: var(--text-secondary); }
+#rec-time { font-variant-numeric: tabular-nums; }
+#rec-device, #rec-control, #rec-count, #rec-steps { flex: 1; overflow-wrap: anywhere; }
+#rec-steps { overflow: auto; min-height: 80px; }
+#rec-hint, #rec-feedback { margin: 0; }
+#rec-feedback:empty { display: none; }
+#rec-entry { border-top: 1px solid var(--line); padding-top: var(--space-3); }
+#rec-action { width: auto; }
+#rec-text { flex: 1; min-width: 120px; margin: 0; }
+#rec-finish { margin-left: auto; }
+.rec-step { border-bottom: 1px solid var(--line); padding: var(--space-3) 0; }
+.rec-step .muted { flex: 1; min-width: 80px; word-break: break-word; }
+.rec-step[data-input] .muted { white-space: pre-wrap; max-height: 6em; overflow: auto; }
+.rec-method { font-size: var(--type-caption); color: var(--primary); }
+.rec-method[data-point] { color: var(--danger); }
+.rec-number {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-radius: var(--radius-pill);
+  min-width: 24px;
+  text-align: center;
+  font-weight: 650;
+}

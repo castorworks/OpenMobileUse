@@ -8,14 +8,6 @@
   .phone-panel {
     padding-inline: 10px;
   }
-  .script-row {
-    gap: 6px;
-    padding: 10px;
-  }
-  .script-glyph {
-    width: 30px;
-    height: 32px;
-  }
 }
 @media (max-height: 740px) {
   .rail,
@@ -25,7 +17,7 @@
   }
   .workspace,
   #chat-panel,
-  #script-panel,
+  #guide-panel,
   .phone-panel {
     gap: var(--space-2);
   }

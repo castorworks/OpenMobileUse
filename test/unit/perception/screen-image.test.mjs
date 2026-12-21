@@ -3,6 +3,8 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { harmonyView } from '../../../dist/perception/layout/native.js';
 import { executeImageTarget, imageTarget, isImageTarget } from '../../../dist/perception/image/matching.js';
+import { visualView } from '../../../dist/perception/capture.js';
+import { executeTextTarget } from '../../../dist/perception/ocr/text.js';
 import { guardObservation } from '../../../dist/execution/steps.js';
 
 const width = 240;
@@ -32,6 +34,29 @@ async function dispatch(anchor, frame, taps) {
   };
   await executeImageTarget(device, 'harmony:test', view, anchor, true, new AbortController().signal);
 }
+
+test('image and OCR checks cannot confirm a target inside an autoplaying cover', async () => {
+  const image = await screenshot([{ x: 174, y: 178 }]);
+  const target = { x: 174 / (width - 1), y: 178 / (height - 1) };
+  const anchor = await imageTarget(image, target);
+  const recognize = async () => [{ ...target, text: 'Search', confidence: 0.98 }];
+  const identity = 'android:example', signal = AbortSignal.timeout(5000);
+  for (const playing of [true, false]) {
+    const left = playing ? 0.51 : 0.01;
+    const view = visualView({
+      app: 'example.feed', window: '.Search', width, height, rotation: 0, controls: [],
+      visualMotion: { left, right: left + 0.48, top: 0.2, bottom: 0.5 },
+    }, 'page-' + left, image);
+    const device = { snapshot: async () => view };
+    for (const check of [
+      () => executeImageTarget(device, identity, view, anchor, false, signal),
+      () => executeTextTarget(device, identity, view, 'Search', 'check', signal, recognize),
+    ]) {
+      if (playing) await assert.rejects(check(), /VISUAL_TARGET_UNCLEAR/);
+      else await check();
+    }
+  }
+});
 
 test('a visual tap tolerates a video clock change behind the icon and rejects changes to its hit stack', async () => {
   const bounds = `[0,0][${width},${height}]`;

@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads';
 import type { ScreenTextLine, ScreenTextRecognizer } from './text.js';
 
-export type OcrFrame = { image: Uint8Array; width: number; height: number };
+export type OcrFrame = { image: Uint8Array; width: number; height: number; singleLine?: boolean };
 type Request = { frame: OcrFrame; resolve: (lines: ScreenTextLine[]) => void; reject: () => void };
 type Slot = {
   worker?: Worker;
@@ -45,7 +45,7 @@ export class ScreenTextPool {
     try {
       return await new Promise<ScreenTextLine[]>((resolve, reject) => {
         job = {
-          frame: { image, width: size.width, height: size.height },
+          frame: { image, width: size.width, height: size.height, ...(size.singleLine && { singleLine: true }) },
           resolve, reject: () => reject(signal.aborted ? signal.reason : Error('SCREEN_TEXT_UNAVAILABLE')),
         };
         deadline.addEventListener('abort', abort, { once: true });

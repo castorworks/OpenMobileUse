@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import ts from 'typescript';
 import { copyDesktopRuntime, copyServiceRuntime } from '../../desktop/build/copy-runtime.mjs';
-import { projectRoot, distRoot, ocrData, apiSpec, bundledScripts } from '../../dist/paths.js';
+import { projectRoot, distRoot, ocrData, apiSpec } from '../../dist/paths.js';
 
 const entries = async root => (await readdir(root, { recursive: true })).map(file => file.replaceAll('\\', '/'));
 async function staging(t) {
@@ -24,7 +24,6 @@ test('dist contains one current JS module per source file, including nested dire
   assert.equal(JSON.parse(await readFile(join(projectRoot, 'package.json'), 'utf8')).bin.omu, './dist/cli.js');
   for (const language of ['eng', 'chi_sim', 'chi_tra'])
     assert.ok((await readdir(ocrData)).includes(language + '.traineddata.gz'));
-  assert.ok((await readdir(bundledScripts)).includes('settings-search.json'));
 });
 
 test('service build IDs include all sibling domains and stay fixed in a running process', async t => {
@@ -54,8 +53,7 @@ test('desktop service staging leaves out example skills, templates and locally e
     await writeFile(join(input, file), '');
   }
   await copyServiceRuntime(input, output);
-  assert.deepEqual((await entries(output)).sort(),
-    ['dist', 'dist/cli.js', 'examples', 'examples/scripts', 'examples/scripts/settings-search.json']);
+  assert.deepEqual((await entries(output)).sort(), ['dist', 'dist/cli.js']);
 });
 
 test('desktop staging includes all runtime modules and styles without build tools or dependencies', async t => {
@@ -90,6 +88,9 @@ test('runtime imports resolve with exact case, respect module boundaries and hav
     for (const { fileName } of ts.preProcessFile(text, true, true).importedFiles) {
       if (!fileName.startsWith('.')) {
         assert.ok(!renderer, file + ' imports ' + fileName);
+        if (fileName.startsWith('@langchain/') || fileName === 'langchain')
+          assert.ok(file.startsWith('dist/ai/models/') ||
+            (file === 'dist/ai/conversation/graph.js' && fileName === '@langchain/langgraph'), file + ' imports ' + fileName);
         if (file.startsWith('dist/')) assert.notEqual(fileName, 'electron', file);
         continue;
       }

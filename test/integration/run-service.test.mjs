@@ -8,8 +8,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import { RunService } from '../../dist/service/runs/service.js';
 import { ActionRejected, withDevice } from '../../dist/devices/session.js';
-import { SkillCatalog } from '../../dist/automation/workflows/catalog.js';
-import { skillFixtures } from '../helpers/skill-fixtures.mjs';
 
 const actor = { subject: 'fixture' };
 const png = Buffer.alloc(24);
@@ -73,7 +71,7 @@ async function fixture(t, options = {}) {
         foregroundApp: async () => state.app,
         observe: async () => ({ page: 'other' }),
         move: async () => {},
-        close: async () => {},
+        close: async () => { await state.onClose?.(); },
       };
       return { device, owned: { endpoint: 'http://127.0.0.1:4723', sessionId: randomUUID(), ports: [4724] }, close: device.close };
     },
@@ -162,6 +160,12 @@ async function accept(service, deviceId, kind, input, key = randomUUID(), fields
   return service.submit({ deviceId, kind, input, ...fields }, actor, key);
 }
 
+function tapInput(state) {
+  state.controls = [{ id: 'target', role: 'Button', labels: ['OK'], enabled: true, focused: false,
+    editable: false, secret: false, bounds: { x: 20, y: 10, width: 60, height: 25 } }];
+  return { step: { action: 'tap', id: 'target' } };
+}
+
 test('advanced manual steps require a full observation and reject stale controls', async t => {
   const { service, state, id } = await fixture(t);
   const run = async (kind, input) => waitForRun(service, (await accept(service, id, kind, input)).id);
@@ -182,7 +186,7 @@ test('advanced manual steps require a full observation and reject stale controls
   assert.equal(state.taps, 1);
 });
 
-test('capture and ordinary gestures never dismiss a lock, preparation and replay verify readiness', async t => {
+test('capture and ordinary gestures never dismiss a lock, explicit preparation verifies readiness', async t => {
   const { service, state, id } = await fixture(t);
   const actions = [];
   let power = 'asleep', lock = 'swipe';
@@ -210,12 +214,12 @@ test('capture and ordinary gestures never dismiss a lock, preparation and replay
   assert.deepEqual(actions, ['wake', 'swipe']);
   assert.equal(prepared.artifacts.length, 0);
   lock = 'swipe';
-  const script = { steps: [{ action: 'tap', x: .5, y: .3 }] };
-  assert.equal((await run('script', { script })).status, 'succeeded');
+  assert.equal((await run('step', prepare)).status, 'succeeded');
+  assert.equal((await run('step', tapInput(state))).status, 'succeeded');
   assert.deepEqual(actions, ['wake', 'swipe', 'swipe']);
   assert.equal(state.taps, 1);
   lock = 'authentication';
-  const paused = await run('script', { script });
+  const paused = await run('step', prepare);
   assert.equal(paused.status, 'needs_review');
   assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
   assert.equal((await run('capture', {})).result.blockedReason, 'DEVICE_AUTH_REQUIRED');
@@ -284,15 +288,10 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
 });
 
 function resumeLocal(request, reason = 'DEVICE_LOCKED') {
-  const catalog = new SkillCatalog(join(skillFixtures, 'absent'), skillFixtures);
   return {
     beginConversation: (_, { input }) => ({ id: input.conversationId, turn: 2 }),
     conversationDialogue: () => [{ user: request, reason }],
     previousCheckpoint: () => ({ request }),
-    chatSkills: (_, platform) => ({
-      discover: query => catalog.discover(platform, query),
-      resolve: item => catalog.resolve(item.id, item.version, platform, item.fingerprint, item.skillArgs),
-    }),
   };
 }
 
@@ -327,38 +326,18 @@ for (const profiles of [[], [{ id: 'mock', config: { model: 'mock', baseURL: 'ht
   });
 }
 
-for (const message of ['运行脚本「路线」', 'run script Directions', '运行 demo.directions@1']) {
-  test('a recorded handoff runs without model observations or preview artifacts via ' + message, async t => {
-    const item = { id: message.includes('@') ? 'demo.directions' : 'script:' + randomUUID(),
-      version: 1, title: 'Directions', platforms: ['android'] };
-    const { service, id, state } = await fixture(t, {
-      profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
-      resources: {
-        beginConversation: () => ({ id: randomUUID(), turn: 1 }),
-        chatSkills: () => ({
-          discover: async query => { assert.equal(query, message); return [item]; },
-          resolve: async () => ({ steps: [{ action: 'handoffText', appName: 'example.maps', label: '搜索' }] }),
-        }),
-      },
-    });
-    let value = '';
-    state.controls = () => [{
-      id: 'field', role: 'TextInput', editable: true, enabled: true, secret: false,
-      bounds: { x: 0, y: 10, width: 90, height: 40 }, focused: state.app === 'com.example',
-      labels: [state.app === 'com.example' ? '正文' : '搜索'], value: state.app === 'com.example' ? '仅本机' : value,
-    }];
-    state.action = async () => { value = '仅本机'; };
-    const run = await waitForRun(service, (await accept(service, id, 'chat', { message, record: false },
-      randomUUID(), { preview: true })).id);
-    assert.equal(run.status, 'succeeded', run.reason);
-    assert.equal(run.result.modelCalls, 0);
-    assert.equal(run.artifacts.length, 0);
-    assert.equal(run.result.frame, undefined);
-    assert.equal(JSON.stringify(run).includes('仅本机'), false);
-    assert.equal(state.app, 'example.maps');
-    assert.equal(state.taps, 1);
+test('retired local commands never reach the model, a queued job or the phone', async t => {
+  const { service, id, state, db } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources: { beginConversation: () => assert.fail('unexpected conversation') },
   });
-}
+  for (const message of ['运行脚本「路线」', 'run script Directions', '运行 demo.directions@1',
+    'run demo.route@7 {"secret":"private"}', 'run demo.route@7 and check', 'script:' + randomUUID()]) {
+    await assert.rejects(accept(service, id, 'chat', { message }), { code: 'UNSUPPORTED_COMMAND' });
+  }
+  assert.equal(state.opens, 0);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM service_runs').get().n, 0);
+});
 
 test('an unlock reply restores the local popup guard only for a host-reported lock', async t => {
   const resources = resumeLocal('关闭弹窗', 'DEVICE_AUTH_REQUIRED');
@@ -377,6 +356,68 @@ test('an unlock reply restores the local popup guard only for a host-reported lo
   Object.assign(resources, resumeLocal('帮我看天气'));
   await assert.rejects(accept(service, id, 'chat', input), /MODEL_PROFILE_UNAVAILABLE/);
   assert.equal(state.taps, 1);
+});
+
+test('only a safely checkpointed chat timeout offers automatic continuation', async t => {
+  let saved;
+  const resources = { beginConversation: () => ({ id: randomUUID(), turn: 1 }) };
+  const { service, id, state } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources,
+  });
+  t.mock.method(globalThis, 'fetch', async () => assert.fail('no model call expected'));
+  // Interrupt the first observation after the checkpoint. No wall-clock
+  // races or actual phone commands are needed to exercise terminal results.
+  async function interrupt(code, message = 'Read the article title') {
+    saved = undefined;
+    state.controls = () => {
+      if (code === 'CANCELLED') service.cancelRun(saved.run);
+      throw Error(code);
+    };
+    const submitted = await accept(service, id, 'chat', { message, record: false });
+    return waitForRun(service, submitted.id);
+  }
+  const missing = await interrupt('TIME_BUDGET');
+  assert.equal(missing.reason, 'TIME_BUDGET');
+  assert.equal(saved, undefined);
+  assert.equal(missing.result.autoContinuable, undefined);
+  resources.checkpoint = (_chat, run, value) => { saved = { run, review: value.review }; };
+  const ordinary = await interrupt('TIME_BUDGET');
+  assert.equal(ordinary.status, 'needs_review');
+  assert.equal(ordinary.reason, 'TIME_BUDGET');
+  assert.equal(ordinary.result.replyRequested, false);
+  assert.equal(ordinary.result.autoContinuable, true);
+  assert.equal(saved.review, false);
+
+  const local = await interrupt('TIME_BUDGET', '关闭弹窗');
+  assert.equal(local.reason, 'TIME_BUDGET');
+  assert.equal(saved.review, true);
+  assert.equal(local.result.autoContinuable, undefined);
+  const destructive = await interrupt('TIME_BUDGET', 'Delete the latest message');
+  assert.equal(destructive.reason, 'TIME_BUDGET');
+  assert.equal(destructive.result.autoContinuable, undefined);
+  const locked = await interrupt('DEVICE_LOCKED');
+  assert.equal(locked.result.replyRequested, true);
+  assert.equal(locked.result.autoContinuable, undefined);
+  const unknown = await interrupt('ACTION_OUTCOME_UNKNOWN');
+  assert.equal(unknown.reason, 'ACTION_OUTCOME_UNKNOWN');
+  assert.equal(unknown.result?.autoContinuable, undefined);
+  const cancelled = await interrupt('CANCELLED');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.result?.autoContinuable, undefined);
+
+  state.onClose = () => service.cancelRun(saved.run);
+  const late = await interrupt('TIME_BUDGET');
+  assert.equal(late.status, 'cancelled');
+  assert.equal(late.result.answer, ordinary.result.answer);
+  assert.equal(late.result.autoContinuable, undefined);
+  state.onClose = () => { throw Error('driver failed to close'); };
+  const cleanup = await interrupt('TIME_BUDGET');
+  assert.equal(cleanup.reason, 'TIME_BUDGET');
+  assert.equal(cleanup.cleanupError, 'DEVICE_SESSION_CLOSE_FAILED');
+  assert.equal(cleanup.result.answer, ordinary.result.answer);
+  assert.equal(cleanup.result.autoContinuable, undefined);
+  assert.equal(state.taps, 0);
 });
 
 test('a previewed chat can sleep during inference and finish in the same run with only the requested action recorded', async t => {
@@ -524,13 +565,13 @@ test('capture observations, raw artifacts, idempotency and transport changes sha
 
 test('ambiguous dispatch gates device writes until a matching, fresh capture is acknowledged', async (t) => {
   const { service, id, state } = await fixture(t);
-  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
+  const input = tapInput(state);
   state.action = async () => { throw Error('lost receipt'); };
-  const first = await accept(service, id, 'script', { script });
+  const first = await accept(service, id, 'step', input);
   assert.equal((await waitForRun(service, first.id)).reason, 'ACTION_OUTCOME_UNKNOWN');
   const [marker] = service.listPendingActions(id);
   assert.equal(marker.runId, first.id);
-  await assert.rejects(accept(service, id, 'script', { script }), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+  await assert.rejects(accept(service, id, 'step', input), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
 
   await assert.rejects(service.acknowledgeAction(id, marker.id, {
     observationId: randomUUID(), outcome: 'accepted_current_state',
@@ -556,21 +597,21 @@ test('ambiguous dispatch gates device writes until a matching, fresh capture is 
   assert.deepEqual(service.listPendingActions(id), []);
 
   state.action = async () => {};
-  const second = await accept(service, id, 'script', { script });
+  const second = await accept(service, id, 'step', tapInput(state));
   assert.equal((await waitForRun(service, second.id)).status, 'succeeded');
   assert.equal(state.taps, 2);
 });
 
 test('a definite driver rejection reports the failure without blocking a new run', async (t) => {
   const { service, id, state } = await fixture(t);
-  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
+  const input = tapInput(state);
   state.action = async () => { throw new ActionRejected('STALE_OBSERVATION'); };
-  const rejected = await accept(service, id, 'script', { script });
+  const rejected = await accept(service, id, 'step', input);
   assert.equal((await waitForRun(service, rejected.id)).reason, 'STALE_OBSERVATION');
   assert.deepEqual(service.listPendingActions(id), []);
 
   state.action = async () => {};
-  const retried = await accept(service, id, 'script', { script });
+  const retried = await accept(service, id, 'step', input);
   assert.equal((await waitForRun(service, retried.id)).status, 'succeeded');
 });
 
@@ -580,9 +621,7 @@ for (const interrupt of ['cancel', 'timeout']) {
     const gate = Promise.withResolvers();
     const scanning = Promise.withResolvers();
     state.onScan = () => { scanning.resolve(); return gate.promise; };
-    const { id: run } = await accept(service, id, 'script', {
-      script: { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] },
-    }, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    const { id: run } = await accept(service, id, 'step', tapInput(state), randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
     await scanning.promise;
     if (interrupt === 'cancel') {
       service.cancelRun(run);
@@ -605,9 +644,7 @@ test('cancellation while waiting on an external device lock prevents driver open
   const scanning = Promise.withResolvers();
   state.onScan = () => scanning.resolve();
   await withDevice({ platform: 'android', id: state.alias }, randomUUID(), async () => {
-    const { id: run } = await accept(service, id, 'script', {
-      script: { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] },
-    }, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    const { id: run } = await accept(service, id, 'step', tapInput(state), randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
     await scanning.promise;
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(service.cancelRun(run).status, 'cancelled');
@@ -622,9 +659,7 @@ test('a transport reassigned to another phone while waiting for a lock cannot re
   const scanned = Promise.withResolvers();
   state.onScan = () => scanned.resolve();
   const run = await withDevice({ platform: 'android', id: state.alias }, randomUUID(), async () => {
-    const accepted = await accept(service, id, 'script', {
-      script: { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] },
-    }, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    const accepted = await accept(service, id, 'step', tapInput(state), randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
     await scanned.promise;
     await new Promise(resolve => setImmediate(resolve));
     state.hardwareKey = 'another-phone';
@@ -644,12 +679,12 @@ test('a cancellation waits for driver acknowledgement and a queued cancellation 
     dispatched.resolve();
     await gate.promise;
   };
-  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
-  const running = await accept(service, id, 'script', { script });
+  const input = tapInput(state);
+  const running = await accept(service, id, 'step', input);
   await dispatched.promise;
   t.after(() => gate.resolve());
-  await assert.rejects(accept(service, id, 'script', { script }), { code: 'DEVICE_BUSY' });
-  const queued = await accept(service, id, 'script', { script }, randomUUID(), { onBusy: 'queue', startWithinMs: 2000 });
+  await assert.rejects(accept(service, id, 'step', input), { code: 'DEVICE_BUSY' });
+  const queued = await accept(service, id, 'step', input, randomUUID(), { onBusy: 'queue', startWithinMs: 2000 });
   assert.equal(service.cancelRun(queued.id).status, 'cancelled');
   assert.equal(service.cancelRun(running.id).status, 'cancelling');
   await sleep(10);
@@ -667,8 +702,8 @@ test('cancelling an in-flight write preserves a lost receipt and blocks later wr
     await ack.promise;
     throw Error('TRANSPORT_DISCONNECTED');
   };
-  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }, { action: 'tap', x: 0.6, y: 0.5 }] };
-  const run = await accept(service, id, 'script', { script });
+  const input = tapInput(state);
+  const run = await accept(service, id, 'step', input);
   await dispatched.promise;
   const cancelling = service.cancelRun(run.id);
   ack.resolve();
@@ -676,14 +711,37 @@ test('cancelling an in-flight write preserves a lost receipt and blocks later wr
   assert.equal((await waitForRun(service, run.id)).reason, 'ACTION_OUTCOME_UNKNOWN');
   assert.equal(state.taps, 1);
   assert.equal(service.listPendingActions(id).length, 1);
-  await assert.rejects(accept(service, id, 'script', { script }), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+  await assert.rejects(accept(service, id, 'step', input), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+});
+
+test('restart retires obsolete queued and claimed jobs before opening any device', async t => {
+  const context = await fixture(t);
+  const { id, state, db } = context;
+  await context.service.close();
+  const ids = [];
+  for (const status of ['queued', 'starting', 'running']) {
+    const runId = randomUUID();
+    ids.push(runId);
+    db.prepare(`INSERT INTO service_runs(id,owner,deviceId,kind,status,principal,request,job,createdAt,queueUntil)
+      VALUES(?,?,?,'script',?,?,?, '{}', ?, ?)`).run(runId, actor.subject, id, status, JSON.stringify(actor),
+      JSON.stringify({ deviceId: id, kind: 'script', input: {} }), new Date().toISOString(), Date.now() + 60000);
+  }
+  const service = await context.restart();
+  for (const runId of ids) {
+    const row = db.prepare('SELECT status, reason FROM service_runs WHERE id=?').get(runId);
+    assert.equal(row.status, 'failed');
+    assert.equal(row.reason, 'UNSUPPORTED_COMMAND');
+    assert.throws(() => service.getRun(runId), { code: 'UNKNOWN_RUN' });
+  }
+  assert.equal(state.opens, 0);
+  assert.equal(state.taps, 0);
 });
 
 test('restart preserves completed records and fails claimed work without repeating actions', async (t) => {
   const context = await fixture(t);
   const { id, state, db } = context;
-  const script = { steps: [{ action: 'tap', x: 0.3, y: 0.5 }] };
-  const accepted = await accept(context.service, id, 'script', { script });
+  const input = tapInput(state);
+  const accepted = await accept(context.service, id, 'step', input);
   assert.equal((await waitForRun(context.service, accepted.id)).status, 'succeeded');
   await context.service.close();
   // Simulate a durable claim surviving abrupt process termination.

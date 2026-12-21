@@ -4,7 +4,6 @@ import sharp from 'sharp';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { inspectFrame } from '../../../dist/ai/conversation/perception.js';
 import { imageTarget, navigationAnchor } from '../../../dist/perception/image/matching.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 
 const signal = new AbortController().signal;
 const identity = 'android:phone';
@@ -52,7 +51,7 @@ function phone() {
   return { device, actions, recognize: async () => texts[page].map(line) };
 }
 
-for (const images of [true, false]) test('opaque chat uses a rematched icon, two bulk writes and portable replay, vision=' + images, async () => {
+for (const images of [true, false]) test('opaque chat uses a rematched icon, two bulk writes and a demonstration, vision=' + images, async () => {
   const live = phone();
   const steps = [];
   const decide = async (messages, tools, _deadline, count) => {
@@ -89,12 +88,6 @@ for (const images of [true, false]) test('opaque chat uses a rematched icon, two
     'tapImage', 'inputFocused', 'tapScreenText', 'focusEditor', 'inputFocused', 'tapScreenText', 'checkScreenText',
   ]);
   assert.ok(!JSON.stringify(steps).includes('volatile-token'));
-  const replay = phone();
-  const portable = steps.map(({ inApp, ...command }) => ({ inApp, command }));
-  const script = await compileScript({ schemaVersion: 2, platform: 'android', steps: portable }, 'android');
-  const run = await executeRound(replay.device, identity, { script, recognizeText: replay.recognize }, signal);
-  assert.equal(run.status, 'succeeded', run.reason);
-  assert.deepEqual(replay.actions, live.actions);
 });
 
 test('OCR reuses a single frame on vision fallback and respects disabled image sharing', async () => {

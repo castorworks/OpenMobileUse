@@ -7,7 +7,7 @@ import { renderButtons } from '../../desktop/renderer/components/buttons.mjs';
 import { createHistory } from '../../desktop/renderer/chat/history.mjs';
 import { bindComposer } from '../../desktop/renderer/chat/composer.mjs';
 import { translatePage } from '../../desktop/renderer/i18n/index.mjs';
-import { canAct } from '../../desktop/renderer/devices/access.mjs';
+import { canAct, deviceBadge, preparation } from '../../desktop/renderer/devices/access.mjs';
 import { createDevices } from '../../desktop/renderer/devices/list.mjs';
 import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
 import { bindManualControls } from '../../desktop/renderer/devices/manual.mjs';
@@ -15,7 +15,71 @@ import { ApiError } from '../../dist/api/client.js';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
 import { formatFrame } from '../../desktop/main/workbench/preview.mjs';
 
-const record = { id: 'run', mode: 'script', started: '2026-01-01', status: 'running', lastEventId: 2 };
+const record = { id: 'run', mode: 'agent', started: '2026-01-01', status: 'running', lastEventId: 2 };
+
+test('sidebar samples reflect lock changes without authorizing gestures or clearing sensitive screens', () => {
+  const s = { blockedReason: 'DEVICE_LOCKED', frame: { screenState: { lock: 'swipe', power: 'awake' } } };
+  const badge = (lock, power = 'awake') => deviceBadge({ available: true, screenState: { lock, power } }, s);
+  assert.deepEqual(badge('swipe'), ['warning', 'Swipe to unlock']);
+  assert.deepEqual(badge('authentication'), ['warning', 'Verify on phone']);
+  assert.deepEqual(badge('unlocked', 'asleep'), ['warning', 'Screen off']);
+  assert.deepEqual(badge('unlocked'), ['ready', 'Ready']);
+  assert.equal(s.frame.screenState.lock, 'swipe');
+  s.blockedReason = 'SENSITIVE_OR_BLOCKED_SCREEN';
+  assert.deepEqual(badge('unlocked'), ['warning', 'View only']);
+  assert.equal(preparation(s), undefined);
+});
+
+test('device polling serializes reads, drops stale results and stops while hidden', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = Object.assign(new EventTarget(), { defaultView: new EventTarget(), hidden: false });
+  const phone = { id: 'phone', available: true, platform: 'android', state: 'available' };
+  const offline = { ...phone, available: false, state: 'offline' };
+  const slow = Promise.withResolvers();
+  let polls = 0;
+  const ui = createSession({
+    devices(mode) {
+      if (!mode) return Promise.resolve({ devices: [phone], supportsMonitor: true });
+      return ++polls === 1 ? slow.promise : Promise.resolve({ devices: [offline] });
+    },
+  }, () => ({ dataset: {} }));
+  ui.model = { connectionStatus: 'online' };
+  ui.selected = phone.id;
+  ui.devices = [phone];
+  ui.state().frame = { observationId: 'old' };
+  const render = t.mock.fn();
+  const list = createDevices(ui, {
+    status: createStatus(ui), render, markFrame(id, value) { ui.state(id).frame = value; },
+  });
+  const tick = async ms => {
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  list.watch(page);
+  await tick(1000);
+  await tick(10000);
+  assert.equal(polls, 1);
+  await list.scan();
+  slow.resolve({ devices: [offline] });
+  await tick(0);
+  assert.equal(ui.devices[0].available, true);
+  page.hidden = true;
+  page.dispatchEvent(new Event('visibilitychange'));
+  await tick(10000);
+  assert.equal(polls, 1);
+  page.hidden = false;
+  page.dispatchEvent(new Event('visibilitychange'));
+  await tick(0);
+  assert.equal(ui.devices[0].available, false);
+  assert.equal(ui.state().frame, null);
+  assert.equal(ui.selected, phone.id);
+  await tick(1100);
+  assert.equal(render.mock.callCount(), 2);
+  assert.equal(polls, 3);
+  page.defaultView.dispatchEvent(new Event('pagehide'));
+  await tick(10000);
+  assert.equal(polls, 3);
+});
 
 // Use the real event handler and button logic with the expensive painting stubbed out.
 function desktop(history, runDetails, action, api = {}) {
@@ -49,7 +113,6 @@ function desktop(history, runDetails, action, api = {}) {
       clearTimeout(ui.state().expiryTimer);
     },
     switchTo(id) { ui.devices.push({ ...ui.devices[0], id }); ui.selected = id; render(); },
-    scripts() { ui.workspaceMode = 'script'; render(); },
     load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
   };
 }
@@ -121,7 +184,7 @@ test('a focused unnamed editor can be selected for manual input without authoriz
   assert.deepEqual(actions[0].slice(0, 3), ['phone', { action: 'input', role: 'TextInput', text: '羊肉粉' }, 'current']);
 });
 
-test('The composer forwards exact workflow requests without a model and still requires the service token', async t => {
+test('The composer forwards task text using the default model and still requires the service token', async t => {
   const submitted = [];
   let settings = 0;
   const bench = new Workbench(() => {}, {
@@ -134,7 +197,7 @@ test('The composer forwards exact workflow requests without a model and still re
     start: (...args) => bench.start(...args), showModel() { settings++; },
   });
   ui.configure(bench.config());
-  const commands = ['运行 omu.open-settings@1', 'run demo.search@1 {"query":"cats"}'];
+  const commands = ['打开设置', 'Search for cats'];
   for (const command of commands) {
     ui.button('prompt').value = command;
     ui.button('prompt').oninput();
@@ -342,7 +405,7 @@ test('An unknown outcome requires a displayed stable frame and an explicit decis
   assert.equal(ui.canAct(), true);
 });
 
-test('A delayed history response cannot undo a terminal event or remove the script result', async () => {
+test('A delayed history response cannot undo a terminal event or remove the agent result', async () => {
   const delayed = Promise.withResolvers();
   const ui = desktop(() => delayed.promise);
   const selecting = ui.select();
@@ -389,7 +452,7 @@ test('An unrecoverable watcher failure leaves no phantom run, even during histor
   const api = { async json() { throw new ApiError('FORBIDDEN', 403); } };
   const bench = new Workbench(ui.emit, { api });
   t.after(() => bench.shutdown());
-  bench.watch(api, bench.context().signal, { ...record, kind: 'script', deviceId: 'phone' });
+  bench.watch(api, bench.context().signal, { ...record, kind: 'agent', deviceId: 'phone' });
   await bench.watchers.get(record.id).done;
   delayed.resolve({ current: record, history: [] });
   await selecting;
@@ -427,7 +490,7 @@ test('Locked and protected screens remain readable while writes are disabled unt
   assert.equal(ui.button('refresh').disabled, false);
 });
 
-test('Only a confirmed swipe lock or sleeping unlocked screen enables preparation, chat and scripts', async () => {
+test('Only a confirmed swipe lock or sleeping unlocked screen enables preparation and chat', async () => {
   const ready = { observationId: 'new', screenState: { power: 'awake', lock: 'unlocked' } };
   const actions = [];
   const ui = desktop(undefined, undefined, async (...args) => {
@@ -461,15 +524,11 @@ test('Only a confirmed swipe lock or sleeping unlocked screen enables preparatio
   assert.equal(ui.canAct(), true);
   assert.equal(prepare.hidden, true);
 
-  const run = { dataset: { platforms: 'harmony' } };
-  ui.button('script-list').querySelectorAll = () => [run];
-  ui.scripts();
   for (const lock of ['swipe', 'unlocked', 'authentication', 'unknown']) {
     ui.show({ ...locked, screenState: { power: 'asleep', lock } });
     const blocked = lock === 'authentication' || lock === 'unknown';
     assert.equal(ui.button('start').disabled, blocked);
     assert.equal(prepare.hidden, blocked);
-    assert.equal(run.disabled, blocked);
     assert.equal(ui.canAct(), false);
   }
   assert.equal(actions.length, 1);

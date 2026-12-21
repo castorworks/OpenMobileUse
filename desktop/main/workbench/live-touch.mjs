@@ -1,4 +1,5 @@
 import { devicePath, errorCode } from './requests.mjs';
+import { canInjectText, maxTypingBytes } from '../../../dist/service/devices/live-preview.js';
 
 // Keep the frame reader independent of the input connection. A slow HTTP
 // write only replaces intermediate MOVE samples, never a DOWN or UP.
@@ -11,7 +12,7 @@ export class LiveTouch {
 
   constructor(api, device, signal, disconnect) {
     this.api = api;
-    this.path = devicePath(device) + '/preview/touch';
+    this.path = devicePath(device) + '/preview';
     this.signal = signal;
     this.disconnect = disconnect;
   }
@@ -26,7 +27,7 @@ export class LiveTouch {
     }
   }
 
-  push(reference, { gestureId, phase, x, y, conversationId, revision }) {
+  push(reference, { gestureId, phase, x, y, conversationId, revision, recordSkill }) {
     if (!this.enabled || this.signal.aborted) throw Error('NATIVE_TOUCH_UNAVAILABLE');
     const body = { ...reference, gestureId, phase, x, y };
     // If DOWN never left this process, cancellation can drop the whole
@@ -48,12 +49,29 @@ export class LiveTouch {
       last.body = body;
       return last.result.promise;
     }
-    if (this.pending.length >= 32) {
+    return this.enqueue(body, { recordSkill: phase === 'down' && recordSkill });
+  }
+
+  enqueue(body, { recordSkill, checkText }) {
+    // Batch only directly injectable text. Mixing it with an IME commit
+    // would also put the surrounding keystrokes on the phone clipboard.
+    const last = this.pending.at(-1);
+    if (body.action === 'type' && last?.body.action === 'type' &&
+        canInjectText(last.body.text) && canInjectText(body.text) &&
+        last.body.width === body.width && last.body.height === body.height &&
+        last.body.text.length + body.text.length <= maxTypingBytes) {
+      last.body.text += body.text;
+      last.body.frame = body.frame;
+      return last.result.promise;
+    }
+    // Leave room for a burst of complete contacts behind a delayed reply.
+    // The age check in drain still rejects stale DOWN events.
+    if (this.pending.length >= 128) {
       this.disconnect();
       throw Error('DEVICE_BUSY');
     }
     const result = Promise.withResolvers();
-    this.pending.push({ body, result, time: performance.now() });
+    this.pending.push({ body, result, time: performance.now(), recordSkill, checkText, priorFailure: this.failedGesture });
     void this.drain();
     return result.promise;
   }
@@ -63,7 +81,24 @@ export class LiveTouch {
     this.sending = true;
     try {
       while (this.pending.length) {
-        const { body, result, time } = this.pending.shift();
+        const { body, result, time, recordSkill, checkText, priorFailure } = this.pending.shift();
+        // Text immediately after clicking a field must follow the UP.
+        if (checkText) {
+          try {
+            checkText();
+            if (this.failedGesture !== priorFailure || performance.now() - time > 500) throw Error('STALE_OBSERVATION');
+            body.sequence = ++this.sequence;
+            const route = body.action === 'type' || body.action === 'key' ? '/keyboard' : '/clipboard';
+            result.resolve(await this.api.json(this.path + route, {
+              method: 'POST', body, signal: this.signal, timeoutMs: 4000,
+            }));
+          } catch (error) {
+            // Never submit a queued Enter after an earlier character failed.
+            result.reject(Error(errorCode(error)));
+            while (this.pending[0]?.checkText) this.pending.shift().result.reject(Error(errorCode(error)));
+          }
+          continue;
+        }
         if (!this.enabled || this.signal.aborted || this.failedGesture === body.gestureId) {
           if (this.failedGesture === body.gestureId) result.resolve({});
           else result.reject(Error('NATIVE_TOUCH_UNAVAILABLE'));
@@ -84,7 +119,8 @@ export class LiveTouch {
         try {
           // Reusing the HTTP connection keeps TLS setup off the move path.
           // A lost response must never cause an automatic retry.
-          const reply = await this.api.json(this.path, {
+          const reply = await this.api.json(this.path + '/touch', {
+            ...(recordSkill && { headers: { 'X-OMU-Record-Skill': '1' } }),
             method: 'POST', body, signal: AbortSignal.any([this.signal, AbortSignal.timeout(2000)]),
           });
           if (reply.recorded && reply.chatId === this.recording?.id)

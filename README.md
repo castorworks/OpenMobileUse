@@ -2,14 +2,14 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Operate authorized phones using natural language. The AI takes one action at a time and checks the resulting screen until it can verify completion or needs more information. Turn confirmed actions into a [portable skill](docs/desktop.md#skill-studio) that external clients can run through the OpenMobileUse API.
+Operate authorized phones using natural language. The model observes the current screen, chooses one action and checks the result. Teach it a [skill](docs/desktop.md#skill-studio) by demonstrating a task and reviewing the resulting `SKILL.md`.
 
-**Action permissions**  Conversations and skills can tap Send, Delete, Pay and other buttons without a second confirmation in the workbench. Recorded steps can repeat these actions on replay. Review skill steps before running them. Unlock the phone, sign in and enter sensitive information on the device.
+**Action permissions**  Chat and manual controls can tap Send, Delete, Pay and other buttons without a second confirmation in the workbench. Check the target and request carefully. Unlock the phone, sign in and enter sensitive information on the device.
 
-Run `omu serve` on the host connected to your phone. The service manages devices, runs, conversations, scripts, and screenshots. All clients use the same API.
+Run `omu serve` on the host connected to your phone. The service manages devices, runs, conversations, skills, and screenshots. All clients use the same API.
 
-- **Desktop workbench** — An Electron app for chat, phone previews, manual controls, and skill creation.
-- **CLI** — `node dist/cli.js` runs free-form chat, single-step commands, JSON scripts, and predefined agent tasks. It returns results as JSON.
+- **Desktop workbench** — An Electron app for chat, phone previews, manual controls and teaching skills by example.
+- **CLI** — `node dist/cli.js` manages skills and runs free-form chat, single-step commands, and predefined agent tasks. It returns results as JSON.
 - **HTTP API** — Automations and external apps can connect to the device host over authenticated HTTPS. [API design](docs/api-design.md) · [OpenAPI contract](docs/openapi.yaml)
 
 ## Platform support
@@ -29,7 +29,7 @@ Run `omu serve` on the host connected to your phone. The service manages devices
 
 Chat reads native controls first. When these are insufficient, it can recognize text locally and match common icons such as Search and Back on the current screen. It uses successful conversation recordings for the same user, device and app. Deleting the history removes those suggestions. When model vision is enabled, chat can send a screenshot if local evidence is insufficient or a visual check is requested. With vision off, local captures still supply recognized text to the model.
 
-When an Android app exposes no usable controls, the system layout can identify a single editor. After checking focus, the driver temporarily uses the Appium keyboard to insert a whole string at the cursor, including Chinese and English. It neither clears the field nor presses Enter. Recordings include the entered text. Replay checks the app, window, field and cursor again and avoids retrying an unverified write.
+When an Android app exposes no usable controls, the system layout can identify a single editor. After checking focus, the driver temporarily uses the Appium keyboard to insert a whole string at the cursor, including Chinese and English. It neither clears the field nor presses Enter. Recordings include the entered text. Avoid sharing a recording that contains private values.
 
 ## Quick start
 
@@ -51,8 +51,8 @@ Choose **Workbench settings → Display language** to switch between English and
 
 - [Installation and device setup](docs/setup.md) covers setup from source or a package and connecting HarmonyOS, iPhone, and Android devices.
 - [Desktop workbench](docs/desktop.md) covers conversations, image recognition, skill creation, and settings.
-- [CLI](docs/cli.md) covers single-step commands, scripts, agent tasks, and diagnostics.
-- [Device and workflow skills](docs/skills.md) covers screen preparation, running portable files and installing a versioned skill.
+- [CLI](docs/cli.md) covers single-step commands, skills, agent tasks, and diagnostics.
+- [Skills](docs/skills.md) explains how to write and review a guide and how the model consults it during a chat.
 - [Phone task evaluation](docs/task-eval.md) shows how to check a task list offline and measure outcomes on a test phone.
 - [Standalone service and HTTP API](docs/api-design.md) covers integration, access control, and the run contract.
 - [Architecture and project layout](docs/architecture.md) explains where to make changes and how to verify them.
@@ -61,4 +61,4 @@ See [AGENTS.md](AGENTS.md) for repository development conventions.
 
 ## License
 
-[MIT](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)

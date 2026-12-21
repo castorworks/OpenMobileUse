@@ -6,6 +6,7 @@ import { commentCloseTarget, commentVideo, type CommentVideo } from '../../featu
 import { nodeXPath, xmlControls } from '../../perception/layout/native.js';
 import { androidFocusedInput } from '../android/focused-input.js';
 import { AndroidAdapter, androidCapabilities } from '../android/adapter.js';
+import { AndroidHierarchy } from '../android/visual.js';
 import { androidTitle, classifyAndroidSettings } from '../android/settings.js';
 import { androidTapURL, closeCommentPanel } from '../android/tap.js';
 import { IOSAdapter, iosCapabilities } from '../ios/adapter.js';
@@ -32,7 +33,7 @@ export class WebDriver implements Device, StepDevice {
   commentOrigin?: CommentVideo;
   readonly focusedInput?: StepDevice['focusedInput'];
 
-  private constructor(private readonly session: AppiumSession) {
+  private constructor(private readonly session: AppiumSession, private readonly hierarchy = new AndroidHierarchy()) {
     this.platform = session.platform;
     this.id = session.id;
     this.sessionId = session.sessionId;
@@ -62,7 +63,7 @@ export class WebDriver implements Device, StepDevice {
     const capabilities = platform === 'ios'
       ? iosCapabilities(mode, options)
       : androidCapabilities(options, legacyIdleTimeoutMs);
-    return new WebDriver(await AppiumSession.open(platform, id, dispatch, mode, options, capabilities));
+    return new WebDriver(await AppiumSession.open(platform, id, dispatch, mode, options, capabilities), options.androidHierarchy);
   }
 
   static closeSession(endpoint: string, sessionId: string) {
@@ -70,7 +71,11 @@ export class WebDriver implements Device, StepDevice {
   }
 
   withDispatch(dispatch: Dispatch) {
-    return new WebDriver(this.session.withDispatch(dispatch));
+    return new WebDriver(this.session.withDispatch(dispatch), this.hierarchy);
+  }
+
+  deferHierarchyRetry() {
+    if (this.platform === 'android') this.hierarchy.deferRetry(this.id);
   }
 
   private screenShell(...args: string[]) {
@@ -141,14 +146,15 @@ export class WebDriver implements Device, StepDevice {
     return view;
   }
 
-  private async readSnapshot(): Promise<View> {
+  private async rotation() {
+    const current = await request<{ z: number } | null>(this.session.url + '/rotation', 'GET');
+    if (!current || !Number.isFinite(current.z)) throw new Error('DISPLAY_ROTATION_UNAVAILABLE');
+    return current.z;
+  }
+
+  private async describeWindow(): Promise<View> {
     const app = await this.foregroundApp();
-    const rotation = async () => {
-      const current = await request<{ z: number } | null>(this.session.url + '/rotation', 'GET');
-      if (!current || !Number.isFinite(current.z)) throw new Error('DISPLAY_ROTATION_UNAVAILABLE');
-      return current.z;
-    };
-    const angle = await rotation();
+    const angle = await this.rotation();
     const rect = await request<{ width: number; height: number } | null>(
       this.session.url + '/window/rect',
       'GET',
@@ -162,21 +168,25 @@ export class WebDriver implements Device, StepDevice {
     )
       throw new Error('DISPLAY_GEOMETRY_UNAVAILABLE');
     const { width, height } = rect;
+    const window = this.platform === 'android' ? await this.session.mobile<string>('getCurrentActivity') : app;
+    return { app, window, width, height, rotation: angle, controls: [], layout: null };
+  }
+
+  private async readSnapshot(): Promise<View> {
+    if (this.adapter instanceof AndroidAdapter) {
+      return this.hierarchy.read(this.adapter, () => this.describeWindow(), async view => {
+        if (view.app !== await this.foregroundApp() || view.rotation !== await this.rotation() ||
+            view.window !== await this.session.mobile<string>('getCurrentActivity')) throw Error('STALE_OBSERVATION');
+      });
+    }
+    const view = await this.describeWindow();
+    const { app, width, height } = view;
     const layout = await request<string>(this.session.url + '/source', 'GET');
-    if (app !== (await this.foregroundApp()) || angle !== (await rotation()))
+    if (app !== (await this.foregroundApp()) || view.rotation !== (await this.rotation()))
       throw new Error('STALE_OBSERVATION');
     const controls = xmlControls(this.platform, layout, app, width, height);
-    if (this.adapter instanceof IOSAdapter) await this.adapter.resolveFocus(controls);
-    const window = this.platform === 'android' ? await this.session.mobile<string>('getCurrentActivity') : app;
-    return {
-      app,
-      window,
-      width,
-      height,
-      rotation: angle,
-      controls,
-      layout,
-    };
+    await this.adapter.resolveFocus(controls);
+    return { ...view, controls, layout };
   }
 
   screenshot() {

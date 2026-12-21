@@ -12,7 +12,8 @@
     <link rel="stylesheet" href="renderer/styles/controls.css" />
     <link rel="stylesheet" href="renderer/styles/layout.css" />
     <link rel="stylesheet" href="renderer/styles/chat.css" />
-    <link rel="stylesheet" href="renderer/styles/scripts.css" />
+    <link rel="stylesheet" href="renderer/styles/guides.css" />
+    <link rel="stylesheet" href="renderer/styles/recorder.css" />
     <link rel="stylesheet" href="renderer/styles/devices.css" />
     <link rel="stylesheet" href="renderer/styles/dialogs.css" />
     <link rel="stylesheet" href="renderer/styles/responsive.css" />
@@ -38,8 +39,8 @@
           <button id="chat-mode" aria-current="page">
             <span class="nav-icon chat-icon" aria-hidden="true"></span><span data-i18n="chat">Chat</span>
           </button>
-          <button id="script-mode">
-            <span class="nav-icon scripts-icon" aria-hidden="true"></span><span data-i18n="scripts">Skills</span>
+          <button id="guide-mode">
+            <span class="nav-icon guides-icon" aria-hidden="true"></span><span data-i18n="guides">Skills</span>
           </button>
         </nav>
         <div class="rail-heading">
@@ -90,12 +91,11 @@
         <header class="workspace-head">
           <h1 id="workspace-title">Chat</h1>
           <button id="new-chat" class="outline" data-i18n="newChatButton">＋ New chat</button>
-          <div class="manage-actions" id="skill-actions" hidden>
-            <button id="import-skill" class="outline" data-i18n="importSkillButton">Import file</button>
-            <button id="new-skill" class="outline" data-i18n="newSkill">＋ New skill</button>
-            <button id="record-skill" class="primary" data-i18n="recordSkill">Record skill</button>
+          <div class="manage-actions" id="guide-actions" hidden>
+            <button id="import-guide" class="outline" data-i18n="guideImport">Import SKILL.md</button>
+            <button id="new-guide" class="outline" data-i18n="guideNew">＋ New skill</button>
+            <button id="record-guide" class="primary" data-i18n="guideRecord">Teach by example</button>
           </div>
-          <input id="skill-file" type="file" accept=".json,.zip,application/json,application/zip" hidden />
         </header>
         <section id="chat-panel" aria-label="Task chat" data-i18n-aria-label="taskChat">
           <div class="chat-history">
@@ -112,7 +112,7 @@
             <button class="text-button" id="rename-chat" data-i18n="renameChat">Rename</button>
             <button class="text-button" id="delete-chat" data-i18n="deleteChat">Delete</button>
             <button class="text-button" id="more-chats" data-i18n="moreChats" hidden>Load more chats</button>
-            <button class="text-button" id="open-recording" hidden>Create skill</button>
+            <button class="text-button" id="learn-chat" data-i18n="guideFromChat" hidden>Learn from chat</button>
           </div>
           <div class="chat-stream" id="chat-stream">
             <div class="chat-empty" id="chat-empty">
@@ -128,6 +128,7 @@
               <span id="resume-hint" class="hint"></span>
               <button class="outline" id="chat-resume" aria-describedby="resume-hint" data-i18n="resumeTask">Continue task</button>
             </div>
+            <button id="guide-chip" class="text-button" data-i18n-title="guideDetach" hidden></button>
             <label for="prompt" class="sr-only" data-i18n="promptLabel">Send a task or follow-up</label>
             <textarea id="prompt" rows="2" maxlength="2000" placeholder="Enter a task or follow-up…"></textarea>
             <div class="compose-foot">
@@ -137,23 +138,17 @@
               <button class="stop" id="chat-stop" hidden>Stop</button>
             </div>
           </div>
-          <p class="hint recording-note" data-i18n="recordingNote">AI can read controls, screen text and skill summaries, then run matching skills. Turn confirmed actions into a skill.</p>
+          <p class="hint recording-note" data-i18n="recordingNote">The model can consult relevant skills while working on your task.</p>
         </section>
-        <section id="script-panel" aria-label="Skills" data-i18n-aria-label="scriptLibrary" hidden>
-          <label for="script-search" class="sr-only" data-i18n="searchScripts">Search by name, skill ID or version</label>
-          <input type="search" id="script-search" placeholder="Search by name, skill ID or version" data-i18n-placeholder="searchScripts" />
-          <div class="skill-filters">
-            <div class="seg" role="group" aria-label="Skill source" data-i18n-aria-label="skillSource">
-              <button id="skills-mine" aria-pressed="true" data-i18n="skillMine">This window</button>
-              <button id="skills-installed" aria-pressed="false" data-i18n="skillInstalled">Installed</button>
-            </div>
-          </div>
-          <p class="hint" id="skill-note" hidden></p>
-          <p class="hint" id="script-target"></p>
-          <div id="script-list"></div>
-          <p class="muted" role="status" id="script-feedback"></p>
+        <section id="guide-panel" data-i18n-aria-label="guideLibrary" hidden>
+          <input type="search" id="guide-search" data-i18n-placeholder="guideSearch" data-i18n-aria-label="guideSearch" />
+          <p class="hint" data-i18n="guideUsage">Skills provide guidance for chat. The model chooses actions based on the current screen.</p>
+          <button id="guide-resume" class="outline" hidden></button>
+          <p class="muted" id="guide-feedback" role="status"></p>
+          <div id="guide-list"></div>
         </section>
-        <section id="recorder" hidden aria-label="Record skill" data-i18n-aria-label="recordSkill">
+        <section id="recorder" hidden>
+          <p id="rec-goal" hidden></p>
           <div class="rec-line">
             <strong id="rec-status"></strong><time id="rec-time">00:00</time>
             <span class="muted" id="rec-device"></span>
@@ -177,7 +172,7 @@
             <button class="outline" id="rec-check-control" data-i18n="recCheckSelected">Check control</button>
           </div>
           <form id="rec-entry" class="rec-line" autocomplete="off">
-            <select id="rec-action" aria-label="Step" data-i18n-aria-label="skillStep">
+            <select id="rec-action" aria-label="Step" data-i18n-aria-label="recAction">
               <option value="replace" data-i18n="recReplace">Replace text</option>
               <option value="append" data-i18n="recAppend">Append text</option>
               <option value="launchApp" data-i18n="recLaunch">Launch app</option>
@@ -190,28 +185,7 @@
           <div class="rec-line">
             <button id="rec-cancel" class="text-button" data-i18n="cancel">Cancel</button>
             <button id="rec-restart" class="outline" data-i18n="recRestart">Restart</button>
-            <button id="rec-finish" class="primary" data-i18n="recFinish">Finish and edit</button>
-          </div>
-        </section>
-        <section class="journal" id="script-journal" hidden>
-          <div class="section-head">
-            <button id="journal-toggle" aria-controls="journal-content" aria-expanded="false" data-i18n="runHistory">
-              Run history
-            </button>
-            <span id="run-status" class="badge">Ready to run</span>
-            <button class="stop" id="stop" hidden>Stop task</button>
-          </div>
-          <div id="journal-content" hidden>
-            <label for="history" class="sr-only" data-i18n="runHistorySelect">Past runs</label>
-            <select id="history" hidden></select>
-            <p id="result-message" class="result" role="status"></p>
-            <div id="readings" hidden>
-              <div><small data-i18n="initial">Initial</small><b>—</b></div>
-              <div><small data-i18n="reached">Reached</small><b>—</b></div>
-              <div><small data-i18n="rechecked">Rechecked</small><b>—</b></div>
-            </div>
-            <ol id="events"></ol>
-            <p id="journal-empty" class="muted" data-i18n="journalEmpty">Run a skill to see its steps and verification results.</p>
+            <button id="rec-finish" class="primary" data-i18n="guideFinish">Finish and learn</button>
           </div>
         </section>
       </main>
@@ -242,6 +216,8 @@
               <span id="point" hidden></span>
             </div>
             <canvas class="screen" id="live-screen" role="img" aria-label="Live device screen" data-i18n-aria-label="liveScreen" aria-describedby="manual-hint" hidden></canvas>
+            <textarea id="live-keyboard" tabindex="-1" rows="1" aria-label="Type on phone" data-i18n-aria-label="liveKeyboardLabel"
+              aria-describedby="manual-hint" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" hidden></textarea>
           </div>
           <div class="viewfoot">
             <span class="mini-dot"></span>
@@ -276,7 +252,7 @@
           </div>
           <label id="manual-record-label" class="checkbox" hidden>
             <input id="manual-record" type="checkbox" />
-            <span data-i18n="recordManual">Include manual steps in this skill</span>
+            <span data-i18n="recordManual">Include manual actions in this recording</span>
           </label>
           <p id="manual-hint" class="hint"></p>
         </section>
@@ -305,70 +281,38 @@
         </div>
       </form>
     </dialog>
-    <dialog id="skill-dialog" aria-labelledby="skill-title" aria-describedby="skill-target skill-privacy">
-      <h2 id="skill-title"></h2>
-      <p id="skill-target"></p>
-      <p class="hint" id="skill-privacy" data-i18n="skillPrivacy">Values are saved in run history. Leave out passwords and other secrets.</p>
-      <form id="skill-form" method="dialog" autocomplete="off">
-        <div id="skill-fields"></div>
+    <dialog id="guide-dialog" aria-labelledby="guide-heading">
+      <h2 id="guide-heading"></h2>
+      <form id="guide-form" autocomplete="off">
+        <div id="guide-teach">
+          <label for="guide-goal" data-i18n="guideGoal">What should the model learn?</label>
+          <textarea id="guide-goal" rows="3" maxlength="500" data-i18n-placeholder="guideExample"></textarea>
+          <p id="guide-source" class="hint"></p>
+          <p class="hint" data-i18n="guidePrivacy">The goal and an action summary go to the selected model. Leave out secrets.</p>
+        </div>
+        <div id="guide-review" hidden>
+          <label for="guide-markdown" data-i18n="guideReview">Review the skill before saving it for chat.</label>
+          <textarea id="guide-markdown" rows="16" spellcheck="false" maxlength="16384"></textarea>
+          <p class="hint" data-i18n="guideFormat">SKILL.md · YAML front matter with a name and description, then Markdown guidance.</p>
+        </div>
+        <p id="guide-status" role="status"></p>
         <div class="manage-actions">
-          <button type="submit" class="primary" data-i18n="run">Run</button>
-          <button type="button" id="skill-cancel" class="outline" data-i18n="cancel">Cancel</button>
+          <button id="guide-cancel" type="button" class="text-button" data-i18n="cancel">Cancel</button>
+          <button id="guide-hide" type="button" class="outline" data-i18n="guideHide" hidden>Keep draft</button>
+          <button id="guide-delete" type="button" class="text-button danger" data-i18n="guideDelete" hidden>Delete</button>
+          <button id="guide-export" type="button" class="outline" data-i18n="guideExport" hidden>Export SKILL.md</button>
+          <button id="guide-begin" type="submit" class="primary"></button>
+          <button id="guide-save" type="submit" class="primary" data-i18n="guideSave" hidden>Confirm and save</button>
         </div>
       </form>
     </dialog>
-    <dialog id="skill-studio" aria-labelledby="studio-heading">
-      <form id="studio-form" autocomplete="off">
-        <div class="studio-top">
-          <button type="button" class="dialog-close" id="studio-close" aria-label="Close" data-i18n-aria-label="close">×</button>
-          <h2 id="studio-heading" data-i18n="makeSkill">Create skill</h2>
-          <p class="hint" data-i18n="studioPrivacy">Export a portable file for the OpenMobileUse API. The service does not store the skill.</p>
-        </div>
-        <div class="studio-content">
-          <div class="studio-identity">
-            <label><span data-i18n="skillName">Skill name</span><input id="studio-name" maxlength="120" required /></label>
-            <label><span data-i18n="skillIdLabel">Skill ID</span><input id="studio-id" maxlength="64" required spellcheck="false" /></label>
-            <label><span data-i18n="skillVersionLabel">Version</span><input id="studio-version" type="number" min="1" max="2147483647" required /></label>
-          </div>
-          <label><span data-i18n="skillPurpose">When to use</span><input id="studio-purpose" maxlength="240" data-i18n-placeholder="skillPurposeHint" /></label>
-          <label><span data-i18n="skillKeywords">Keywords</span><input id="studio-keywords" data-i18n-placeholder="skillKeywordsHint" /></label>
-          <div class="studio-platforms">
-            <span data-i18n="skillPlatforms">Platforms</span>
-            <label class="checkbox"><input type="checkbox" id="studio-android" />Android</label>
-            <label class="checkbox"><input type="checkbox" id="studio-harmony" />HarmonyOS</label>
-            <label class="checkbox"><input type="checkbox" id="studio-ios" />iOS</label>
-          </div>
-          <div class="studio-controls">
-            <h3 id="studio-count"></h3>
-            <select id="studio-picker" aria-label="Step" data-i18n-aria-label="skillStep"></select>
-            <button id="studio-add" class="outline" type="button" data-i18n="addSkillStep">＋ Add step</button>
-          </div>
-          <div class="rec-line studio-tools">
-            <button type="button" class="outline" id="studio-debug" data-i18n="debugAll">Test all</button>
-            <span class="hint" id="studio-device"></span>
-          </div>
-          <div id="studio-suggestions"></div>
-          <div id="studio-steps"></div>
-          <details class="studio-api" id="studio-api">
-            <summary data-i18n="studioApi">Preview API request</summary>
-            <p class="hint" data-i18n="studioApiHint">Provide your own device ID, token and idempotency key.</p>
-            <pre id="studio-payload"></pre>
-          </details>
-          <p class="hint" data-i18n="skillLiteralHint">Check fixed values and screen checks before saving. Use parameters for text that changes.</p>
-        </div>
-        <div class="studio-bottom">
-          <span id="studio-feedback" class="hint" role="status"></span>
-          <button id="studio-next" type="button" class="outline" data-i18n="debugNext" hidden>Next step</button>
-          <button id="studio-stop" type="button" class="outline" data-i18n="stop" hidden>Stop</button>
-          <button id="studio-cancel" type="button" class="outline" data-i18n="cancel">Cancel</button>
-          <button id="studio-keep" type="button" class="outline" data-i18n="keepSkill">Keep in window</button>
-          <select id="studio-format" aria-label="Format" data-i18n-aria-label="studioFormat">
-            <option value="json" data-i18n="studioJson">API JSON</option>
-            <option value="zip" data-i18n="studioZip">Skill ZIP</option>
-          </select>
-          <button id="studio-save" type="submit" class="primary" data-i18n="saveSkill">Export</button>
-        </div>
-      </form>
+    <dialog id="guide-delete-dialog" aria-labelledby="guide-delete-heading">
+      <h2 id="guide-delete-heading" data-i18n="guideDelete">Delete skill</h2>
+      <p id="guide-delete-note"></p>
+      <div class="manage-actions">
+        <button id="guide-delete-cancel" class="outline" data-i18n="cancel">Cancel</button>
+        <button id="guide-delete-confirm" class="stop" data-i18n="confirmRemove">Confirm removal</button>
+      </div>
     </dialog>
     <dialog id="dialog" aria-labelledby="dialog-title">
       <form method="dialog"><button class="dialog-close" aria-label="Close" data-i18n-aria-label="close">×</button></form>

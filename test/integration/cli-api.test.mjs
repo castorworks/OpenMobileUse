@@ -44,42 +44,27 @@ async function fakeApi(t, handler) {
 
 const cli = (env, ...args) => exec(process.execPath, ['dist/cli.js', ...args], { env });
 
-test('CLI discovers every skill page and submits an explicit version through the normal run API', async t => {
-  const first = { id: 'demo', version: 2, title: 'Demo', platforms: ['android'] };
-  const second = { ...first, version: 1 };
-  const env = await fakeApi(t, (req, res, send, body) => {
-    if (req.url === '/api/skills') return send({ items: [first], nextCursor: 'more' });
-    if (req.url === '/api/skills?cursor=more') return send({ items: [second] });
-    if (req.url === '/api/runs') {
-      assert.deepEqual(body, { deviceId, kind: 'script', input: { skillId: 'demo', skillVersion: 2, repeat: 3 } });
-      return send(summary('script', 'queued'), 202);
-    }
-    assert.equal(req.url, runPath);
-    send({ ...summary('script', 'succeeded'), artifacts: [], result: { kind: 'script', rounds: [] } });
+test('CLI lists every page of personal guides and rejects an invalid chat reference locally', async t => {
+  const first = { id: runId, version: 1, name: 'Search contacts' };
+  const second = { id: deviceId, version: 2, name: 'Open settings' };
+  const env = await fakeApi(t, (req, _response, send) => {
+    if (req.url === '/api/guides') return send({ items: [first], nextCursor: 'more' });
+    assert.equal(req.url, '/api/guides?cursor=more');
+    send({ items: [second] });
   });
-  assert.deepEqual(JSON.parse((await cli(env, 'skills', '--json')).stdout).skills, [first, second]);
-  const run = (...args) => cli(env, 'run', '--device', deviceId, '--skill', ...args);
-  assert.equal(JSON.parse((await run('demo@2', '--repeat', '3')).stdout).status, 'succeeded');
-  for (const args of [['demo'], ['../demo@1'], ['demo@0'], ['demo@2', '--script', 'x.json']])
-    await assert.rejects(run(...args), e => e.code === 2 && e.stderr.includes('--skill'));
+  assert.deepEqual(JSON.parse((await cli(env, 'guides', '--json')).stdout).guides, [first, second]);
+  for (const ref of ['wrong', runId + '@0', runId + '@1@2'])
+    await assert.rejects(cli(env, 'chat', '--device', deviceId, '--guide', ref, '--message', 'Check settings'),
+      error => error.code === 2 && error.stderr.includes('--guide'));
 });
 
-test('CLI binds skill arguments only to pinned skills and rejects non-string values locally', async t => {
-  let runs = 0;
-  const env = await fakeApi(t, (req, _res, send, body) => {
-    if (req.url === '/api/runs') {
-      runs++;
-      assert.deepEqual(body.input, { skillId: 'demo', skillVersion: 2, skillArgs: { query: '猫咪' } });
-      return send(summary('script', 'queued'), 202);
-    }
-    send({ ...summary('script', 'succeeded'), artifacts: [], result: { kind: 'script', rounds: [] } });
-  });
-  const invoke = (...args) => cli(env, 'run', '--device', deviceId, ...args);
-  await invoke('--skill', 'demo@2', '--skill-args', JSON.stringify({ query: '猫咪' }));
-  for (const arg of ['null', '{', '[]', '{}', '{"x":42}', '{"query":" "}', '{"constructor":"cats"}'])
-    await assert.rejects(invoke('--skill', 'demo@2', '--skill-args', arg), e => e.stderr.includes('--skill-args'));
-  await assert.rejects(invoke('--skill-args', '{}'), e => e.stderr.includes('--skill-args'));
-  assert.equal(runs, 1);
+test('CLI rejects obsolete commands and non-Markdown chat output before operating a phone', async t => {
+  const env = await fakeApi(t, () => assert.fail('unexpected service request'));
+  const help = (await cli(env, '--help')).stdout;
+  assert.doesNotMatch(help, /omu (?:run|skills) |--(?:script|skill)/);
+  for (const args of [['skills'], ['run', '--device', deviceId], ['chat', '--device', deviceId, '--message', 'Open settings',
+    '--output', 'demo.json'], ['chat', '--device', deviceId, '--message', 'Open settings', '--script', 'file']])
+    await assert.rejects(cli(env, ...args), error => error.code === 2);
 });
 
 test('CLI switches help and validation messages using the argument, environment and system locale', async () => {
@@ -221,13 +206,14 @@ test('CLI discovery uses server IDs and coordinate actions carry the capture tok
   assert.equal(submissions, 1);
 });
 
-test('CLI downloads captures and builds portable skill files locally from confirmed steps', async (t) => {
+test('CLI downloads captures and drafts SKILL.md from the current conversation recording', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'omu-cli-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   let kind;
   const screenshot = Buffer.from('mock PNG bytes');
   const layout = Buffer.from('<layout />');
-  const recording = { platform: 'harmony', steps: [{ action: 'tap', label: 'Settings' }] };
+  const recording = { platform: 'harmony', steps: [{ action: 'tap', label: 'Settings', x: 0.42 }] };
+  const markdown = '---\nname: Confirm settings\ndescription: Check the phone settings page.\n---\nVerify the title.';
   const env = await fakeApi(t, (request, response, send, body) => {
     if (request.url === '/api/runs') {
       kind = body.kind;
@@ -237,7 +223,13 @@ test('CLI downloads captures and builds portable skill files locally from confir
     }
     if (request.url === runPath + '/artifacts/screen') return response.end(screenshot);
     if (request.url === runPath + '/artifacts/layout') return response.end(layout);
-    if (request.url === runPath + '/artifacts/recording') return send(recording);
+    if (request.url === '/api/conversations/' + runId + '/recording?throughTurn=1') return send(recording);
+    if (request.url === '/api/guides/learn') {
+      assert.equal(request.method, 'POST');
+      assert.deepEqual(body, { modelProfile: 'local', language: 'zh-CN', goal: 'Confirm Settings',
+        recording: { platform: 'harmony', steps: [{ action: 'tap', label: 'settings' }] } });
+      return send({ markdown });
+    }
     if (request.url.startsWith(runPath + '/events')) return send({ items: [{
       sequence: 1, type: 'run.progress', data: { name: 'Read screen', status: 'observed' },
     }], lastEventId: 1 });
@@ -252,8 +244,8 @@ test('CLI downloads captures and builds portable skill files locally from confir
     });
     send({
       ...summary(kind, 'succeeded'),
-      result: { kind, answer: 'Settings is open', confirmedStepCount: 1 },
-      artifacts: [{ kind: 'recording', mediaType: 'application/json', url: runPath + '/artifacts/recording' }],
+      result: { kind, answer: 'Settings is open', conversationId: runId, turn: 1, confirmedStepCount: 1 },
+      artifacts: [],
     });
   });
   const frame = JSON.parse((await cli(env, 'inspect', '--device', deviceId, '--output', directory, '--include-layout')).stdout);
@@ -261,17 +253,14 @@ test('CLI downloads captures and builds portable skill files locally from confir
   assert.deepEqual(await readFile(join(frame.directory, 'layout.xml')), layout);
   const controls = JSON.parse(await readFile(join(frame.directory, 'controls.json'), 'utf8'));
   assert.equal(controls.observationId, 'observation-1');
-  const output = join(directory, '录制.json');
+  const output = join(directory, '技能.md');
   const chat = JSON.parse((await cli(
     env, '--lang=zh-CN', 'chat', '--device', deviceId, '--message', 'Confirm Settings', '--model-profile', 'local', '--vision', '--output', output,
   )).stdout);
   assert.equal(chat.stepCount, 1);
-  assert.equal(chat.skillFile, output);
+  assert.equal(chat.guideFile, output);
   assert.deepEqual(chat.events, [{ name: 'Read screen', status: 'observed' }]);
-  const skill = JSON.parse(await readFile(output, 'utf8'));
-  assert.match(skill.id, /^mobile-[a-f0-9]{8}$/);
-  assert.deepEqual(skill, { schemaVersion: 1, id: skill.id, version: 1, title: '录制',
-    platforms: [recording.platform], steps: recording.steps });
+  assert.equal(await readFile(output, 'utf8'), markdown);
 });
 
 test('an interrupted CLI retries submission by key and waits for the cancellation terminal state', async (t) => {
@@ -280,26 +269,23 @@ test('an interrupted CLI retries submission by key and waits for the cancellatio
   let polls = 0;
   const env = await fakeApi(t, (request, response, send, body) => {
     if (request.url === '/api/runs') {
-      assert.equal(body.kind, 'script');
+      assert.equal(body.kind, 'step');
+      assert.deepEqual(body.input.step, { action: 'ensureDeviceReady' });
       if (!key) {
         key = request.headers['idempotency-key'];
         return response.destroy();
       }
       assert.equal(request.headers['idempotency-key'], key);
-      return send(summary('script', 'queued'), 202);
+      return send(summary('step', 'queued'), 202);
     }
     if (request.url === runPath + '/cancel') {
       cancellations++;
-      return send({ ...summary('script', 'cancelling'), artifacts: [] }, 202);
+      return send({ ...summary('step', 'cancelling'), artifacts: [] }, 202);
     }
     assert.equal(request.url, runPath);
     const status = ++polls === 1 ? 'cancelling' : 'cancelled';
-    send({ ...summary('script', status), reason: 'CANCELLED', artifacts: [] });
+    send({ ...summary('step', status), reason: 'CANCELLED', artifacts: [] });
   });
-  const directory = await mkdtemp(join(tmpdir(), 'omu-cli-cancel-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  const script = join(directory, 'script.json');
-  await writeFile(script, JSON.stringify({ steps: [{ action: 'tap', label: 'Settings' }] }));
   const simulatedInterrupt = `
     const nativeFetch = globalThis.fetch;
     globalThis.fetch = async (url, options) => {
@@ -311,7 +297,7 @@ test('an interrupted CLI retries submission by key and waits for the cancellatio
     await import('./dist/cli.js');
   `;
   await assert.rejects(
-    exec(process.execPath, ['--input-type=module', '-e', simulatedInterrupt, '--', 'run', '--device', deviceId, '--script', script], { env }),
+    exec(process.execPath, ['--input-type=module', '-e', simulatedInterrupt, '--', 'prepare', '--device', deviceId], { env }),
     (error) => error.code === 1 && JSON.parse(error.stdout).status === 'cancelled',
   );
   assert.equal(cancellations, 1);

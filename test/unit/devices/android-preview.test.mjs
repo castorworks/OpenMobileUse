@@ -5,6 +5,7 @@ import { PassThrough, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { androidPreview } from '../../../dist/service/devices/android-preview.js';
+import { ScrcpyClipboard } from '../../../dist/service/devices/android-clipboard.js';
 import { androidTouchView } from '../../../dist/service/devices/android-touch.js';
 import { scrcpyPackets, screenrecordPackets, videoFrames } from '../../../dist/service/devices/preview-h264.js';
 
@@ -197,7 +198,7 @@ const firstPicture = Buffer.concat([packet(config, 0x40), packet(idr, 0x20)]);
 
 async function controlFixture(t) {
   const { tools, commands, children } = setup(t, '5.1');
-  const sockets = [], bindings = [], received = [];
+  const sockets = [], bindings = [], clipboards = [], received = [];
   const connected = Promise.withResolvers();
   const server = createServer(socket => {
     socket.on('error', () => socket.destroy());
@@ -219,7 +220,10 @@ async function controlFixture(t) {
     return args[1].includes('tcp:0') ? { stdout: Buffer.from(String(server.address().port)) } : result;
   };
   const abort = new AbortController();
-  const preview = androidPreview(device, abort.signal, false, tools, send => bindings.push(send));
+  const preview = androidPreview(device, abort.signal, false, tools, (send, clipboard) => {
+    bindings.push(send);
+    clipboards.push(clipboard);
+  });
   t.after(async () => {
     abort.abort();
     for (const socket of sockets) socket.destroy();
@@ -230,10 +234,10 @@ async function controlFixture(t) {
   const control = await connected.promise;
   assert.deepEqual(bindings, [], 'the ADB handshake alone cannot authorize input');
   assert.equal(commands.some(command => command.args.includes('--remove')), false);
-  return { commands, children, sockets, bindings, received, abort, preview, first, control };
+  return { commands, children, sockets, bindings, clipboards, received, abort, preview, first, control };
 }
 
-test('scrcpy 5.1 pairs video with a finger-only control channel and encodes native down, move and up',
+test('scrcpy 5.1 pairs video with a control channel and encodes native down, move and up',
   { timeout: 4000 }, async t => {
     const { commands, sockets, bindings, received, preview, first, control } = await controlFixture(t);
     sockets[0].write(firstPicture);
@@ -258,6 +262,146 @@ test('scrcpy 5.1 pairs video with a finger-only control channel and encodes nati
       '0200fffffffffffffffe00000000000004ff02d00500ffff0000000000000000' +
       '0202fffffffffffffffe000001680000028002d00500ffff0000000000000000' +
       '0201fffffffffffffffe000002cf0000000002d0050000000000000000000000'));
+  });
+
+async function clipboardFixture(t) {
+  const { sockets, first, clipboards, received, control, abort } = await controlFixture(t);
+  sockets[0].write(firstPicture);
+  await first;
+  let offset = 0;
+  async function read(size) {
+    const start = offset;
+    offset += size;
+    while (Buffer.concat(received).length < offset) await once(control, 'data');
+    return Buffer.concat(received).subarray(start, offset);
+  }
+  return { clipboard: clipboards[0], control, read, abort };
+}
+
+function phoneText(value) {
+  const header = Buffer.alloc(5);
+  header.writeUInt32BE(Buffer.byteLength(value), 1);
+  return Buffer.concat([header, Buffer.from(value)]);
+}
+
+test('scrcpy types printable ASCII directly and sends complete Android editing key pairs without clipboard reads',
+  { timeout: 4000 }, async t => {
+    const { clipboard, read } = await clipboardFixture(t);
+    for (const text of ['Abc !@#$%^~', ' ', 'x'.repeat(300)]) {
+      await clipboard({ action: 'type', text });
+      assert.deepEqual(await read(5 + text.length), Buffer.concat([Buffer.of(1), phoneText(text).subarray(1)]));
+    }
+    const codes = { Backspace: 67, Delete: 112, Enter: 66, ArrowLeft: 21, ArrowRight: 22,
+      ArrowUp: 19, ArrowDown: 20, Home: 122, End: 123, SelectAll: 29 };
+    for (const [key, code] of Object.entries(codes)) {
+      await clipboard({ action: 'key', key });
+      const pair = await read(28);
+      for (const phase of [0, 1]) {
+        const event = pair.subarray(phase * 14);
+        assert.equal(event[0], 0);
+        assert.equal(event[1], phase);
+        assert.equal(event.readUInt32BE(2), code);
+        assert.equal(event.readUInt32BE(6), 0);
+        assert.equal(event.readUInt32BE(10), key === 'SelectAll' ? 0x1000 : 0);
+      }
+    }
+  });
+
+test('scrcpy rejects malformed input before writing and pastes the whole Unicode commit with one matching ACK',
+  { timeout: 4000 }, async t => {
+    const { clipboard, control, read } = await clipboardFixture(t);
+    for (const key of ['Power', 'toString', 66, '']) {
+      await assert.rejects(clipboard({ action: 'key', key }), /INVALID_STEP/);
+    }
+    for (const text of ['', 42, 'A\n', '\0', '\t', '\ud800', '文'.repeat(101), 'a'.repeat(301)]) {
+      await assert.rejects(clipboard({ action: 'type', text }), /INVALID_INPUT_TEXT/);
+    }
+    const text = 'Hi📱' + '文'.repeat(98);
+    assert.equal(Buffer.byteLength(text), 300);
+    const sending = clipboard({ action: 'type', text });
+    assert.deepEqual(await read(314), Buffer.concat([hex('09000000000000000101'), phoneText(text).subarray(1)]));
+    control.write(hex('0100000000000000020100000000'));
+    await new Promise(resolve => setImmediate(resolve));
+    await assert.rejects(clipboard({ action: 'key', key: 'Enter' }), /CLIPBOARD_UNAVAILABLE/);
+    control.write(hex('00000001'));
+    await sending;
+  });
+
+test('scrcpy waits for socket write completion on unacknowledged keys and rejects failures', async t => {
+  const socket = new PassThrough(), channel = new ScrcpyClipboard(socket);
+  t.after(() => { channel.close(); socket.destroy(); });
+  let complete;
+  socket.write = (_packet, callback) => { complete = callback; return false; };
+  const key = { action: 'key', key: 'Backspace' };
+  const first = channel.send(key);
+  await assert.rejects(channel.send(key), /CLIPBOARD_UNAVAILABLE/);
+  complete();
+  await first;
+  const second = channel.send({ action: 'type', text: 'a' });
+  complete(Error('closed'));
+  await assert.rejects(second, /CLIPBOARD_UNAVAILABLE/);
+});
+
+test('scrcpy copies UTF-8 on demand and waits for the matching SET + paste acknowledgement',
+  { timeout: 4000 }, async t => {
+    const { clipboard, control, read } = await clipboardFixture(t);
+    const value = '  一行\n📱  ';
+    const copied = clipboard({ action: 'copy' });
+    await assert.rejects(clipboard({ action: 'paste', text: value }), /CLIPBOARD_UNAVAILABLE/);
+    assert.deepEqual(await read(2), Buffer.of(8, 1));
+    const reply = phoneText(value);
+    control.write(reply.subarray(0, 3));
+    await new Promise(resolve => setImmediate(resolve));
+    control.write(reply.subarray(3, 8));
+    await new Promise(resolve => setImmediate(resolve));
+    control.write(reply.subarray(8));
+    assert.equal(await copied, value);
+    const pasted = clipboard({ action: 'paste', text: value });
+    const expected = Buffer.concat([hex('09000000000000000101'), phoneText(value).subarray(1)]);
+    assert.deepEqual(await read(expected.length), expected);
+    control.write(Buffer.concat([phoneText('unrequested'), hex('0100000000000000090100000000')]));
+    await new Promise(resolve => setImmediate(resolve));
+    await assert.rejects(clipboard({ action: 'copy' }), /CLIPBOARD_UNAVAILABLE/);
+    control.write(hex('00000001'));
+    assert.equal(await pasted, undefined);
+  });
+
+test('scrcpy rejects empty or excessive text and cancels an outstanding copy when the viewer closes',
+  { timeout: 4000 }, async t => {
+    const { clipboard, control, read, abort } = await clipboardFixture(t);
+    await assert.rejects(clipboard({ action: 'paste', text: '' }), /CLIPBOARD_EMPTY/);
+    await assert.rejects(clipboard({ action: 'paste', text: '文'.repeat(90000) }), /CLIPBOARD_TOO_LARGE/);
+    const empty = clipboard({ action: 'copy' });
+    assert.deepEqual(await read(2), Buffer.of(8, 1));
+    control.write(phoneText(''));
+    await assert.rejects(empty, /CLIPBOARD_EMPTY/);
+    const pending = clipboard({ action: 'copy' });
+    assert.deepEqual(await read(2), Buffer.of(8, 1));
+    abort.abort();
+    await assert.rejects(pending, /CLIPBOARD_UNAVAILABLE/);
+    await assert.rejects(clipboard({ action: 'copy' }), /CLIPBOARD_UNAVAILABLE/);
+  });
+
+test('scrcpy bounds inbound clipboard lengths before reading the payload', { timeout: 4000 }, async t => {
+  const { clipboard, control, read } = await clipboardFixture(t);
+  const copy = clipboard({ action: 'copy' });
+  assert.deepEqual(await read(2), Buffer.of(8, 1));
+  control.write(hex('00ffffffff'));
+  await assert.rejects(copy, /CLIPBOARD_TOO_LARGE/);
+});
+
+test('scrcpy recovers from a silent clipboard without ever using a delayed copy as the next result',
+  { timeout: 5000 }, async t => {
+    const { clipboard, control, read } = await clipboardFixture(t);
+    const empty = clipboard({ action: 'copy' });
+    assert.deepEqual(await read(2), Buffer.of(8, 1));
+    await assert.rejects(empty, /CLIPBOARD_EMPTY/);
+    const next = clipboard({ action: 'copy' });
+    assert.deepEqual(await read(2), Buffer.of(8, 1));
+    control.write(phoneText('potentially stale'));
+    assert.deepEqual(await read(2), Buffer.of(8, 0), 'recheck without another key press');
+    control.write(phoneText('current'));
+    assert.equal(await next, 'current');
   });
 
 test('Scrcpy cancels a held contact on geometry change and on viewer disconnect without a spurious tap',

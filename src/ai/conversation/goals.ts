@@ -13,7 +13,6 @@ import type { RankedSearch } from './item-request.js';
 // All proofs are supplied by the host after a successful readback, never by
 // parsing model prose. App names are bound to an actual launch by the caller.
 export type GoalProof = {
-  bluetooth?: boolean;
   search?: string;
   searchApp?: string;
   home?: string;
@@ -37,7 +36,7 @@ const unquote = (text: string) => text.trim().replace(
   /^(?:「([^」]+)」|“([^”]+)”|『([^』]+)』|"([^"]+)"|'([^']+)')$/u, '$1$2$3$4$5',
 );
 
-// Quoted literals are opaque. A command inside a search term or script name
+// Quoted literals are opaque. A command inside a search term or app name
 // must not allocate a new goal or authorize a switch change.
 function clauses(request: string) {
   const parts: string[] = [];
@@ -45,7 +44,7 @@ function clauses(request: string) {
   const separator = new RegExp([
     /「[^」]*」|“[^”]*”|『[^』]*』|"[^"]*"|(?<!\w)'[^']*'/,
     /[，。；;！？!?\n]|,(?!\d{3}\b)|\.(?=\s|$)/,
-    /然后|接着|随后|(?:之后|并且?|再)(?=\s*(?:打开|关闭|开启|启用|禁用|搜索|返回|回到|查看|读取|读出|看看|告诉|点击|点开|浏览|总结|显示|找|收集|整理|列出|提取|摘录|采集|记录|汇总|把|将))/,
+    /然后|接着|随后|(?:之后|并且?|再)(?=\s*(?:打开|关闭|开启|启用|禁用|搜索|返回|回到|查看|读取|读出|看看|告诉|点击|点开|浏览|总结|显示|找|收集|整理|列出|获取|提取|摘录|采集|记录|汇总|把|将))/,
     /\s+(?:and\s+then|then|and(?=\s+(?:turn|switch|enable|disable|return|go|open|launch|read|check|search|tell|tap|summarize|show|find|list|collect|extract|record)\b))\s+/,
   ].map(pattern => pattern.source).join('|'), 'giu');
   for (const match of request.matchAll(separator)) {
@@ -57,12 +56,16 @@ function clauses(request: string) {
   return parts.map(s => s.trim().replace(/^(?:(?:麻烦|请|帮我|先|再|please\b|and\b)\s*)+/i, '')).filter(Boolean);
 }
 
-function directSearch(part: string) {
+function directSearch(part: string, channelOnly = false) {
   const prefix = /^(?:(?:在[\p{L}\p{N}._-]{1,30}?\s*)?(?:搜索(?:一下)?|搜一下|搜)|search\s+(?:for\b\s*)?)/iu.exec(part);
   if (!prefix) return;
   const literal = part.slice(prefix[0].length).trim();
   if (/^(?:框|栏|键|按钮|结果|记录|历史|建议|词|bar\b|button\b|box\b|results?\b|history\b)/i.test(literal)) return;
-  const query = unquote(literal).trim();
+  // The channel and the trailing noun describe the search scope. Match
+  // them before unquoting so a literal containing that wording stays intact.
+  const scoped = /^(?:微信\s*)?视频号\s*的\s*(.+?)(?:内容)?$/u.exec(literal);
+  if (channelOnly && !scoped) return;
+  const query = unquote(scoped?.[1] ?? literal).trim();
   if (query && query.length <= 200) return query;
 }
 
@@ -72,11 +75,17 @@ export function conversationSearch(request: string): SearchRequest | undefined {
   const explicit = requestedSearch(request);
   if (explicit) return explicit;
   if (/(?:不要|别|不用|不|勿)(?:点击?|按)?(?:搜索?|提交)|\b(?:don't|do not|never)\s+(?:submit|search)\b/i.test(request)) return;
-  const queries = clauses(request).map(directSearch).filter((q): q is string => !!q);
+  const queries = clauses(request).map(part => directSearch(part)).filter((q): q is string => !!q);
   if (queries.length === 1) return {
     query: queries[0],
     firstResult: /(?:第[一1]|首)(?:条|个|项).{0,8}结果|\bfirst\s+(?:search\s+)?result\b/i.test(request),
   };
+}
+
+export function videoChannelQuery(request: string) {
+  if (!request.includes('视频号')) return;
+  const search = conversationSearch(request);
+  if (search && clauses(request).some(part => directSearch(part, true) === search.query)) return search.query;
 }
 
 const setting = /(?:模式|开关|蓝牙|移动数据|定位服务|自动亮度|手电筒|勿扰|蓝光过滤|wifi|wlan|bluetooth|mode|switch|toggle|cellulardata|flashlight)$/i;
@@ -346,8 +355,7 @@ export class ConversationGoals {
       const goal = this.goals[i];
       const historical = i < this.completed && i < this.goals.length - 1;
       if (goal.kind === 'switch') {
-        const measured = read(view, goal.name)?.checked ??
-          (inSettings && /^(?:蓝牙|bluetooth)$/i.test(goal.name) ? proof.bluetooth : undefined);
+        const measured = read(view, goal.name)?.checked;
         if (historical && measured === undefined) continue;
         this.readings[i] = measured ?? null;
         if (measured === undefined || (goal.expected !== undefined && measured !== goal.expected)) {

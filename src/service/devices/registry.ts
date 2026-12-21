@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { connectionError } from '../../devices/doctor.js';
 import type { Platform, Target } from '../../devices/types.js';
+import type { ScreenState } from '../../skills/types.js';
 import { servicePlatforms, type DriverStatus, type ServiceDrivers } from './drivers.js';
 import { active, clock, ServiceError, type RunData } from '../../storage/run-store.js';
 
@@ -32,6 +34,8 @@ export class DeviceRegistry {
   private readonly tx: RunData['transaction'];
   private readonly driverStatus = new Map<Platform, DriverStatus>();
   private readonly refreshing = new Map<Platform, Promise<void>>();
+  private readonly nextDiscovery = new Map<Platform, number>();
+  private readonly probing = new Map<string, Promise<ScreenState | undefined>>();
   private discovered = false;
   readonly cleanupFailed = new Set<string>();
 
@@ -46,7 +50,7 @@ export class DeviceRegistry {
       { platform, available: false, code: 'DISCOVERY_PENDING' });
   }
 
-  get scanning() { return Promise.allSettled(this.refreshing.values()); }
+  get scanning() { return Promise.allSettled([...this.refreshing.values(), ...this.probing.values()]); }
 
   // A live gesture only needs to revalidate aliases for its own platform.
   // Coalesce concurrent refreshes so an older result cannot replace a newer route.
@@ -104,8 +108,38 @@ export class DeviceRegistry {
     });
   }
 
-  async listDevices(refresh = false) {
+  // Only poll while a client is watching. Slow bridges continue independently
+  // and publish their routes on completion. Explicit scans still await all.
+  private async monitor() {
+    const now = performance.now();
+    const pending = [];
+    for (const platform of servicePlatforms) {
+      if (now < (this.nextDiscovery.get(platform) ?? 0)) continue;
+      this.nextDiscovery.set(platform, now + (platform === 'ios' ? 5000 : 1500));
+      const scan = this.scan(platform).catch(() => {});
+      if (platform !== 'ios') pending.push(scan);
+    }
+    if (pending.length) await Promise.race([Promise.all(pending), sleep(600, undefined, { ref: false })]);
+  }
+
+  async screenState(id: string) {
+    if (!this.drivers.screenState) return;
+    const target = this.transport(id);
+    if (!target.available || target.platform === 'ios') return;
+    const pending = this.probing.get(id);
+    if (pending) return pending;
+    const hardwareKey = this.deviceRow(id).hardware ?? undefined;
+    const probe = this.drivers.screenState({ ...target, hardwareKey }).then(screen => {
+      this.assertRoute(id, target);
+      return screen;
+    }).catch(() => undefined).finally(() => this.probing.delete(id));
+    this.probing.set(id, probe);
+    return probe;
+  }
+
+  async listDevices(refresh = false, monitor = false) {
     if (refresh || !this.discovered) await this.scan();
+    else if (monitor) await this.monitor();
     const rows = this.db.prepare('SELECT id FROM service_devices ORDER BY id').all();
     return rows.map(({ id }) => this.getDevice(String(id)));
   }

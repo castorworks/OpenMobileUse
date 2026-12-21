@@ -25,8 +25,8 @@ test('The workbench translates its markup, accessible labels and messages when t
   const deviceName = '设备 / Fixture {device}';
 
   for (const [language, scan, prompt, target, steps, error] of [
-    ['en', 'Rescan devices', 'Search by name, skill ID or version', 'Run on', ['1 step', '2 steps'], /paused/],
-    ['zh-CN', '重新扫描设备', '搜索名称、技能 ID 或版本', '运行设备', ['1 步', '2 步'], /已暂停/],
+    ['en', 'Rescan devices', 'Search names, descriptions or keywords', 'Demonstrate on', ['1 step', '2 steps'], /paused/],
+    ['zh-CN', '重新扫描设备', '搜索技能名称、用途或关键词', '在', ['1 步', '2 步'], /已暂停/],
   ]) {
     translatePage(language, document);
     assert.equal(document.documentElement.lang, language);
@@ -36,18 +36,31 @@ test('The workbench translates its markup, accessible labels and messages when t
       assert.ok(translation && translation !== key, `${language}: ${attribute}="${key}"`);
     });
     assert.equal(nodes.find(node => node.getAttribute('data-i18n-aria-label') === 'rescan').getAttribute('aria-label'), scan);
-    assert.equal(nodes.find(node => node.getAttribute('data-i18n-placeholder') === 'searchScripts').getAttribute('placeholder'), prompt);
-    assert.equal(t('runTarget', { device: deviceName }), `${target} · ${deviceName}`);
+    assert.equal(nodes.find(node => node.getAttribute('data-i18n-placeholder') === 'guideSearch').getAttribute('placeholder'), prompt);
+    assert.ok(t('guideDemo', { device: deviceName }).startsWith(target) && t('guideDemo', { device: deviceName }).includes(deviceName));
     assert.deepEqual([counted('stepCount', 1), counted('stepCount', 2)], steps);
     assert.match(describe('NO_PROGRESS'), error);
     assert.match(describe('NO_PROGRESS'), /\(NO_PROGRESS\)$/);
-    for (const code of ['UNKNOWN_SKILL', 'INVALID_SKILL', 'SKILL_PLATFORM_MISMATCH', 'SKILL_CHANGED'])
+    for (const code of ['GUIDE_NOT_FOUND', 'GUIDE_UNAVAILABLE', 'GUIDE_PLATFORM_MISMATCH', 'GUIDE_VERSION_MISMATCH'])
       assert.match(describe(code), language === 'en' ? /skill/i : /技能/);
+    for (const code of ['GUIDE_TOO_LARGE', 'GUIDE_INVALID_RESPONSE', 'MODEL_NETWORK_ERROR', 'MODEL_HTTP_429', 'CONTEXT_BUDGET'])
+      assert.match(describe(code), language === 'en' ? /[a-z]/ : /\p{Script=Han}/u);
     assert.equal(draft.textContent, '原始内容 / Original content');
   }
 });
 
-test('phone operations and their stop reasons have localized journal and chat messages', () => {
+test('An inconclusive screen check suggests retrying without claiming a password prompt or a dialog', () => {
+  for (const language of ['zh-CN', 'en']) {
+    translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
+    const message = describe('SENSITIVE_OR_BLOCKED_SCREEN');
+    assert.match(message, language === 'en' ? /safe.*try again/i : /安全操作.*重试/);
+    assert.doesNotMatch(message, /password|dialog|密码|弹窗/i);
+    assert.match(describe('DEVICE_AUTH_REQUIRED'), language === 'en' ? /verification/i : /验证/);
+    assert.match(describe('DEVICE_LOCKED'), language === 'en' ? /unlock/i : /解锁/);
+  }
+});
+
+test('phone operations and their stop reasons have localized chat messages', () => {
   const actions = [
     'findInList', 'scrollToEdge', 'openListItem', 'swipeRow', 'expandSection', 'collapseSection',
     'setChecked', 'selectMultiple', 'openPicker', 'chooseOption', 'pickOption', 'setSlider', 'fillField',

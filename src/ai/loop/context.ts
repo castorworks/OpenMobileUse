@@ -1,10 +1,31 @@
 import type { Message, PromptImage, Reply, Tool } from './protocol.js';
 
+// Retain only the estimated cost for messages built here. Never put
+// dimensions or budget metadata into the provider's message format.
+const visionCosts = new WeakMap<Message, number>();
+
 function imageMessage(text: string, url: string): Message {
   return {
     role: 'user',
     content: [{ type: 'text', text }, { type: 'image_url', image_url: { url } }],
   };
+}
+
+export function requestBytes(messages: Message[], tools: Tool[]) {
+  let vision = 0;
+  const input = [];
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) {
+      input.push(message);
+      continue;
+    }
+    const cost = visionCosts.get(message);
+    const [caption, image, extra] = message.content;
+    if (!cost || caption?.type !== 'text' || image?.type !== 'image_url' || extra) return;
+    vision += cost;
+    input.push(imageMessage(caption.text, ''));
+  }
+  return Buffer.byteLength(JSON.stringify([input, tools])) + vision;
 }
 
 // Charge for the image at model resolution, not the base64 transport encoding.
@@ -21,7 +42,7 @@ function prompt(system: string, current: object, tools: Tool[], image?: PromptIm
     const tiles = Math.ceil(image.width / 512) * Math.ceil(image.height / 512);
     vision = (128 + tiles * 256) * 3;
   }
-  return { prefix, anchor, last, bytes: Buffer.byteLength(JSON.stringify([messages, tools])) + vision };
+  return { prefix, anchor, last, vision, bytes: Buffer.byteLength(JSON.stringify([messages, tools])) + vision };
 }
 
 export function promptBytes(system: string, current: object, tools: Tool[], image?: PromptImage, goal?: object) {
@@ -46,7 +67,7 @@ export function messagesFor(
   image?: PromptImage,
   goal?: object,
 ) {
-  const { prefix, anchor, last, bytes } = prompt(system, current, tools, image, goal);
+  const { prefix, anchor, last, bytes, vision } = prompt(system, current, tools, image, goal);
   let remaining = (typeof limit === 'number' ? limit : limit.totalBytes ?? Infinity) - bytes;
   const latest = history.length ? historyGroupBytes(history[history.length - 1]) : 0;
   const source = goal ?? current;
@@ -69,7 +90,11 @@ export function messagesFor(
   }
   history.splice(0, start);
   const messages = [...prefix, ...history.flat(), last];
-  if (image) messages.push(imageMessage(image.text, image.url));
+  if (image) {
+    const message = imageMessage(image.text, image.url);
+    if (image.width > 0 && image.height > 0 && Number.isSafeInteger(vision)) visionCosts.set(message, vision);
+    messages.push(message);
+  }
   return messages;
 }
 export type History = Message[][];

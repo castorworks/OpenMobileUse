@@ -3,12 +3,10 @@ import { join } from 'node:path';
 
 export async function copyServiceRuntime(project, destination) {
   const dist = join(project, 'dist');
+  // Older builds may have left exported files alongside the runtime.
   await cp(dist, join(destination, 'dist'), {
     recursive: true, filter: source => source !== join(dist, 'skill-examples'),
   });
-  // Only the legacy scripts are runtime assets. Keep example skills out of the app.
-  const scripts = join('examples', 'scripts');
-  await cp(join(project, scripts), join(destination, scripts), { recursive: true });
 }
 
 // Package the same entrypoints and module directories that the workbench

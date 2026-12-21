@@ -57,7 +57,8 @@ export function createFrameView(ui) {
       }
       $('control').replaceChildren(...list);
     }
-    $('control').options[0].textContent = t('selectControl');
+    $('control').options[0].textContent = t(f?.visualFallback ? 'selectVisualPoint' : 'selectControl');
+    $('text').placeholder = t(f?.visualFallback ? 'visualInputUnavailable' : 'enterText');
     $('control').value = s.hit === null ? '' : String(s.hit);
     const time = $('frame-time'), size = live.format ? video : f;
     time.dataset.live = String(!!live.format);
@@ -65,8 +66,10 @@ export function createFrameView(ui) {
       live.streaming ? t(live.connecting) : live.paused ? t('pausedLive') : f ? clock(f.observedAt) : t('noCapture');
     const foreground = f?.app || (f ? t('sessionFrame') : t('waitingCapture'));
     const codec = { h264: 'H.264', jpeg: 'MJPEG', png: 'PNG' };
-    $('foreground').textContent = live.format ? codec[live.format] :
+    const source = live.format ? codec[live.format] :
       (live.paused || live.streaming) && f ? [clock(f.observedAt), foreground].filter(Boolean).join(' · ') : foreground;
+    const visual = live.format ? s.diagnostic?.visualFallback && s.diagnostic.controllable : f?.visualFallback;
+    $('foreground').textContent = visual && !s.blockedReason ? t('visualMode') + ' · ' + source : source;
     $('geometry').textContent = size?.width ? size.width + ' × ' + size.height : '';
     const control = f?.controls[s.hit],
       o = $('outline');
@@ -94,6 +97,11 @@ export function createFrameView(ui) {
       else if (live.focused === false) hint = t('liveInactive');
       else if (!live.interactive && !s.busy) hint = t('liveReadOnly');
       else if (s.blockedReason) hint = withDetail(describe(s.blockedReason), t('liveCheckAgain'));
+      else if (live.clipboard) {
+        hint = withDetail(t('liveNativeGestures'), t(live.keyboard ? 'liveKeyboard' : 'liveClipboard',
+          { key: navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+' }));
+        if (ui.workspaceMode === 'guide') hint = withDetail(hint, t('liveKeyboardRecording'));
+      }
       else if (live.nativeTouch) hint = t('liveNativeGestures');
       else hint = t(device?.platform === 'ios' ? 'liveGesturesIos' : 'liveGestures');
     } else if (s.active) hint = t('showingLatestFrame');

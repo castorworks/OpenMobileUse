@@ -63,7 +63,7 @@ const unverifiedResults = new Set([
   'POPUP_DISMISS_UNVERIFIED', 'SECTION_STATE_UNVERIFIED', 'FORM_RESULT_UNVERIFIED',
   'SWIPE_RESULT_UNCONFIRMED', 'VIDEO_PAUSE_UNCONFIRMED', 'COMMENT_CLOSE_UNCONFIRMED',
   'KEYBOARD_DISMISS_UNVERIFIED', 'ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'ACTION_NOT_VERIFIED',
-  'SKILL_EFFECT_UNVERIFIED', 'FINDING_UNVERIFIED',
+  'FINDING_UNVERIFIED',
 ]);
 
 export function turnStatusText(turn, hasFollowingTurn) {
@@ -114,10 +114,11 @@ export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   const phase = turn.activity ? nice(turn.activity) : events.length ? '' : t('connectingDevice');
   if (row.dataset.status !== turn.status && (running || runActive({ status: row.dataset.status }))) details.open = running;
   row.dataset.status = turn.status;
-  details.hidden = !running && !events.length && !loadDetails;
+  details.hidden = !running && !events.length && !loadDetails && !turn.guideRef;
   details.ontoggle = () => { if (details.open) loadDetails?.(); };
   const meta = [
     running ? t('inProgress') : t('executionDetails'),
+    turn.guideRef?.name && t('guideUsed', turn.guideRef),
     events.length ? counted('eventCount', events.length) : '',
     turnDuration(turn.started, turn.ended),
   ]

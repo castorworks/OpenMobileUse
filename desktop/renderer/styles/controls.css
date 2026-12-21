@@ -84,8 +84,7 @@ input[type='checkbox'] {
   color: var(--text-muted);
 }
 .hint:empty,
-.rail-note:empty,
-#script-feedback:empty {
+.rail-note:empty {
   display: none;
 }
 
@@ -172,7 +171,7 @@ dialog input:not([type='checkbox']),
 }
 select:enabled:hover,
 dialog input:not([type='checkbox']):hover,
-#script-search:hover {
+#guide-search:hover {
   border-color: var(--primary);
 }
 select:disabled,

@@ -1,7 +1,4 @@
 import { DesktopEmulator } from '../setup/emulator.mjs';
-import { draftFromConversation, validatePortableSkill } from '../../../dist/automation/workflows/portable.js';
-import { exportSkillFile, importSkillFile } from './skill-files.mjs';
-import { isSkillArguments } from '../../../dist/automation/workflows/parameters.js';
 import { nativeText } from '../i18n.mjs';
 import { Preferences } from '../preferences/preferences.mjs';
 import { WorkbenchConnection } from './connection.mjs';
@@ -13,6 +10,26 @@ import { blockedReason, formatFrame, readImage } from './preview.mjs';
 import { devicePath, errorCode, listItems } from './requests.mjs';
 import { RunTracker } from './runs.mjs';
 import { LivePreview } from './live-preview.mjs';
+import { SkillTargets } from './skill-targets.mjs';
+import { readGuide, requestGuideDraft } from '../../../dist/guides/client.js';
+import { parseGuide } from '../../../dist/guides/document.js';
+import { uuid } from '../../../dist/cli/artifacts.js';
+
+function guidePath(id) {
+  if (typeof id !== 'string' || !uuid.test(id)) throw Error('INVALID_GUIDE');
+  return '/api/guides/' + id;
+}
+
+function guideReference(id, version) {
+  guidePath(id);
+  if (!Number.isSafeInteger(version) || version < 1 || version > 2147483647) throw Error('INVALID_GUIDE');
+  return { id, version };
+}
+
+function guideHeaders(id, version) {
+  guideReference(id, version);
+  return { 'If-Match': '"' + id + '-' + version + '"' };
+}
 
 export { errorCode };
 
@@ -23,6 +40,7 @@ export class Workbench {
     this.service = new WorkbenchConnection(emit, this.preferences, options, () => this.runs.reset());
     this.runs = new RunTracker(emit, this.service);
     this.live = new LivePreview(emit);
+    this.targets = new SkillTargets();
     this.emulator = options.emulator || new DesktopEmulator(
       options.confirmSetup,
       (message, messageKey, messageValues) => this.emit({ type: 'setup', message, messageKey, messageValues }),
@@ -49,7 +67,15 @@ export class Workbench {
   serviceSettings() { return this.service.serviceSettings(); }
   saveSettings(options) { return this.service.saveSettings(options); }
   diagnoseService() { return this.service.diagnoseService(); }
-  devices() { return this.service.devices(); }
+  async devices(mode) {
+    const pending = [...this.runs.chatChains.values()];
+    const result = await this.service.devices(mode);
+    for (const chain of pending) {
+      const device = result.devices.find(row => row.id === chain.deviceId);
+      if (!device?.available || (!device.busy && device.needsReview)) this.runs.release(chain);
+    }
+    return result;
+  }
   async antiIdle(change) {
     const { api, signal } = this.context();
     if (this.capabilities?.antiIdle !== true) throw Error('ANTI_IDLE_UNAVAILABLE');
@@ -63,10 +89,26 @@ export class Workbench {
   }
 
   liveTouch(device, streamId, input) {
+    this.runs.interrupt(device);
     return this.live.touch(device, streamId, input);
   }
 
+  liveClipboard(device, streamId, input, host) {
+    this.runs.interrupt(device);
+    return this.live.clipboard(device, streamId, input, host);
+  }
+
+  liveKeyboard(device, streamId, input, host) {
+    this.runs.interrupt(device);
+    return this.live.keyboard(device, streamId, input, host);
+  }
+
+  identifySkillTap(bytes, point) {
+    return this.targets.identify(bytes, point);
+  }
+
   async liveAction(deviceId, streamId, step, width, height, conversationId, revision, displayedFrame, recordSkill = false) {
+    this.runs.interrupt(deviceId);
     if (!['tap', 'swipe', 'back'].includes(step?.action) && !(recordSkill && step?.action === 'longPress')) throw Error('INVALID_STEP');
     const { api, signal } = this.context();
     const livePreview = this.live.reference(deviceId, streamId, width, height, displayedFrame);
@@ -111,6 +153,7 @@ export class Workbench {
   }
 
   async deleteConversation(id, chatId) {
+    this.runs.interrupt(id, chatId);
     const { api, signal } = this.context();
     return deleteConversation(api, signal, id, chatId);
   }
@@ -119,22 +162,43 @@ export class Workbench {
     return conversationETag(api, signal, id, deviceId);
   }
 
-  async skills() {
+  async listGuides() {
     const { api, signal } = this.context();
-    return listItems(api, '/api/skills', { signal });
+    return listItems(api, '/api/guides', { signal });
   }
 
-  async draftSkill({ conversationId, title } = {}) {
-    if (typeof conversationId !== 'string' || !conversationId.trim() || typeof title !== 'string')
-      throw Error('INVALID_SKILL');
+  async getGuide({ id }) {
     const { api, signal } = this.context();
-    const recording = await api.json(conversationPath(conversationId) + '/recording', { signal });
-    return draftFromConversation(recording, title);
+    return api.json(guidePath(id), { signal });
   }
 
-  importSkill(bytes) { return importSkillFile(bytes); }
-  exportSkill(skill, format) { return exportSkillFile(skill, format); }
-  validateSkill(skill) { return validatePortableSkill(skill); }
+  async saveGuide({ id, version, markdown }) {
+    const { api, signal } = this.context();
+    const body = { markdown: parseGuide(markdown).markdown };
+    if (id === undefined && version === undefined) return api.json('/api/guides', { method: 'POST', body, signal });
+    return api.json(guidePath(id), { method: 'PUT', headers: guideHeaders(id, version), body, signal });
+  }
+
+  async deleteGuide({ id, version }) {
+    const { api, signal } = this.context();
+    await api.request(guidePath(id), { method: 'DELETE', headers: guideHeaders(id, version), signal });
+    return { deleted: true };
+  }
+
+  async learnGuide({ goal, recording, conversationId }) {
+    const { api, signal } = this.context();
+    if (conversationId !== undefined) {
+      if (recording !== undefined || typeof conversationId !== 'string' || !uuid.test(conversationId))
+        throw Error('INVALID_GUIDE_INPUT');
+      recording = await api.json(conversationPath(conversationId) + '/recording', { signal });
+    }
+    return requestGuideDraft(api, goal, recording, {
+      modelProfile: this.config().model || undefined, language: this.language, signal,
+    });
+  }
+
+  async importGuide(handle) { return { markdown: await readGuide(handle) }; }
+  exportGuide({ markdown }) { return parseGuide(markdown).markdown; }
 
   submit(api, signal, body) { return this.runs.submit(api, signal, body); }
   invoke(api, signal, body) { return this.runs.invoke(api, signal, body); }
@@ -175,6 +239,7 @@ export class Workbench {
   }
 
   acknowledgeAction(id, actionId, observationId) {
+    this.runs.interrupt(id);
     const { api, signal } = this.context();
     return api.json(devicePath(id) + '/pending-actions/' + encodeURIComponent(actionId) + '/ack', {
       method: 'POST', body: { observationId, outcome: 'accepted_current_state' }, signal,
@@ -182,6 +247,7 @@ export class Workbench {
   }
 
   async action(id, step, observationId, conversationId, revision, recordSkill = false) {
+    this.runs.interrupt(id);
     const { api, signal } = this.context();
     // Preparation rechecks the live screen and never belongs to a recording.
     const preparing = step.action === 'ensureDeviceReady';
@@ -230,49 +296,40 @@ export class Workbench {
   }
 
   events(api, id, signal, after) { return this.runs.events(api, id, signal, after); }
-  history(id, scriptsOnly) { return this.runs.history(id, scriptsOnly); }
+  history(id) { return this.runs.history(id); }
   runDetails(deviceId, runId) { return this.runs.runDetails(deviceId, runId); }
   stop(id, runId) { return this.runs.stop(id, runId); }
-  watch(api, signal, run, display) { return this.runs.watch(api, signal, run, display); }
+  watch(api, signal, run, display, chain) { return this.runs.watch(api, signal, run, display, chain); }
   follow(api, signal, entry, announce) { return this.runs.follow(api, signal, entry, announce); }
 
   async start(id, kind, choice) {
     const { api, signal } = this.context();
-    let input, display;
-    if (kind === 'chat') {
-      const message = typeof choice?.message === 'string' && choice.message.trim();
-      if (!message || message.length > 2000) throw Error('INVALID_MESSAGE');
-      const config = this.config();
-      input = { message, useImages: config.useImages, modelProfile: config.model || undefined };
+    if (kind !== 'chat') throw Error('UNKNOWN_TASK');
+    const message = typeof choice?.message === 'string' && choice.message.trim();
+    if (!message || message.length > 2000) throw Error('INVALID_MESSAGE');
+    const config = this.config();
+    const input = { message, useImages: config.useImages, modelProfile: config.model || undefined };
+    if (choice.guideRef !== undefined) input.guideRef = guideReference(choice.guideRef?.id, choice.guideRef?.version);
+    const display = { user: message, title: message.slice(0, 64) };
+    const maxTimeout = this.capabilities?.limits?.maximumTimeoutMs;
+    const timeout = maxTimeout ? { timeoutMs: Math.min(10 * 60_000, maxTimeout) } : {};
+    const chain = this.runs.beginChat(api, id, choice.chatId, input, timeout);
+    try {
       if (choice.chatId) {
         input.conversationId = choice.chatId;
         input.conversationETag = choice.revision ?? await this.conversationTag(api, signal, choice.chatId, id);
       }
-      display = { user: message, title: message.slice(0, 64) };
-    } else if (kind === 'script' && choice?.skill) {
-      const { skill, skillArgs } = choice;
-      const summary = await validatePortableSkill(skill);
-      if (skillArgs !== undefined && !isSkillArguments(skillArgs)) throw Error('INVALID_SKILL_ARGUMENTS');
-      input = { skill, ...(skillArgs && { skillArgs }) };
-      display = { title: summary.title + ' · ' + summary.id + ' v' + summary.version };
-    } else if (kind === 'script') {
-      if (!choice || typeof choice !== 'object') throw Error('INVALID_SKILL');
-      const { skillId, skillVersion, skillArgs, title } = choice;
-      if (typeof skillId !== 'string' || !skillId.trim() || !Number.isSafeInteger(skillVersion) ||
-          skillVersion < 1 || 'id' in choice) throw Error('INVALID_SKILL');
-      if (skillArgs !== undefined && !isSkillArguments(skillArgs)) throw Error('INVALID_SKILL_ARGUMENTS');
-      input = { skillId, skillVersion, ...(skillArgs && { skillArgs }) };
-      const reference = skillId + ' v' + skillVersion;
-      display = { title: typeof title === 'string' && title.trim() ? title + ' · ' + reference : reference };
-    } else throw Error('UNKNOWN_TASK');
-    const maxTimeout = this.capabilities?.limits?.maximumTimeoutMs;
-    const run = await this.submit(api, signal, { deviceId: id, kind, input, preview: !input.skill,
-      ...(kind === 'chat' && maxTimeout ? { timeoutMs: Math.min(10 * 60_000, maxTimeout) } : {}) });
-    this.watch(api, signal, run, display);
-    return run.id;
+      const run = await this.submit(api, signal, { deviceId: id, kind, input, preview: true, ...timeout });
+      this.watch(api, signal, run, display, chain);
+      return run.id;
+    } catch (error) {
+      this.runs.release(chain);
+      throw error;
+    }
   }
 
   async shutdown() {
+    this.targets.close();
     this.service.shutdown();
     const observers = Array.from(this.watchers.values(), (run) => run.done);
     await Promise.allSettled([this.live.stop(), this.emulator.close({ keepRunning: true }), ...observers]);

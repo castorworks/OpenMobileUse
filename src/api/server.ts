@@ -6,17 +6,16 @@ import { createServer as httpsServer } from 'node:https';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { apiDocument, header, matchOperation, operationBody, operationIds, operationParameters } from './contract.js';
-import { ApiData, ApiError, hasPermission, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
+import { ApiData, ApiError, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
 import { localConnectionFile, localInstanceHeader, publishLocalConnection } from '../service/local-connection.js';
 import { RunService, type RunServiceOptions } from '../service/runs/service.js';
-import { SkillCatalog } from '../automation/workflows/catalog.js';
 import { authorizeRun } from './access.js';
-import { discoverChatSkills, resolveChatSkill } from './chat-skills.js';
 import type { Delivery, Handler } from './routes/types.js';
 import { deviceRoutes } from './routes/device.js';
 import { DevicePreviews } from './routes/preview.js';
 import { runRoutes } from './routes/run.js';
-import { scriptRoutes } from './routes/script.js';
+import { guideRoutes } from './routes/guide.js';
+import { GuideLibrary } from '../storage/guides.js';
 import { conversationRoutes } from './routes/conversation.js';
 
 const defaultHost = '127.0.0.1';
@@ -25,7 +24,8 @@ const statusTitles: Record<number, string> = {
   400: 'Invalid request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not found',
   405: 'Method not allowed', 409: 'Conflict', 410: 'Gone', 412: 'Precondition failed',
   413: 'Payload too large', 415: 'Unsupported media type', 422: 'Invalid operation',
-  428: 'Precondition required', 429: 'Limit exceeded', 500: 'Internal error', 503: 'Service unavailable',
+  428: 'Precondition required', 429: 'Limit exceeded', 500: 'Internal error', 502: 'Model request failed',
+  503: 'Service unavailable', 504: 'Request timed out',
 };
 const localAddress = (host: string) => ['127.0.0.1', '::1', 'localhost'].includes(host);
 
@@ -42,7 +42,6 @@ async function clearConnection(directory: string, instanceId: string) {
 export interface ApiServerOptions {
   directory: string;
   /** Optional catalog supplied by an embedding host. No presets are loaded by default. */
-  skillCatalog?: SkillCatalog;
   lockDirectory?: string;
   host?: string;
   port?: number;
@@ -74,9 +73,10 @@ export async function createApiServer(options: ApiServerOptions) {
   }
 
   let data: ApiData;
+  let guides: GuideLibrary;
   try {
     data = new ApiData(options.directory, options.bootstrapToken);
-    data.seedScripts();
+    guides = new GuideLibrary(data.db);
   } catch (error) {
     instanceLock.close();
     throw error;
@@ -93,7 +93,6 @@ export async function createApiServer(options: ApiServerOptions) {
     return grant;
   };
 
-  const skills = options.skillCatalog ?? new SkillCatalog(join(options.directory, 'skills'), false);
   const runs: RunService = new RunService({
     data,
     artifactDir: data.artifactDir,
@@ -102,22 +101,8 @@ export async function createApiServer(options: ApiServerOptions) {
     profiles: options.profiles,
     limits: options.limits,
     resources: {
-      chatSkills(principal, platform) {
-        const grant = grantFor(principal);
-        if (!hasPermission(grant, 'scripts:read')) return;
-        return {
-          discover: query => discoverChatSkills(data, grant, skills, platform, query),
-          resolve: candidate => resolveChatSkill(data, grant, skills, platform, candidate),
-        };
-      },
-      resolveSkill: (id, version, platform, skillArgs) => skills.resolve(id, version, platform, undefined, skillArgs),
-      resolveScript(principal, id, etag) {
-        const grant = grantFor(principal);
-        requirePermission(grant, 'scripts:read');
-        return data.getScriptContent(grant, id, etag).document;
-      },
-      scriptTitle(principal, id) {
-        return data.getScript(grantFor(principal), id).summary.title;
+      chatGuide(principal, platform, query, ref) {
+        return guides.forChat(grantFor(principal), platform, query, ref);
       },
       beginConversation(principal, request, runId) {
         return data.beginConversation(grantFor(principal), request, runs.getDevice(request.deviceId), runId);
@@ -155,6 +140,8 @@ export async function createApiServer(options: ApiServerOptions) {
   const handlers: Record<string, Handler> = {
     streamDevicePreview: previews.stream,
     sendDeviceTouch: previews.touch,
+    deviceClipboard: previews.clipboard,
+    deviceKeyboard: previews.clipboard,
     health: ({ send }) => send(200, { status: 'ok' }, { [localInstanceHeader]: instanceId }),
     readiness: ({ send }) => {
       if (!ready || draining) throw new ApiError(503, 'SERVICE_UNAVAILABLE');
@@ -175,7 +162,7 @@ export async function createApiServer(options: ApiServerOptions) {
     },
     ...deviceRoutes(runs),
     ...runRoutes(data, runs, () => draining),
-    ...scriptRoutes(data, runs, skills),
+    ...guideRoutes(guides, options.profiles ?? []),
     ...conversationRoutes(data, runs),
   };
 

@@ -1,15 +1,14 @@
-import { navigationAnchor, type NavigationAnchor } from '../perception/image/matching.js';
+import { isImageTarget, navigationAnchor, type NavigationAnchor } from '../perception/image/matching.js';
 import { HistoryQuery, type HistoryFilter } from './history-query.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import type { Platform } from '../devices/types.js';
-import type { Checkpoint } from '../ai/conversation/continuation.js';
+import { continuationReply, type Checkpoint } from '../ai/conversation/continuation.js';
 import { ConversationGoals } from '../ai/conversation/goals.js';
-import { maxScriptSteps } from '../automation/scripts/document.js';
-import { bundledScripts } from '../paths.js';
+import { maxDemonstrationSteps } from '../automation/recording/step.js';
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message = code) {
@@ -24,10 +23,6 @@ type Conversation = {
   id: string; owner: string; device_id: string; platform: Platform; title: string;
   created_at: string; updated_at: string; revision: number; last_turn: number; active_run: string | null;
 };
-type Script = {
-  id: string; owner: string | null; source: 'builtin' | 'user'; title: string; archived: number;
-  created_at: string; updated_at: string; revision: number; document: string; platforms: string; step_count: number;
-};
 type Token = {
   id: string; subject: string; digest: string; permissions: string; devices: string;
 };
@@ -38,18 +33,12 @@ type Message = {
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const timestamp = () => new Date().toISOString();
-const contentTag = (value: string) => '"' + hash(value) + '"';
 const resourceTag = (value: { id: string; revision: number }) => '"' + value.id + '-' + value.revision + '"';
-const builtinScripts = [
-  ['145ff830-1c70-40f8-9373-e840e047d239', 'settings-bluetooth', '蓝牙导航'],
-  ['aafae2cd-e08b-46be-a005-9125b9e9b1e8', 'settings-search', '设置搜索'],
-] as const;
-const platforms = ['android', 'harmony', 'ios'];
-
 export const permissions = new Set([
-  '*', 'devices:read', 'devices:reconcile', 'devices:diagnose', 'devices:control',
+  '*', 'devices:read', 'devices:reconcile', 'devices:diagnose', 'devices:control', 'devices:clipboard',
   'runs:read', 'runs:submit', 'runs:cancel', 'artifacts:read',
-  'scripts:read', 'scripts:write', 'conversations:read', 'conversations:write',
+  'conversations:read', 'conversations:write',
+  'guides:read', 'guides:write',
 ]);
 
 export function hasPermission(principal: Grant, permission: string) {
@@ -104,12 +93,6 @@ export class ApiData {
         id TEXT PRIMARY KEY, subject TEXT NOT NULL, digest TEXT UNIQUE NOT NULL,
         permissions TEXT NOT NULL, devices TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT
       );
-      CREATE TABLE IF NOT EXISTS api_scripts (
-        id TEXT PRIMARY KEY, owner TEXT, source TEXT NOT NULL, title TEXT NOT NULL,
-        archived INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-        revision INTEGER NOT NULL DEFAULT 1, document TEXT NOT NULL, platforms TEXT NOT NULL,
-        step_count INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS api_conversations (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL,
         title TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -117,7 +100,7 @@ export class ApiData {
       );
       CREATE TABLE IF NOT EXISTS api_turns (
         conversation_id TEXT NOT NULL REFERENCES api_conversations(id) ON DELETE CASCADE,
-        turn INTEGER NOT NULL, run_id TEXT NOT NULL UNIQUE, status TEXT, reason TEXT, finished_at TEXT,
+        turn INTEGER NOT NULL, run_id TEXT NOT NULL UNIQUE, status TEXT, reason TEXT, finished_at TEXT, guide_ref TEXT,
         PRIMARY KEY(conversation_id, turn)
       );
       CREATE TABLE IF NOT EXISTS api_messages (
@@ -136,13 +119,13 @@ export class ApiData {
         run_id TEXT NOT NULL, body TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS api_messages_turn ON api_messages(conversation_id,turn,role);
-      CREATE INDEX IF NOT EXISTS api_scripts_created ON api_scripts(created_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS api_conversations_created ON api_conversations(created_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS api_conversations_device ON api_conversations(device_id,created_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS api_conversations_owner ON api_conversations(owner,device_id,created_at DESC,id DESC);
     `);
     this.transaction(() => {
       const columns = this.db.prepare('PRAGMA table_info(api_turns)').all().map(row => row.name);
+      if (!columns.includes('guide_ref')) this.db.exec('ALTER TABLE api_turns ADD COLUMN guide_ref TEXT');
       if (columns.includes('finished_at')) return;
       this.db.exec('ALTER TABLE api_turns ADD COLUMN reason TEXT; ALTER TABLE api_turns ADD COLUMN finished_at TEXT');
       // Only backfill evidence still on disk. A conversation can outlive its runs.
@@ -163,23 +146,6 @@ export class ApiData {
       this.db.exec('ROLLBACK');
       throw error;
     }
-  }
-
-  seedScripts() {
-    this.transaction(() => {
-      const insert = this.db.prepare(`INSERT INTO api_scripts
-        (id, source, title, created_at, updated_at, document, platforms, step_count)
-        VALUES (?, 'builtin', ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET title=excluded.title, document=excluded.document,
-          platforms=excluded.platforms, step_count=excluded.step_count, updated_at=excluded.updated_at,
-          revision=api_scripts.revision+1
-        WHERE api_scripts.document!=excluded.document OR api_scripts.title!=excluded.title`);
-      const now = timestamp();
-      for (const [id, file, title] of builtinScripts) {
-        const script = JSON.parse(readFileSync(join(bundledScripts, file + '.json'), 'utf8'));
-        insert.run(id, title, now, now, JSON.stringify(script), JSON.stringify(platforms), script.steps.length);
-      }
-    });
   }
 
   issueToken(subject: string, access: string[], devices: string[]) {
@@ -226,101 +192,6 @@ export class ApiData {
     if (!principal.tokenId) return;
     return this.grant(this.db.prepare('SELECT * FROM api_tokens WHERE id = ? AND subject = ? AND revoked_at IS NULL')
       .get(principal.tokenId, principal.subject) as Token | undefined);
-  }
-
-  private scriptRow(grant: Grant, id: string): Script {
-    const item = this.db.prepare('SELECT * FROM api_scripts WHERE id = ?').get(id) as Script | undefined;
-    if (!item) throw new ApiError(404, 'SCRIPT_NOT_FOUND');
-    requireOwner(grant, item.owner, 'SCRIPT_NOT_FOUND');
-    return item;
-  }
-
-  private scriptSummary(item: Omit<Script, 'document' | 'owner' | 'revision'>) {
-    return {
-      id: item.id, title: item.title, source: item.source, archived: item.archived === 1,
-      stepCount: item.step_count, platforms: JSON.parse(item.platforms),
-      createdAt: item.created_at, updatedAt: item.updated_at,
-    };
-  }
-
-  listScripts(grant: Grant, includeArchived: boolean, page: Pick<HistoryFilter, 'before' | 'limit'> = {}) {
-    const query = new HistoryQuery(page, 'scripts');
-    if (!includeArchived) query.add('archived=0');
-    if (!hasPermission(grant, '*')) query.add('(owner IS NULL OR owner=?)', grant.subject);
-    const rows = this.db.prepare(`
-      SELECT id,title,source,archived,step_count,platforms,created_at,updated_at FROM api_scripts ${query.sql}
-    `).all(...query.values) as Omit<Script, 'document' | 'owner' | 'revision'>[];
-    return rows.map(item => this.scriptSummary(item));
-  }
-
-  // Do not search other users' libraries, even for administrators. Return
-  // metadata only and defer reading the recording until a tool is called.
-  namedScripts(grant: Grant, platform: Platform, name: string) {
-    requirePermission(grant, 'scripts:read');
-    const byId = /^script:[a-f0-9-]{36}$/i.test(name);
-    const rows = this.db.prepare(`
-      SELECT id,title,revision FROM api_scripts
-      WHERE source='user' AND owner=? AND archived=0
-        AND ${byId ? 'id' : 'trim(title)'}=? COLLATE NOCASE
-        AND EXISTS (SELECT 1 FROM json_each(platforms) WHERE value=?)
-      LIMIT 2
-    `).all(grant.subject, byId ? name.slice(7) : name, platform) as Pick<Script, 'id' | 'title' | 'revision'>[];
-    return rows;
-  }
-
-  recordedScript(grant: Grant, platform: Platform, id: string, revision: number) {
-    requirePermission(grant, 'scripts:read');
-    const item = this.scriptRow(grant, id);
-    if (item.source !== 'user' || item.owner !== grant.subject || item.archived ||
-        item.revision !== revision || !JSON.parse(item.platforms).includes(platform))
-      throw new ApiError(409, 'SKILL_CHANGED');
-    return JSON.parse(item.document) as unknown;
-  }
-
-  createScript(grant: Grant, title: string, document: { steps: unknown[] }, supported: Platform[]) {
-    const id = randomUUID(), now = timestamp();
-    this.db.prepare(`INSERT INTO api_scripts
-      (id,owner,source,title,created_at,updated_at,document,platforms,step_count)
-      VALUES (?,?,'user',?,?,?,?,?,?)`)
-      .run(id, grant.subject, title, now, now, JSON.stringify(document), JSON.stringify(supported), document.steps.length);
-    return this.getScript(grant, id);
-  }
-
-  getScript(grant: Grant, id: string) {
-    const item = this.scriptRow(grant, id);
-    return { summary: this.scriptSummary(item), etag: resourceTag(item) };
-  }
-
-  getScriptContent(grant: Grant, id: string, etag?: string) {
-    const item = this.scriptRow(grant, id);
-    const tag = contentTag(item.document);
-    if (etag !== undefined) requireMatch(tag, etag);
-    return { document: JSON.parse(item.document), etag: tag };
-  }
-
-  updateScript(grant: Grant, id: string, etag: string | undefined,
-    change: { title?: string; script?: { steps: unknown[] }; archived?: boolean }, supported?: Platform[]) {
-    return this.transaction(() => {
-      const item = this.scriptRow(grant, id);
-      if (item.source === 'builtin') throw new ApiError(409, 'BUILTIN_SCRIPT');
-      requireMatch(resourceTag(item), etag);
-      this.db.prepare(`UPDATE api_scripts SET title=?,archived=?,document=?,platforms=?,step_count=?,
-          updated_at=?,revision=revision+1 WHERE id=?`)
-        .run(change.title ?? item.title, change.archived === undefined ? item.archived : Number(change.archived),
-          change.script ? JSON.stringify(change.script) : item.document,
-          supported ? JSON.stringify(supported) : item.platforms,
-          change.script?.steps.length ?? item.step_count, timestamp(), id);
-      return this.getScript(grant, id);
-    });
-  }
-
-  deleteScript(grant: Grant, id: string, etag: string | undefined) {
-    this.transaction(() => {
-      const item = this.scriptRow(grant, id);
-      if (item.source === 'builtin') throw new ApiError(409, 'BUILTIN_SCRIPT');
-      requireMatch(resourceTag(item), etag);
-      this.db.prepare('DELETE FROM api_scripts WHERE id = ?').run(id);
-    });
   }
 
   private conversationRow(grant: Grant, id: string) {
@@ -391,7 +262,7 @@ export class ApiData {
     // A manual action may also belong to the conversation but has no user message.
     const rows = this.db.prepare(`
       SELECT t.turn, t.run_id AS runId, COALESCE(t.status, r.status, 'unknown') AS status,
-        t.reason, t.finished_at AS finishedAt, u.created_at AS startedAt,
+        t.reason, t.finished_at AS finishedAt, t.guide_ref AS guideRef, u.created_at AS startedAt,
         u.content AS user, a.content AS assistant, a.reply_requested AS replyRequested
       FROM api_turns t
       JOIN api_messages u ON u.conversation_id=t.conversation_id AND u.turn=t.turn AND u.role='user'
@@ -403,6 +274,7 @@ export class ApiData {
       turn: Number(row.turn), runId: row.runId, status: row.status, startedAt: row.startedAt,
       reason: row.reason ?? undefined, finishedAt: row.finishedAt ?? undefined,
       user: row.user, assistant: row.assistant ?? undefined,
+      ...(row.guideRef && hasPermission(grant, 'guides:read') ? { guideRef: JSON.parse(String(row.guideRef)) } : {}),
       replyRequested: row.replyRequested === null ? undefined : row.replyRequested === 1,
     }));
   }
@@ -446,7 +318,7 @@ export class ApiData {
     if (message) this.insertMessage(id, turn, runId, 'user', message);
     const { count } = this.db.prepare('SELECT COUNT(*) AS count FROM api_conversation_steps WHERE conversation_id = ?')
       .get(id) as { count: number };
-    return { id, turn, remainingSteps: maxScriptSteps - count };
+    return { id, turn, remainingSteps: maxDemonstrationSteps - count };
   }
 
   // Read the history at execution time so queued jobs don't duplicate a long conversation in SQLite.
@@ -492,7 +364,7 @@ export class ApiData {
   // that rules out dispatch here. Missing or expired service data is unsafe.
   private lockedBeforeBack(item: Conversation, runId: string, turn: number, state: Checkpoint) {
     if (state.collection || item.platform === 'ios' || state.review !== true || state.lastAction !== undefined ||
-        !isDeepStrictEqual(state.attempted, []) || !isDeepStrictEqual(state.notes, []) || !state.goals) return false;
+        ('attempted' in state && !isDeepStrictEqual(state.attempted, [])) || !isDeepStrictEqual(state.notes, []) || !state.goals) return false;
     const plan = new ConversationGoals(state.request, item.platform);
     const initial = plan.snapshot();
     if (!plan.allowAutomaticRows || !initial?.collection || initial.remaining.length !== 2 ||
@@ -500,12 +372,12 @@ export class ApiData {
         !isDeepStrictEqual({ ...initial, collectionApp: undefined }, { ...state.goals, collectionApp: undefined }))
       return false;
     if (this.db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='table'
-        AND name IN ('service_runs','service_events','service_confirmed_steps')`).get()?.n !== 3) return false;
+        AND name IN ('service_runs','service_events')`).get()?.n !== 2) return false;
     const run = this.db.prepare(`
       SELECT request, result, lastEventId FROM service_runs WHERE id=? AND conversationId=? AND deviceId=? AND owner=?
         AND kind='chat' AND status='needs_review' AND reason='DEVICE_LOCKED' AND cancelRequestedAt IS NULL
-        AND cleanupError IS NULL AND NOT EXISTS (SELECT 1 FROM service_confirmed_steps WHERE runId=service_runs.id)
-    `).get(runId, item.id, item.device_id, item.owner);
+        AND cleanupError IS NULL AND NOT EXISTS (SELECT 1 FROM api_conversation_steps WHERE conversation_id=? AND turn=?)
+    `).get(runId, item.id, item.device_id, item.owner, item.id, turn);
     if (!run) return false;
     try {
       const request = JSON.parse(String(run.request)), result = JSON.parse(String(run.result));
@@ -530,6 +402,56 @@ export class ApiData {
     } catch { return false; }
   }
 
+  // A timeout is usable only with the host's safe-to-resume receipt and the
+  // immediately following successful continuation. Never skip a manual turn,
+  // infer consent from assistant prose, or promote a partially retained run.
+  private continuedNavigation(item: Conversation, id: string, turn: number, app: string) {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_runs'").get()) return false;
+    const pair = this.db.prepare(`
+      SELECT t.turn, t.status, t.reason, m.content, r.id, r.request, r.result, r.startedAt, r.finishedAt
+      FROM api_turns t
+      JOIN api_messages m ON m.conversation_id=t.conversation_id AND m.turn=t.turn AND m.run_id=t.run_id AND m.role='user'
+      JOIN service_runs r ON r.id=t.run_id AND r.conversationId=t.conversation_id AND r.status=t.status AND r.reason IS t.reason
+      WHERE t.conversation_id=? AND t.turn IN (?,?) AND r.owner=? AND r.deviceId=? AND r.kind='chat'
+        AND r.cancelRequestedAt IS NULL AND r.cleanupError IS NULL
+      ORDER BY t.turn
+    `).all(id, turn, turn + 1, item.owner, item.device_id);
+    const [first, next] = pair;
+    if (pair.length !== 2 || first.status !== 'needs_review' || first.reason !== 'TIME_BUDGET' ||
+        next.status !== 'succeeded' || next.reason !== null || continuationReply(String(next.content)) !== 'resume' ||
+        !(Date.parse(String(first.finishedAt)) <= Date.parse(String(next.startedAt)))) return false;
+    // A device control run need not have been attached to this conversation.
+    if (this.db.prepare(`SELECT 1 FROM service_runs WHERE deviceId=? AND id NOT IN (?,?)
+        AND kind NOT IN ('capture','diagnose') AND startedAt BETWEEN ? AND ? LIMIT 1`)
+      .get(item.device_id, first.id, next.id, first.finishedAt, next.startedAt)) return false;
+
+    const steps = this.db.prepare('SELECT document FROM api_conversation_steps WHERE conversation_id=? AND turn=?');
+    try {
+      for (const run of pair) {
+        const request = JSON.parse(String(run.request)), result = JSON.parse(String(run.result));
+        if (request?.kind !== 'chat' || request.input?.record === false || request.input?.message?.trim() !== run.content ||
+            result?.kind !== 'chat' || result.conversationId !== id || result.turn !== run.turn || result.replyRequested ||
+            (run === first && result.autoContinuable !== true)) return false;
+        let count = 0;
+        for (const row of steps.iterate(id, run.turn)) {
+          count++;
+          const step = JSON.parse(String(row.document));
+          if (step.action === 'launchApp' && step.app === app) continue;
+          if (step.inApp !== app) return false;
+          if (['swipe', 'back', 'dismissKeyboard', 'check', 'checkImage', 'checkScreenText'].includes(step.action)) continue;
+          if (navigationAnchor(step)) continue;
+          // A verified recent row may connect two navigation steps. Its
+          // contents and its image can never become a reusable destination.
+          if (app === 'com.tencent.mm' && step.action === 'tapImage' && step.label === '最近在搜匹配项' &&
+              isImageTarget(step.anchor)) continue;
+          return false;
+        }
+        if (count !== result.confirmedStepCount) return false;
+      }
+    } catch { return false; }
+    return true;
+  }
+
   navigationAnchors(grant: Grant, id: string, app: string) {
     if (!hasPermission(grant, 'conversations:read')) return [];
     const item = this.conversationRow(grant, id);
@@ -537,17 +459,31 @@ export class ApiData {
     // Reuse the retained recordings directly. Deleting history removes the
     // associated suggestions and there is no separate cache to invalidate.
     const rows = this.db.prepare(`
-      SELECT s.document FROM api_conversation_steps s
+      SELECT s.document, t.conversation_id, t.turn, t.run_id, t.status FROM api_conversation_steps s
       JOIN api_turns t ON t.conversation_id=s.conversation_id AND t.turn=s.turn
       JOIN api_conversations c ON c.id=s.conversation_id
-      WHERE c.owner=? AND c.device_id=? AND t.status='succeeded'
+      WHERE c.owner=? AND c.device_id=?
+        AND EXISTS (SELECT 1 FROM api_messages m WHERE m.conversation_id=t.conversation_id
+          AND m.turn=t.turn AND m.run_id=t.run_id AND m.role='user')
+        AND (t.status='succeeded' OR (t.status='needs_review' AND t.reason='TIME_BUDGET'
+          AND EXISTS (SELECT 1 FROM api_turns n WHERE n.conversation_id=t.conversation_id
+            AND n.turn=t.turn+1 AND n.status='succeeded')))
+        AND json_valid(s.document)
         AND json_extract(s.document,'$.action')='tapImage' AND json_extract(s.document,'$.inApp')=?
       ORDER BY t.finished_at DESC, s.sequence LIMIT 48
     `).all(item.owner, item.device_id, app);
     const results: NavigationAnchor[] = [];
+    const continued = new Map<string, boolean>();
     for (const row of rows) {
       const candidate = navigationAnchor(JSON.parse(String(row.document)));
-      if (candidate && !results.some(r => r.anchor.rgb === candidate.anchor.rgb)) results.push(candidate);
+      if (!candidate || results.some(r => r.anchor.rgb === candidate.anchor.rgb)) continue;
+      if (row.status !== 'succeeded') {
+        const run = String(row.run_id);
+        if (!continued.has(run))
+          continued.set(run, this.continuedNavigation(item, String(row.conversation_id), Number(row.turn), app));
+        if (!continued.get(run)) continue;
+      }
+      results.push(candidate);
       if (results.length >= 6) break;
     }
     return results;
@@ -605,22 +541,24 @@ export class ApiData {
     if (item?.active_run !== change.runId) throw new ApiError(409, 'CONVERSATION_BUSY');
     const { next } = this.db.prepare(`SELECT COALESCE(MAX(sequence),0)+1 AS next
       FROM api_conversation_steps WHERE conversation_id = ?`).get(change.id) as { next: number };
-    if (next > maxScriptSteps) throw new ApiError(409, 'RECORDING_FULL');
+    if (next > maxDemonstrationSteps) throw new ApiError(409, 'RECORDING_FULL');
     this.db.prepare('INSERT INTO api_conversation_steps VALUES (?,?,?,?)')
       .run(change.id, next, change.turn, JSON.stringify(change.step));
     this.db.prepare('UPDATE api_conversations SET updated_at=?,revision=revision+1 WHERE id=?')
       .run(timestamp(), change.id);
   }
 
-  completeConversation(change: { id: string; turn: number; runId: string; status: string; reason?: string; answer?: string; replyRequested?: boolean }) {
+  completeConversation(change: { id: string; turn: number; runId: string; status: string; reason?: string;
+    answer?: string; replyRequested?: boolean; guideRef?: { id: string; version: number; name: string } }) {
     const finished = timestamp();
     const updated = this.db.prepare(`UPDATE api_conversations SET active_run=NULL,updated_at=?,revision=revision+1
       WHERE id=? AND active_run=?`).run(finished, change.id, change.runId);
     if (!updated.changes) return;
     if (change.status === 'succeeded')
       this.db.prepare('DELETE FROM api_checkpoints WHERE conversation_id=? AND run_id=?').run(change.id, change.runId);
-    this.db.prepare('UPDATE api_turns SET status=?,reason=?,finished_at=? WHERE conversation_id=? AND turn=? AND run_id=?')
-      .run(change.status, change.reason ?? null, finished, change.id, change.turn, change.runId);
+    this.db.prepare('UPDATE api_turns SET status=?,reason=?,finished_at=?,guide_ref=? WHERE conversation_id=? AND turn=? AND run_id=?')
+      .run(change.status, change.reason ?? null, finished, change.guideRef ? JSON.stringify(change.guideRef) : null,
+        change.id, change.turn, change.runId);
     if (change.answer) return this.insertMessage(change.id, change.turn, change.runId, 'assistant',
       change.answer, change.replyRequested);
   }

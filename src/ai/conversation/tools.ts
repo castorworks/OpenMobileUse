@@ -33,12 +33,11 @@ type DecisionState = {
 export function conversationTools(
   token: string, platform: Platform,
   nativeControls: ReturnType<typeof screenControls>, captured: Awaited<ReturnType<typeof inspectFrame>>,
-  { swipeRequest, player, form, sendImage, inspectScreen, useNativeView, swipeSpent, skillEvidence, needsScreen,
+  { swipeRequest, player, form, sendImage, inspectScreen, useNativeView, swipeSpent,
     capabilities, tryAlternative, focusedInput, focusEditor }:
     DecisionState & {
       swipeRequest: ReturnType<typeof singleSwipeRequest>; player: boolean; form: boolean;
-      sendImage: boolean; inspectScreen: boolean; useNativeView: boolean; swipeSpent: boolean; skillEvidence: boolean;
-      needsScreen?: boolean;
+      sendImage: boolean; inspectScreen: boolean; useNativeView: boolean; swipeSpent: boolean;
     },
   findingTargets: string[] = [],
   collection?: { active?: string; needsReviews: boolean },
@@ -55,7 +54,7 @@ export function conversationTools(
   );
   if (collection) swipe.function.description = 'Move the finger once. Save visible items before moving.';
   else swipe.function.parameters.properties.note = { type: 'string', maxLength: 180 };
-  const evidence = needsScreen ? [] : ['foreground', ...(skillEvidence ? ['lastSkill'] : [])];
+  const evidence = ['foreground'];
   evidence.push(...targets.keys(), ...screenText.keys());
   let tools: Tool[] = [
     textTool(token, 'launch_app', 'Open settings or a known installed package/bundle ID. No names.',

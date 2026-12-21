@@ -30,7 +30,7 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   };
   const running = Promise.withResolvers();
   const unblock = Promise.withResolvers();
-  let waitForTap = false;
+  let waitForModel = false;
   let loseReceipt = false;
   let changingPreview = false;
   let previewTick = 0;
@@ -66,10 +66,6 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
             view.window = 'details';
             throw Error('driver timeout');
           }
-          if (waitForTap) {
-            running.resolve();
-            await unblock.promise;
-          }
         }),
         observe: async () => ({ page: 'other' }),
         close: noop, launch: noop, back: noop, move: noop,
@@ -82,6 +78,17 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    if (!body.tools?.length) {
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: {
+        role: 'assistant', content: '---\nname: Settings\ndescription: Check settings page\nplatforms: [harmony]\n---\nCheck the active screen.',
+      } }] }));
+      return;
+    }
+    if (waitForModel) {
+      running.resolve();
+      await unblock.promise;
+    }
     const observation = JSON.parse(body.messages.findLast((entry) => entry.role === 'user').content);
     const args = {
       evidence: observation.controls[0].ref, message: '设置已打开。', observationId: observation.observationId,
@@ -203,27 +210,23 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   assert.equal((await workbench.runDetails(device.id, chat.turns[0].runId)).result.answer, '设置已打开。');
   assert.ok(chat.revision);
   assert.equal(chat.stepCount, 1);
-  const draft = await workbench.draftSkill({ conversationId: chat.id, title: '检查设置' });
-  assert.equal(draft.steps[0].action, 'check');
-  const external = await workbench.exportSkill(draft, 'json');
-  const portable = await workbench.importSkill(external.data);
-  assert.deepEqual(portable, draft);
-  const skillRun = await workbench.start(device.id, 'script', { skill: portable });
-  await workbench.watchers.get(skillRun)?.done;
-  assert.equal(finished.get(skillRun).status, 'succeeded');
-  const history = await workbench.history(device.id, true);
-  assert.equal(history.history[0].id, skillRun);
+  const draft = await workbench.learnGuide({ conversationId: chat.id, goal: '检查设置' });
+  assert.match(draft.markdown, /Check the active screen/);
+  const saved = await workbench.saveGuide(draft);
+  assert.equal(saved.name, 'Settings');
+  const history = await workbench.history(device.id);
+  assert.equal(history.history[0].id, chatRun);
   assert.equal(history.history[0].summaryOnly, true);
-  assert.equal((await workbench.runDetails(device.id, skillRun)).status, 'succeeded');
 
-  const tapSkill = { ...portable, id: 'test.tap', title: '点击设置', steps: [{ action: 'tap', id: 'settings' }] };
-  waitForTap = true;
-  const active = await workbench.start(device.id, 'script', { skill: tapSkill });
+  waitForModel = true;
+  const active = await workbench.start(device.id, 'chat', {
+    message: '核对应用已打开', guideRef: { id: saved.id, version: saved.version },
+  });
   await running.promise;
   await workbench.shutdown();
   assert.equal((await api.getRun(active)).status, 'running');
   unblock.resolve();
   assert.equal((await api.waitRun(active)).status, 'succeeded');
   assert.equal((await api.json('/healthz')).status, 'ok');
-  assert.equal(taps, 3);
+  assert.equal(taps, 2);
 });

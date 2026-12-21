@@ -2,7 +2,7 @@
 
 [English](../cli.md) · 简体中文
 
-CLI 通过 Open Mobile Use 服务发现设备、执行对话、单步操作、JSON 脚本和 Agent 任务，结果以 JSON 输出。`node dist/cli.js --help` 列出所有命令，`node dist/cli.js <命令> --help` 显示该命令的用法。
+CLI 通过 Open Mobile Use 服务发现设备、管理技能、执行对话、单步操作和 Agent 任务，结果以 JSON 输出。`node dist/cli.js --help` 列出所有命令，`node dist/cli.js <命令> --help` 显示该命令的用法。
 
 ## 界面语言
 
@@ -13,7 +13,7 @@ node dist/cli.js --lang zh-CN --help
 node dist/cli.js --lang en --help
 ```
 
-在 PowerShell 中用 `$env:OMU_LANG = 'zh-CN'` 设置当前终端的语言，在 macOS shell 中用 `export OMU_LANG=zh-CN`。生成的 JSON、错误码和脚本字段仍可供程序读取。`doctor` 发现可诊断的问题时会把对应语言的建议写到标准错误流，使用 `--json` 时只输出 JSON 报告。
+在 PowerShell 中用 `$env:OMU_LANG = 'zh-CN'` 设置当前终端的语言，在 macOS shell 中用 `export OMU_LANG=zh-CN`。生成的 JSON 和错误码仍可供程序读取。`doctor` 发现可诊断的问题时会把对应语言的建议写到标准错误流，使用 `--json` 时只输出 JSON 报告。
 
 ## 准备
 
@@ -56,7 +56,7 @@ node dist/cli.js doctor --device "$DEVICE" --json
 
 单步命令直接操作前台界面，无需配置模型。
 
-对支持的 Android 和 HarmonyOS 手机，`prepare` 会按需唤醒，并在确认只需上滑时尝试解锁。遇到密码或生物识别提示，请在手机上完成验证。对话、Agent 和脚本启动时会自动准备设备。准备完成后请重新采集画面，再使用坐标操作。
+对支持的 Android 和 HarmonyOS 手机，`prepare` 会按需唤醒，并在确认只需上滑时尝试解锁。遇到密码或生物识别提示，请在手机上完成验证。对话和 Agent 任务启动时会自动准备设备。准备完成后请重新采集画面，再使用坐标操作。
 
 ```sh
 node dist/cli.js prepare --device "$DEVICE" --json
@@ -105,51 +105,48 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 `input` 默认追加到原值末尾，省略标识和名称时输入到当前聚焦的普通输入框。`--replace` 替换全文，配合 `--text ''` 可清空。`--stdin` 从标准输入读取文字，适合含引号或首尾空格的文本。
 
-## 脚本和条件等待
+## 对话技能
 
-用 `node dist/cli.js skills --json` 查看服务上已安装的[业务技能](skills.md)，列表默认为空。使用 `--skill-file` 直接运行导出的 JSON。每次从 `--script`、`--skill-file` 和 `--skill` 中选一项。
-
-带参数的技能使用 `--skill-args` 传入一个 JSON 对象。例如[搜索模板](skills.md)接受 `{"query":"猫咪"}`。录制可能保存传入的文本，请勿传入凭据。
-
-将搜索模板另存为 `skill.json`，在测试手机上打开搜索页。下例会提交一次搜索。
+用 `guides` 管理 [SKILL.md 指引](skills.md)。配置服务后，可以在 PowerShell 或 macOS 终端使用以下命令。第一条命令会**实际操作所选手机**。若本轮有录制，CLI 会再请求一次模型，根据本轮消息的前 500 个字符和已确认操作的摘要提炼草稿。
 
 ```sh
-node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json --skill-args '{"query":"OpenMobileUse"}' --json
+node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./SKILL.md --json
 ```
 
-`run` 按顺序执行 JSON 脚本，不调用模型。加 `--repeat <次数>` 可连续执行 1 到 100 轮，加 `--output <目录>` 会为每次运行保存一份 JSON 报告。下例使用 [examples/scripts/settings-search.json](../../examples/scripts/settings-search.json)，它在三端的系统设置中搜索并退出，按简体中文界面编写。
+在输出中查看 `guideFile` 或 `guideError`。CLI 不会覆盖已有文件，导出失败也不会撤销手机上已发生的操作。请先审阅草稿、移除隐私信息，再导入，保存为当前账号的新技能。
 
 ```sh
-node dist/cli.js run --device "$DEVICE" --script examples/scripts/settings-search.json --output ./results --json
-node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
+node dist/cli.js guides --import ./SKILL.md --json
+node dist/cli.js guides --json
 ```
 
-旧版手写脚本和对话录制使用同一种 JSON。CLI 也可以直接重放已有的 V2 录制。顶层包含 `steps`，每一步把 `action` 和参数写在同一个对象里。可在顶层用 `platform` 限定手机平台，或用 `targets` 定义按平台选择的控件，再通过步骤中的 `target` 引用。`platforms` 可限定某一步适用的手机平台。
+将下方的 `<UUID>@<version>` 换成返回的 `id` 和当前 `version`。指定版本只在本轮生效。普通对话省略 `--guide` 时，服务可自动匹配已保存的技能。
 
-录制中的 `goHome` 会核对 Android、HarmonyOS 或 iOS 的主屏幕，`pauseVideoCenter` 会核对同一作品的暂停状态，`verifiedSearch` 会核对实际搜索词和请求的结果。
+```sh
+node dist/cli.js chat --device "$DEVICE" --guide '<UUID>@<version>' --message '查看蓝牙状态' --json
+```
 
-常用动作有 `launchApp`、`tap`、`swipe`、`input`、`back` 和 `waitFor`。参数沿用单步命令，JSON 中使用 `fromX`、`durationMs`、`timeoutMs` 等小驼峰字段。可用 `id`、`label` 和 `role` 定位控件。iOS 的 `back` 指定页面上的导航或取消按钮，鸿蒙与 Android 使用系统返回键。软件键盘打开时，第一次返回可能只收起键盘。
+读取或引用技能需要 `guides:read`，导入需要 `guides:write`。提炼时，CLI 会从对话中读取截至本轮的已确认动作，再调用 `/api/guides/learn`。除常规对话权限外，读取录制还需要 `artifacts:read`，提炼需要 `guides:write` 和 `runs:submit`。如果本轮没有已录制的动作，输出中的 `guideError` 为 `NO_RECORDING`。
+
+## 条件等待与导航
+
+iOS 的 `back` 需要指定页面上的导航或取消按钮，鸿蒙与 Android 使用系统返回键。软件键盘打开时，第一次返回可能只收起键盘。
 
 `waitFor` 等待控件出现（`visible`）或消失（`hidden`）。短暂出现多个同名控件时会继续等待，直到出现唯一匹配项或控件全部消失。超时时，同名冲突仍存在会返回 `AMBIGUOUS_ELEMENT`，界面无法读取会返回对应的读取错误，其余情况返回 `WAIT_TIMEOUT`。
 
-通用脚本按名称或标识操作控件时，遇到定位失败会在原页面重新核对目标，最多尝试三次。已指定 `observation` 的步骤会严格核对该次采集。步骤失败后，报告中的 `failedStep` 指出失败的是第几步（从 1 开始），并附错误码。退出码 0 表示成功，1 表示执行失败，2 表示参数或脚本无效。
-
-`run --skill-file` 可直接运行工作台导出或 `chat` 保存的技能 JSON，参数通过 `--skill-args` 提供。已有脚本仍可用 `run --script`。录制步骤带有 `inApp`，部分步骤还会检查 `reading` 或 `screen`。选择相同手机平台的兼容设备，并先恢复起始界面。涉及画面文字的步骤使用本机识别。 [录制条件](desktop.md#技能制作)
-
 ## 自由对话
 
-`chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 可把已确认的步骤导出为独立的 API 技能文件，供 CLI 重放或导入工作台。
+`chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 只接受以 `.md` 结尾的新文件路径。
 
-若返回 `DEVICE_LOCKED`，请在手机上解锁后重新运行命令。对话可以按应用显示名称查找已安装应用。设备未提供名称或有同名应用时，可在指令中写明包名或 bundle ID。单步 `launch --app` 和脚本仍使用应用标识或 `settings`。
+若返回 `DEVICE_LOCKED`，请在手机上解锁后重新运行命令。对话可以按应用显示名称查找已安装应用。设备未提供名称或有同名应用时，可在指令中写明包名或 bundle ID。单步 `launch --app` 使用应用标识或 `settings`。
 
 ```sh
-node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./skill.json
-node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json
+node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --json
 ```
 
 ## Agent 自主导航
 
-`agent` 按任务文件让模型逐步操作手机。主机只执行任务允许的动作，并根据新的观察独立核对检查点。`--repeat` 和 `--output` 的用法与 `run` 相同。
+`agent` 按任务文件让模型逐步操作手机。主机只执行任务允许的动作，并根据新的观察独立核对检查点。用 `--repeat` 指定运行 1 至 100 轮，用 `--output <目录>` 保存 JSON 报告。
 
 通过 `--model-profile` 选择宿主授权的模型配置。省略时使用宿主默认配置。服务启动时读取 `OMU_MODEL_BASE_URL`、`OMU_MODEL` 和 `OMU_MODEL_KEY_ENV`，模型密钥也在宿主配置。要允许默认模型查看截图，启动服务前设置 `OMU_ALLOW_MODEL_IMAGES=true`。多模型配置可用 `OMU_MODEL_PROFILES` 指定 JSON 数组。
 
@@ -159,7 +156,7 @@ node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json
 
 服务会计入工具参数定义，并根据缩放后的图片尺寸估算图像开销。遇到控件密集的页面，对话优先保留与指令匹配的控件、新出现的标签、本机识别文字和近期笔记。裁剪控件时会同步移除工具参数中的对应引用。如果上下文无法同时容纳截图和本轮请求，对话会改用原生控件和本机文字识别。
 
-对话会根据用户语言选用中文或英文提示，每轮只加入与当前工具和证据相关的规则。用户目标、屏幕内容和技能摘要单独传递，不会写入系统指令。技能完成后，可以引用 `lastSkill` 回执作为证据。执行新的设备动作后，该回执只作历史参考。前台应用名只能证明当前打开的应用。
+对话会根据用户语言选用中文或英文提示，每轮只加入与当前工具和证据相关的规则。用户目标、屏幕内容和技能指引单独传递，不会写入系统指令。前台应用名只能证明当前打开的应用。
 
 在仓库根目录运行 `npm run eval:prompts` 可离线比较系统提示和完整请求的大小。评估使用模拟设备和模型回复，不向在线模型发请求。输出以 UTF-8 字节计量，实际 token 用量和任务成功率需要单独评测。
 
@@ -174,7 +171,7 @@ node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-searc
 
 ### 任务文件与视觉定位
 
-任务 JSON 包含 `schemaVersion: 1`、`id`、`goal`、允许的前台 `apps`、命名的 `actions`、有序 `checkpoints`，以及可选的 `limits.turns`（默认 20，最多 100）、`limits.ms`（默认 120000，最多 600000）。每个动作指定所在 App 和一个通用脚本步骤。检查点指定所需动作 `afterAction`、目标 App、控件及所需状态。
+任务 JSON 包含 `schemaVersion: 1`、`id`、`goal`、允许的前台 `apps`、命名的 `actions`、有序 `checkpoints`，以及可选的 `limits.turns`（默认 20，最多 100）、`limits.ms`（默认 120000，最多 600000）。每个动作指定所在 App 和一项允许的设备操作。检查点指定所需动作 `afterAction`、目标 App、控件及所需状态。
 
 模型只看到当前 App、允许的动作名称和检查点。需要看图才能定位的控件（例如包含图像的画布），在动作中声明 `visual: true`，并用 `id` 或 `label` 唯一定位该控件。启用 `--vision` 后，模型可以请求查看该控件区域的截图（`request_view`），在截图内选择点击位置（`tap_visual`），由主机换算成设备坐标执行。截图只在内存中保留。
 

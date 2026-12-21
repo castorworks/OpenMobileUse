@@ -158,6 +158,7 @@ export function createHistory(ui, { message }) {
       if (s.chat?.id === chatId) {
         s.chat = null;
         s.draft = '';
+        s.guideRef = undefined;
         s.lastChatRun = null;
         s.recordManual = false;
       }
@@ -184,6 +185,7 @@ export function createHistory(ui, { message }) {
       // The turn summary survives run cleanup. Only legacy servers lack status.
       if (turn.status === 'unknown' && details.status) turn.status = details.status;
       turn.reason ??= details.reason;
+      turn.guideRef ??= details.result?.guideRef;
       turn.events = details.events;
       turn.historyError = details.historyError || details.cleanupError;
     } catch (error) {
@@ -245,12 +247,14 @@ export function createHistory(ui, { message }) {
     if ($('chat-search').value !== (s.chatQuery || '')) $('chat-search').value = s.chatQuery || '';
     $('more-chats').hidden = !s.chatCursor;
     if ($('prompt').value !== s.draft) $('prompt').value = s.draft;
+    $('guide-chip').hidden = !s.guideRef;
+    $('guide-chip').textContent = s.guideRef ? t('guideAttached', s.guideRef) + ' ×' : '';
     const run = s.active?.mode === 'chat' ? s.active : s.lastChatRun;
     const turns = [...(chat?.turns || [])];
     if (run && (!chat || chat.id === run.chatId)) {
       const overlay = {
         runId: run.id,
-        user: run.user || runTitle(run),
+        user: run.automatic ? t('automaticContinuation', { count: run.automatic }) : run.user || runTitle(run),
         events: run.events,
         started: run.started,
         ended: run.ended,
@@ -258,6 +262,7 @@ export function createHistory(ui, { message }) {
         status: run.status,
         reason: run.reason,
         assistant: run.result?.answer,
+        guideRef: run.result?.guideRef,
         replyRequested: run.result?.replyRequested,
         historyError: run.historyError || run.cleanupError,
       };
@@ -305,8 +310,7 @@ export function createHistory(ui, { message }) {
       ? t('describeTask')
       : t('chooseDeviceToChat');
     if (follow) stream.scrollTop = stream.scrollHeight;
-    $('open-recording').hidden = !chat?.recordingId || !chat.stepCount;
-    $('open-recording').textContent = t('saveRecording', { steps: counted('stepCount', chat?.stepCount || 0) });
+    $('learn-chat').hidden = !chat?.recordingId || !chat.stepCount;
     $('manual-record-label').hidden = !chat?.id || ui.workspaceMode !== 'chat';
     $('manual-record').checked = !!s.recordManual;
   }

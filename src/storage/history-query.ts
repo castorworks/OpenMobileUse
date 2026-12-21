@@ -14,7 +14,7 @@ export class HistoryQuery {
 
   private readonly created: 'createdAt' | 'created_at';
 
-  constructor(private readonly filter: HistoryFilter, table: 'runs' | 'conversations' | 'scripts') {
+  constructor(private readonly filter: HistoryFilter, table: 'runs' | 'conversations') {
     this.created = table === 'runs' ? 'createdAt' : 'created_at';
     const device = table === 'runs' ? 'deviceId' : 'device_id';
     if (filter.owner !== undefined) this.add('owner=?', filter.owner);

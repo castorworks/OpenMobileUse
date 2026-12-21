@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { conversationTimeLimitMs } from '../../ai/conversation/conversation.js';
-import { compileScript } from '../../automation/runner.js';
 import { parseTask } from '../../automation/tasks/task.js';
 import { connectionError, diagnose, diagnosticView } from '../../devices/doctor.js';
 import type { Dispatch } from '../../devices/session.js';
@@ -18,7 +17,7 @@ import {
 import { NativeServiceDrivers, type ServiceDrivers } from '../devices/drivers.js';
 import { DeviceRegistry } from '../devices/registry.js';
 import { AntiIdle } from '../devices/anti-idle.js';
-import { LiveControls, type TouchInput } from '../devices/live-controls.js';
+import { LiveControls, type ClipboardInput, type TouchInput } from '../devices/live-controls.js';
 import { NativeGestures } from '../devices/native-gestures.js';
 import { RunScheduler } from '../scheduler/scheduler.js';
 import { serviceVersion } from '../version.js';
@@ -112,7 +111,7 @@ export class RunService {
         this.checkAuthorization(json<ServicePrincipal>(row.principal), request);
         this.sessions.reconcile(row.deviceId, row.owner, evidence, observedAt);
       }, (id, blocked) => this.touches.screen(id, blocked));
-    this.results = new RunResults(options.data, this.store, resources, this.artifacts, this.devices);
+    this.results = new RunResults(options.data, this.store, resources);
     this.execution = new RunExecution(this.profiles, resources, captures, this.artifacts, this.results);
     this.submissions = new RunSubmission({
       data: options.data,
@@ -186,6 +185,7 @@ export class RunService {
     return {
       ...serviceVersion,
       antiIdle: true,
+      deviceMonitor: true,
       kinds: [...kinds],
       drivers: this.devices.statuses(),
       modelProfiles: this.profiles.map(({ id, allowsImages }) => ({ id, allowsImages: allowsImages === true })),
@@ -201,10 +201,11 @@ export class RunService {
     return true;
   }
 
-  listDevices(refresh = false) { return this.devices.listDevices(refresh); }
+  listDevices(refresh = false, monitor = false) { return this.devices.listDevices(refresh, monitor); }
+  screenState(id: string) { return this.devices.screenState(id); }
   getDevice(id: string) { return this.devices.getDevice(id); }
   previewSource(id: string, signal: AbortSignal, stillOnly: boolean, principal: ServicePrincipal,
-    notify?: (ready: boolean) => void) {
+    notify?: (ready: boolean, clipboard: boolean) => void) {
     const target = this.devices.transport(id);
     if (!target.available) throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
     if (!this.drivers.preview) throw new ServiceError(503, 'LIVE_PREVIEW_UNAVAILABLE');
@@ -228,12 +229,19 @@ export class RunService {
       },
     };
   }
-  touch(id: string, principal: ServicePrincipal, input: TouchInput) {
+  private nativeControl(id: string, principal: ServicePrincipal, input: TouchInput | ClipboardInput) {
     if (this.draining) throw new ServiceError(503, 'SERVICE_DRAINING');
     const target = this.devices.transport(id);
     if (!target.available) throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
-    const channel = this.controls.touch(id, principal, input, target);
+    return { target, channel: this.controls.channel(id, principal, input, target) };
+  }
+  touch(id: string, principal: ServicePrincipal, input: TouchInput) {
+    const { target, channel } = this.nativeControl(id, principal, input);
     return this.touches.event(id, target, channel, input);
+  }
+  clipboard(id: string, principal: ServicePrincipal, input: ClipboardInput) {
+    const { target, channel } = this.nativeControl(id, principal, input);
+    return this.touches.clipboard(id, target, channel, input);
   }
   listTasks() { return this.submissions.listTasks(); }
   getTask(id: string) { return this.submissions.getTask(id); }
@@ -277,16 +285,13 @@ export class RunService {
     let started = false;
     let result: Result;
     try {
+      if (!kinds.includes(request.kind) || row.kind !== request.kind) throw Error('UNSUPPORTED_COMMAND');
       if (request.kind === 'step' && request.input.recordSkill === true) {
         const input = this.store.manualInputs.get(row.id);
         if (!input) throw Error('RUN_INTERRUPTED');
         Object.assign(request.input, input);
       }
       this.checkAuthorization(principal, request);
-      if (job.inlineSkill) {
-        job.script = this.store.inlineSkills.get(row.id);
-        if (!job.script) throw Error('RUN_INTERRUPTED');
-      }
       const livePlatform = request.input.livePreview !== undefined ? this.devices.deviceRow(row.deviceId).platform : undefined;
       // Both the iPhone stream and XCUITest are bound directly to its UDID.
       // Avoid a multi-second Xcode enumeration while the stream is open.
@@ -348,7 +353,7 @@ export class RunService {
     if (signal.aborted && !timedOutChat && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
       result = { ...result, ...failed(signal, result.reason), cleanupError: result.cleanupError };
     }
-    if (!terminal(this.store.head(row.id).status)) await this.results.publishAndFinish(row, result);
+    if (!terminal(this.store.head(row.id).status)) this.results.finish(row, result);
   }
 
   private offlineDiagnosis(row: RunRow, target: Target): Result {
@@ -391,9 +396,8 @@ export class RunService {
         return verify();
       }));
     };
-    const script = request.kind === 'script' ? await compileScript(job.script, target.platform) : undefined;
     const task = job.task ? await parseTask(job.task, target.platform) : undefined;
-    const mode = script?.mode ?? (request.kind === 'agent' && !task ? 'settings' : 'foreground');
+    const mode = request.kind === 'agent' && !task ? 'settings' : 'foreground';
     let opened: Awaited<ReturnType<ServiceDrivers['open']>> | undefined;
     let stage = 'session';
     const probes: Record<string, unknown>[] = [{ stage: 'connection', ok: true }];
@@ -403,7 +407,7 @@ export class RunService {
     try {
       check();
       const cached = await this.sessions.takeIdle(row.id, row.deviceId, guardedDispatch,
-        this.controls.viewer(request, principal, target));
+        request.kind === 'diagnose' ? undefined : this.controls.viewer(request, principal, target));
       opened = cached;
       check();
       if (request.kind === 'diagnose' && this.drivers.toolchain) {
@@ -422,10 +426,14 @@ export class RunService {
       this.store.markRunning(row.id);
       stage = 'observation';
       if (request.kind === 'diagnose') {
-        await diagnosticView(opened.device);
+        const view = await diagnosticView(opened.device);
         probes.push({ stage, ok: true });
+        // The first live tap must not wait for another cold Appium start.
+        reusable = !!view.visualFallback;
+        this.touches.screen(row.deviceId, view.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined);
         result = { status: 'succeeded', result: {
           kind: 'diagnose', controllable: true, probes, pendingActions: this.listPendingActions(row.deviceId),
+          ...(view.visualFallback && { visualFallback: true }),
         } };
       } else {
         // A slow driver startup may have outlasted the frame the user saw.
@@ -433,15 +441,18 @@ export class RunService {
         this.controls.check(request, principal, target);
         result = await this.execution.execute({
           row, request, job, platform: target.platform, device: opened.device, signal,
-        }, check, script, task);
+        }, check, task);
         reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
-        if (request.input.livePreview && result.status === 'succeeded') this.touches.screen(row.deviceId);
+        if (request.input.livePreview && result.status === 'succeeded')
+          this.touches.screen(row.deviceId, result.result?.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined);
         if (result.reason && ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(result.reason))
           this.touches.screen(row.deviceId, result.reason);
       }
     } catch (error) {
       const code = reason(error);
-      reusable = code === 'STALE_OBSERVATION';
+      reusable = request.kind !== 'diagnose' && code === 'STALE_OBSERVATION';
+      if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
+        this.touches.screen(row.deviceId, code);
       if (request.kind === 'diagnose' && !signal.aborted) {
         probes.push({ stage, ok: false, error: code === 'DEVICE_ERROR' ? diagnose(error) : code });
         result = { status: 'succeeded', result: {

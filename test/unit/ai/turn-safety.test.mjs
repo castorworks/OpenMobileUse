@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
-import { conversationSkills } from '../../../dist/service/runs/workflows.js';
 
 const button = (id, label, x = 10) => ({
   id, role: 'Button', labels: [label], enabled: true, clickable: true, secret: false, editable: false,
@@ -10,7 +8,6 @@ const button = (id, label, x = 10) => ({
 });
 const night = checked => ({ ...button('night', '夜间模式'), role: 'android.widget.Switch', checked });
 const finish = (evidence = 'foreground') => ['finish', { evidence, message: '夜间模式已开启' }];
-const skill = ['run_skill', { skillId: 'demo.route', skillVersion: 1 }];
 const tap = ['tap', { target: 'n1' }];
 
 // Complete the specified number of model replies, then cross the deadline
@@ -19,7 +16,7 @@ const expireAfter = (t, replies) => (count, deadline) => {
   if (count === replies + 1) t.mock.method(Date, 'now', () => deadline + 1);
 };
 
-async function exercise(user, controls, choices, { onTap, workflow, resume, clock } = {}) {
+async function exercise(user, controls, choices, { onTap, resume, clock } = {}) {
   const calls = [], writes = [], recorded = [], events = [];
   const view = { app: 'example.mobile', window: 'main', width: 200, height: 400, rotation: 0, controls };
   const device = {
@@ -37,15 +34,6 @@ async function exercise(user, controls, choices, { onTap, workflow, resume, cloc
     screenshot: assert.fail, close: assert.fail, launch: assert.fail, back: assert.fail, move: assert.fail, observe: assert.fail,
   };
   const signal = new AbortController().signal;
-  const skills = workflow && conversationSkills({
-    run: { device, signal, platform: 'android', row: { principal: '{}', id: 'test', deviceId: 'phone' } },
-    resources: { chatSkills: () => ({
-      discover: async () => [{ id: 'demo.route', title: 'Route', version: 1, platforms: ['android'] }],
-      resolve: async () => ({ steps: workflow }),
-    }) },
-    results: { roundSteps() {} }, check() {}, progress() {},
-    recording: { remaining: () => 100, confirm: steps => recorded.push(...steps) },
-  });
   const decide = async (messages, tools, deadline, count) => {
     count();
     const obs = JSON.parse(messages.at(-1).content);
@@ -58,7 +46,7 @@ async function exercise(user, controls, choices, { onTap, workflow, resume, cloc
   };
   const result = await runConversation(device, 'android:test', 'android', [{ user }], decide, signal,
     async step => recorded.push(step), (name, status) => events.push({ name, status }), () => true,
-    undefined, false, undefined, undefined, skills, resume);
+    undefined, false, undefined, undefined, undefined, resume);
   return { result, calls, writes, recorded, events, device, view };
 }
 
@@ -80,15 +68,11 @@ test('a switch reference proves its reading, never the opposite value asserted b
 });
 
 test('verified goal is persisted as a state check even with foreground-only completion evidence', async () => {
-  const { result, recorded, device, view } = await exercise('请打开夜间模式', [night(false)], [tap, finish()], {
+  const { result, recorded, view } = await exercise('请打开夜间模式', [night(false)], [tap, finish()], {
     onTap: v => { v.controls[0].checked = true; },
   });
   assert.equal(result.status, 'succeeded');
   assert.deepEqual(recorded.map(s => [s.action, s.reading?.checked]), [['tap', false], ['check', true]]);
-  const script = await compileScript({ platform: 'android', steps: recorded }, 'android');
-  view.controls[0].checked = false;
-  const round = await executeRound(device, 'android:test', { script }, new AbortController().signal);
-  assert.equal(round.status, 'succeeded');
   assert.equal(view.controls[0].checked, true);
 });
 
@@ -256,34 +240,12 @@ test('an anonymous editor needs unique native focus, a readable value and an unc
   assert.deepEqual(search.recorded.map(s => s.action), ['verifiedSearch']);
 });
 
-test('a continuation can follow a send but cannot rerun a previously attempted skill', async () => {
+test('a continuation can follow a send without automatically resending', async () => {
   let previous;
   const save = state => { previous = state; };
   const send = button('send', '发送');
   await exercise('发送消息', [send], [tap], { resume: { save } });
   assert.equal(previous.review, false);
-  const controls = [button('shelf', '书架')];
-  const workflow = [{ action: 'tap', id: 'shelf' }];
-  await exercise('查看书架', controls, [skill], { workflow, resume: { save } });
-  assert.deepEqual(previous.attempted, ['demo.route']);
-  const resumed = await exercise('continue', controls, [skill], { workflow, resume: { previous, save } });
-  assert.ok(!resumed.calls[0].tools.some(t => t.function.name === 'run_skill'));
+  const resumed = await exercise('continue', [send], [], { resume: { previous, save } });
   assert.deepEqual(resumed.writes, []);
-});
-test('expanded workflows can use selector or coordinate taps on send buttons', async () => {
-  for (const target of [{ id: 'send' }, { x: 0.2, y: 0.05 }]) {
-    const { writes, recorded } = await exercise('处理当前草稿', [button('send', '发送')], [skill], {
-      workflow: [{ action: 'tap', ...target }],
-    });
-    assert.deepEqual(writes, ['tap']);
-    assert.equal(recorded[0].action, 'tap');
-  }
-});
-
-test('a skill receipt cannot prove navigation when the last tap had no effect', async () => {
-  const { result, writes } = await exercise('打开书架', [button('shelf', '书架')], [skill, finish('lastSkill')], {
-    workflow: [{ action: 'tap', id: 'shelf' }],
-  });
-  assert.equal(result.reason, 'SKILL_EFFECT_UNVERIFIED');
-  assert.deepEqual(writes, ['tap']);
 });

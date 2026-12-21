@@ -5,7 +5,7 @@ import { deviceSkills } from '../skills/registry.js';
 import { editMenuTarget } from './edit-menu.js';
 import { isTransientObservation, reason } from './observation.js';
 import {
-  containsPoint, matchingControls, observationId, pointInView, resolveControl, visibleCenter,
+  checkVisualTarget, containsPoint, matchingControls, observationId, pointInView, resolveControl, visibleCenter,
   type CommandStep, type Point, type StepDevice, type View, type WaitStep,
 } from './step-model.js';
 
@@ -42,12 +42,24 @@ export async function verifyForeground(
 
 type Expected = string | ((view: View) => void);
 type Hooks = {
+  inspectFrame?: () => Promise<void>;
   launch?: (targetApp: string) => void;
   commentClosed?: (proof: CommentCloseProof) => void;
   beforeSwipe?: (view: View) => void;
   verifyAfterDispatchError?: () => Promise<boolean>;
 };
 type Guard = ((view: View) => void) | Hooks;
+
+// Run local, read-only image analysis while obtaining the independent
+// pre-dispatch observation. Never dispatch with a queued or stale read.
+export async function inspectWhileReading(inspect: () => Promise<void>, read: () => Promise<View>) {
+  const [frame, analysis] = await Promise.allSettled([
+    read().then(view => ({ view, at: performance.now() })), inspect(),
+  ]);
+  if (analysis.status === 'rejected') throw analysis.reason;
+  if (frame.status === 'rejected') throw frame.reason;
+  return performance.now() - frame.value.at <= 250 ? frame.value.view : read();
+}
 
 export class ActionExecutor {
   constructor(
@@ -78,7 +90,9 @@ export class ActionExecutor {
         lastIssue = reason(error);
       }
       signal?.throwIfAborted();
-      if (current) {
+      // A missing hierarchy is not evidence that a target disappeared.
+      if (current?.visualFallback) lastIssue = 'LAYOUT_UNAVAILABLE';
+      else if (current) {
         if (typeof guard === 'function') guard(current);
         const token = first ? this.validate(current, expected) : observationId(identity, current);
         first = false;
@@ -96,9 +110,12 @@ export class ActionExecutor {
     const { device, signal } = this;
     if (step.kind === 'waitFor') return this.waitFor(step, expected, guard);
     const skills = deviceSkills(device);
-    const view = await skills.recoverDevice(signal);
+    const view = typeof guard === 'object' && guard.inspectFrame
+      ? await inspectWhileReading(guard.inspectFrame, () => skills.recoverDevice(signal))
+      : await skills.recoverDevice(signal);
     if (typeof guard === 'function') guard(view);
     const id = this.validate(view, expected);
+    checkVisualTarget(view, step);
     signal?.throwIfAborted();
     if (step.kind === 'launch' || step.kind === 'switchApp' || step.kind === 'goHome') {
       const launch = step.kind === 'switchApp' ? skills.switchApp : skills.launchApp;
@@ -172,6 +189,7 @@ export class ActionExecutor {
     const point = resolve(view);
     this.signal?.throwIfAborted();
     if (!point) return false;
+    checkVisualTarget(view, { kind: 'tap', point });
     if (![point.x, point.y].every(value => Number.isFinite(value) && value >= 0 && value <= 1))
       throw new Error('COORDINATE_OUT_OF_RANGE');
     await this.device.perform({ kind: 'tap', point }, view, undefined, this.signal, verify);

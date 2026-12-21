@@ -58,7 +58,7 @@ export class AgentTurn {
     return decision;
   }
 
-  // Chat must project controls, workflow choices and the tool schema together.
+  // Chat must project controls and the tool schema together.
   // Stage pruning on a copy so a failed image/request cannot erase receipts.
   async nextProjected<T extends Projection>(project: (history: History, limit?: number, previous?: StepSummary) => T) {
     if (this.pending) throw Error('DECISION_PENDING');

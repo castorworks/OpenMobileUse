@@ -3,7 +3,6 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../../dist/ai/conversation/conversation.js';
 import { harmonyView, xmlControls } from '../../dist/perception/layout/native.js';
-import { compileScript, executeRound } from '../../dist/automation/runner.js';
 
 const width = 240;
 const height = 480;
@@ -141,14 +140,8 @@ async function checkToolbar(platform) {
   assert.deepEqual(live.taps, [searchCenter]);
   assert.deepEqual(centers?.map(toPixels), [searchCenter]);
   assert.deepEqual(records.map(s => s.action), ['tapImage', 'input', 'check']);
-  const recording = JSON.parse(JSON.stringify({ platform, steps: records }));
-  const script = await compileScript(recording, platform);
-  const paused = phone(platform, [frame2], searchFrame, false);
-  const replay = await executeRound(paused, identity, { script }, signal);
-  assert.equal(replay.status, 'succeeded');
-  assert.deepEqual(paused.taps, [searchCenter]);
 }
 
 for (const platform of ['harmony', 'android', 'ios']) {
-  test(`${platform} centers an imprecise visual tap on the toolbar icon and replays the search`, () => checkToolbar(platform));
+  test(`${platform} centers an imprecise visual tap on the toolbar icon and records the search`, () => checkToolbar(platform));
 }

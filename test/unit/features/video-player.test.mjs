@@ -3,7 +3,6 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { xmlControls } from '../../../dist/perception/layout/native.js';
 import { readVideoPlayer, pauseVideoCenter } from '../../../dist/features/video/player.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 
 const app = 'example.video', identity = 'android:test', signal = new AbortController().signal;
@@ -74,7 +73,7 @@ test('an already paused player is verified without a toggle', async () => {
   assert.equal(phoneDevice.clicks.length, 0);
 });
 
-test('a locked phone showing a stale video frame cannot be tapped on replay', async () => {
+test('a locked phone showing a stale video frame cannot be tapped', async () => {
   const device = phone([playing]);
   device.isLocked = async () => true;
   await assert.rejects(pauseVideoCenter(device, identity, playing, item(), signal), /DEVICE_LOCKED/);
@@ -91,18 +90,15 @@ test('a sheet covering a still-visible player or a switch of work blocks dispatc
   }
 });
 
-test('recorded pauses recompute the player centre on replay and skip a paused work', async () => {
-  const command = { action: 'pauseVideoCenter', item: item() };
-  const data = { schemaVersion: 2, platform: 'android', steps: [{ inApp: app, command }] };
-  const script = await compileScript(JSON.parse(JSON.stringify(data)), 'android');
+test('pause recomputes the player centre after resizing and skips a paused work', async () => {
   const area = '[32,8][180,168]';
   const resized = frame({ area }), stopped = frame({ area, label: '播放视频，按钮' });
   const phoneDevice = phone([resized, resized, stopped, stopped, stopped]);
-  for (let i = 0; i < 2; i++)
-    assert.equal((await executeRound(phoneDevice, identity, { script }, signal, () => {})).status, 'succeeded');
+  for (const tapped of [true, false]) {
+    const result = await pauseVideoCenter(phoneDevice, identity, await phoneDevice.snapshot(), item(), signal);
+    assert.equal(result.tapped, tapped);
+  }
   assert.deepEqual(phoneDevice.clicks, [{ x: 106 / 199, y: 88 / 399 }]);
-  await assert.rejects(compileScript({ ...data, platform: 'ios' }, 'ios'), /INVALID_SCRIPT_STEP/);
-  await assert.rejects(compileScript({ ...data, steps: [{ inApp: app, command: { ...command, x: 0.5 } }] }, 'android'), /INVALID_SCRIPT_STEP/);
 });
 
 async function requestCenterPause(phoneDevice, deadline) {
@@ -142,14 +138,11 @@ test('a screenshot with the wrong orientation is rechecked until timeout without
   assert.equal(phoneDevice.clicks.length, 0);
 });
 
-test('missing pause evidence never retries the toggle, including on recording replay', async () => {
-  const script = await compileScript({ schemaVersion: 2, platform: 'android', steps: [
-    { inApp: app, command: { action: 'pauseVideoCenter', item: item() } },
-  ] }, 'android');
+test('missing pause evidence never retries the toggle', async () => {
   for (const after of [frame({ label: '播放视频，按钮', caption: '下一条' }), Error('ELEMENT_NOT_FOUND')]) {
     const phoneDevice = phone([playing, playing, after, paused]);
-    const result = await executeRound(phoneDevice, identity, { script }, signal, () => {});
-    assert.equal(result.reason, 'VIDEO_PAUSE_UNCONFIRMED');
+    await assert.rejects(pauseVideoCenter(phoneDevice, identity, await phoneDevice.snapshot(), item(), signal),
+      /VIDEO_PAUSE_UNCONFIRMED/);
     assert.equal(phoneDevice.clicks.length, 1);
   }
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
+import { compileStep, executeStep, guardObservation } from '../../../dist/execution/steps.js';
 import { parseTask, runTask } from '../../../dist/automation/tasks/task.js';
 
 const app = 'example.search';
@@ -31,45 +31,38 @@ function page(id = 'query', value = '', foregroundApp = app) {
 
 const command = (id) => ({ action: 'input', id, text: 'hello' });
 
-async function playback(device) {
-  const script = await compileScript(
-    {
-      platform: 'harmony',
-      steps: [{ ...command('query'), inApp: app, reading: { value: '' } }],
-    },
-    'harmony',
-  );
-  return executeRound(device, identity, { script }, new AbortController().signal);
-}
+const { step: query } = compileStep(command('query'), 'harmony');
+const guard = guardObservation(identity, page(), query);
 
-test('recorded input waits for the recorded app and original field value after focus changes', async () => {
+test('input rejects a different app or edited value after focus is lost', async () => {
   let attempts = 0;
-  const wrongApp = page('query', '', 'example.other');
-  const wrongValue = page('query', 'somebody else typed');
-  const changed = [wrongApp, wrongApp, wrongValue, wrongValue];
-  const result = await playback({
-    snapshot: async () => (attempts && changed.length ? changed.shift() : page()),
+  let current = page();
+  const device = {
+    snapshot: async () => current,
     async perform(step, view, node) {
       assert.equal(view.app, app);
       assert.equal(node.value, '');
       if (++attempts === 1) throw Error('INPUT_FOCUS_UNCONFIRMED');
-      assert.equal(changed.length, 0);
     },
-  });
-  assert.equal(result.status, 'succeeded');
+  };
+  const write = () => executeStep(device, identity, query, guard);
+  await assert.rejects(write(), /INPUT_FOCUS_UNCONFIRMED/);
+  for (current of [page('query', '', 'example.other'), page('query', 'somebody else typed')])
+    await assert.rejects(write(), /STALE_OBSERVATION/);
+  current = page();
+  assert.equal((await write()).inputVerified, true);
   assert.equal(attempts, 2);
 });
 
-test('recorded input never repeats an unverified write', async () => {
+test('a single input never repeats an unverified write', async () => {
   let attempts = 0;
-  const result = await playback({
+  await assert.rejects(executeStep({
     snapshot: async () => page(),
     async perform() {
       attempts++;
       throw Error('INPUT_NOT_VERIFIED');
     },
-  });
-  assert.equal(result.reason, 'INPUT_NOT_VERIFIED');
+  }, identity, query, guard), /INPUT_NOT_VERIFIED/);
   assert.equal(attempts, 1);
 });
 
@@ -129,11 +122,11 @@ test('named task gives the model fresh actions following a rejected input', asyn
   assert.equal(result.modelCalls, 2);
 });
 
-test('playback reads through a temporary layout failure and reacquires a disabled target', async () => {
+test('input retries a temporary layout failure and requires a fresh request for a disabled target', async () => {
   let reads = 0;
   let lookups = 0;
   let writes = 0;
-  const result = await playback({
+  const device = {
     async snapshot() {
       if (!reads++) throw Error('HDC_LAYOUT_UNAVAILABLE');
       return page();
@@ -142,8 +135,11 @@ test('playback reads through a temporary layout failure and reacquires a disable
       if (!lookups++) throw Error('ELEMENT_DISABLED');
       writes++;
     },
-  });
-  assert.equal(result.status, 'succeeded');
+  };
+  await assert.rejects(executeStep(device, identity, query, guard), /ELEMENT_DISABLED/);
+  assert.equal(reads, 2);
+  assert.equal(writes, 0);
+  assert.equal((await executeStep(device, identity, query, guard)).inputVerified, true);
   assert.equal(lookups, 2);
   assert.equal(writes, 1);
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { harmonyView, xmlControls } from '../../../dist/perception/layout/native.js';
 import { executeFormAction } from '../../../dist/execution/form-actions.js';
 import { pointInView } from '../../../dist/execution/selectors.js';
 
@@ -159,4 +160,32 @@ test('a lost acknowledgement or wrong readback never repeats the write', async (
   const unknown = fixture([node('Checkbox', { checked: false })], () => { throw Error('ACTION_OUTCOME_UNKNOWN'); });
   await assert.rejects(unknown.run(set), /ACTION_OUTCOME_UNKNOWN/);
   assert.equal(unknown.actions.length, 1);
+});
+
+test('native iOS checkbox readings support multi-select and absent values are never guessed', async () => {
+  const rows = travel => xmlControls('ios', '<root>' + ['音乐', '旅行', '其他'].map((name, i) =>
+    '<item type="XCUIElementTypeCheckBox" visible="true" x="10" y="' + (40 + i * 60) +
+    '" width="180" height="40" name="box' + i + '" label="' + name + '" value="' + ['1', travel, ''][i] + '"/>'
+  ).join('') + '</root>', 'example.memo', 201, 401);
+  assert.deepEqual(rows('0').map(c => c.checked), [true, false, undefined]);
+});
+
+test('sliders use explicit native percentages, never infer a scale from a raw number', async () => {
+  const controls = (platform, value) => {
+    const bounds = '[20,50][180,80]';
+    if (platform === 'harmony') return harmonyView({
+      attributes: { bundleName: 'example.memo', focused: 'true', bounds: '[0,0][201,401]' },
+      children: [{ attributes: { id: 'light', description: '亮度', value, type: 'Slider', bounds } }],
+    }, 0).controls;
+    const props = platform === 'ios'
+      ? 'type="XCUIElementTypeSlider" name="light" label="亮度" x="20" y="50" width="160" height="30" visible="true"'
+      : 'class="android.widget.SeekBar" resource-id="light" content-desc="亮度" bounds="' + bounds + '" package="example.memo"';
+    return xmlControls(platform, '<node ' + props + ' value="' + value + '"/>', 'example.memo', 201, 401);
+  };
+  for (const platform of Object.keys(roles)) {
+    assert.equal(controls(platform, '33')[0].value, undefined);
+    const f = fixture(controls(platform, '33%'), page => { page.controls = controls(platform, '60%'); });
+    await f.run({ kind: 'setSlider', label: '亮度', percent: 60 });
+    assert.deepEqual(f.actions.map(({ action }) => action.kind), ['swipe']);
+  }
 });

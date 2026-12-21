@@ -2,33 +2,41 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type { Point, StepDevice, View } from '../../devices/types.js';
 import { containsPoint, isAppIdentifier, isScreenContainer, pointInView, uniqueSelector } from '../../execution/selectors.js';
 import { imageFrame, imageTarget } from '../../perception/image/matching.js';
-import { readScreenText } from '../../perception/ocr/text.js';
+import { readScreenText, type ScreenTextLine } from '../../perception/ocr/text.js';
 import { recordStep, type RecordedStep } from './step.js';
 
 // Resolve the action before dispatch. A point on the destination page would
 // identify an entirely different control. The original gesture is sent once.
-export async function describeTap(device: StepDevice, identity: string, view: View, point: Point, signal: AbortSignal) {
+export function nativeTapTarget(view: View, point: Point) {
   const at = pointInView(view, point);
   const hits = view.controls.filter(c => !isScreenContainer(view, c) && containsPoint(c.bounds, at))
     .sort((a, b) => a.bounds.width * a.bounds.height - b.bounds.width * b.bounds.height);
-  const fallback = () => recordStep(view, { action: 'tap', ...point });
-  if (hits.some(c => c.secret)) return fallback();
+  if (hits.some(c => c.secret)) return recordStep(view, { action: 'tap', ...point });
   for (const node of hits) {
     if (!node.enabled || (!node.editable && !node.clickable && !node.labels.length &&
         !(node.id && /Button|Image|Icon|Switch|Toggle|Checkbox|Cell/i.test(node.role)))) continue;
     const selector = uniqueSelector(view, node);
     if (selector) return recordStep(view, { action: 'tap', ...selector }, node);
   }
+}
+
+export async function visualTapTarget(png: Buffer, point: Point, targets: ScreenTextLine[]) {
+  const nearby = targets.filter(t => t.confidence >= 0.75 && Math.hypot(t.x - point.x, t.y - point.y) < 0.035);
+  if (nearby.length === 1) return { action: 'tapScreenText', text: nearby[0].text };
+  return { action: 'tapImage', label: 'Icon', anchor: await imageTarget(png, point) };
+}
+
+export async function describeTap(device: StepDevice, identity: string, view: View, point: Point, signal: AbortSignal) {
+  const native = nativeTapTarget(view, point);
+  if (native) return native;
   try {
     const png = await imageFrame(device, identity, view, signal);
     const { targets } = await readScreenText(device, identity, view, signal, png, undefined, true);
-    const nearby = targets.filter(t => t.confidence >= 0.75 && Math.hypot(t.x - point.x, t.y - point.y) < 0.035);
-    if (nearby.length === 1) return recordStep(view, { action: 'tapScreenText', text: nearby[0].text });
-    return recordStep(view, { action: 'tapImage', label: 'Icon', anchor: await imageTarget(png, point) });
+    return recordStep(view, await visualTapTarget(png, point, targets));
   } catch (error) {
     signal.throwIfAborted();
     if (error instanceof Error && error.message === 'STALE_OBSERVATION') throw error;
-    return fallback();
+    return recordStep(view, { action: 'tap', ...point });
   }
 }
 

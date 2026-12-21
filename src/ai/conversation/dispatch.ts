@@ -6,7 +6,7 @@ import type { Platform } from '../../devices/types.js';
 import { readObservation, reason } from '../../execution/observation.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
 import { swipePreviewChanged } from '../../perception/image/matching.js';
-import { compileStep } from '../../automation/scripts/compiler.js';
+import { compileStep } from '../../execution/steps.js';
 import { type singleSwipeRequest, swipeStart, verifySingleSwipe, type SwipeStart } from '../../features/video/single-swipe.js';
 import {
   guardObservation, matchingControls, observationId, sameSwipeObservation, type swipeObservation,
@@ -70,6 +70,8 @@ export function nativeDispatcher(
     else if (name === 'home') command = { action: 'goHome' };
     else if (name === 'dismiss_keyboard') command = { action: 'dismissKeyboard' };
     else if (name === 'swipe') {
+      // Leave overlapping rows on the screen when reading autoplay cards.
+      if (view.visualMotion && (a.direction === 'up' || a.direction === 'down')) rankedScroll ??= 0.36;
       const [fromX, fromY, toX, toY] = (
         {
           // Keep overlapping rows in view and avoid starting a gesture in
@@ -93,10 +95,10 @@ export function nativeDispatcher(
     const swipeView = step.kind === 'swipe' ? native : undefined;
     const signature = JSON.stringify([
       swipeView ? page : observationId(identity, view, step),
-      swipeView ? [...screenText.values()] : view.controls.map((c) => c.id || c.labels[0]),
+      swipeView && !view.visualMotion ? [...screenText.values()] : view.controls.map((c) => c.id || c.labels[0]),
       command,
     ]);
-    const preview = name === 'swipe' && frame ? pixels : undefined;
+    const preview = name === 'swipe' && frame && !view.visualMotion ? pixels : undefined;
     let atDispatch = view;
     const validate = guardObservation(identity, view, step, fresh => {
       checkTarget(fresh);

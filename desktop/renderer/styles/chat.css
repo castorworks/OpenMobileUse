@@ -7,7 +7,7 @@
   border-bottom: 1px solid var(--line);
 }
 .chat-history label,
-#open-recording {
+#learn-chat {
   white-space: nowrap;
   font-size: var(--type-caption);
 }
@@ -30,7 +30,7 @@
   border-color: var(--line);
   background: var(--surface-panel);
 }
-#open-recording {
+#learn-chat {
   margin-left: auto;
   min-height: 30px;
 }
@@ -141,6 +141,7 @@
 }
 .turn-process summary {
   width: fit-content;
+  overflow-wrap: anywhere;
   max-width: 100%;
   cursor: pointer;
   padding: 4px 7px;

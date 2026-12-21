@@ -3,7 +3,7 @@ import { renderButtons } from '../components/buttons.mjs';
 import { withDetail } from '../components/status.mjs';
 import { actionObservation, canAct, applyBlockedStatus, preparation, controlSelector } from './access.mjs';
 
-export function bindManualControls(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts }) {
+export function bindManualControls(ui, { preview, renderFrame, message, refreshLibrary }) {
   const { $, api, state } = ui;
   const { busy, markFrame, requireReview, showRefresh } = preview;
 
@@ -144,7 +144,6 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
         }
         if (chatId) {
           await refreshLibrary(id, r.chatId || chatId);
-          if (ui.workspaceMode === 'script') await refreshScripts();
         }
       } catch (e) {
         applyBlockedStatus(s, e.message);

@@ -15,8 +15,8 @@ await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
 // Only retain the most recent result, never the source pixels. The parent
 // still checks a fresh device observation before acting on any OCR result.
 let last: { key: string; lines: ScreenTextLine[] } | undefined;
-async function recognize({ image, width, height }: OcrFrame) {
-  const key = width + 'x' + height + ':' + createHash('sha256').update(image).digest('hex');
+async function recognize({ image, width, height, singleLine }: OcrFrame) {
+  const key = (singleLine ? 'line:' : '') + width + 'x' + height + ':' + createHash('sha256').update(image).digest('hex');
   if (last?.key === key) return last.lines;
   const lines: ScreenTextLine[] = [];
   const png = Buffer.from(image);
@@ -36,9 +36,16 @@ async function recognize({ image, width, height }: OcrFrame) {
   // A page can have perfectly readable headings while missing every
   // button. Bound the extra work to a few regions on the very same PNG.
   const boxes = await labelRegions(png);
-  if (boxes.length) {
+  if (boxes.length || (singleLine && !lines.length)) {
     await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_LINE });
     try {
+      // Page segmentation can discard a short, isolated tab entirely.
+      // Only retry a caller-verified one-line crop with no detected text.
+      if (singleLine && !lines.length) {
+        const { data } = await worker.recognize(png);
+        if (data.confidence >= 85 && data.text.trim())
+          lines.push({ text: data.text.trim(), confidence: data.confidence / 100, x: .5, y: .5 });
+      }
       for (const box of boxes) {
         const inside = (l: ScreenTextLine) => l.x > box.left && l.x < box.left + box.width &&
           l.y > box.top && l.y < box.top + box.height;

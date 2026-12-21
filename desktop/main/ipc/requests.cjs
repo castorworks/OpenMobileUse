@@ -1,6 +1,5 @@
-const { dialog, ipcMain, shell } = require('electron');
-const { basename } = require('node:path');
-const { writeFile } = require('node:fs/promises');
+const { clipboard, dialog, ipcMain, shell } = require('electron');
+const { writeFile, open } = require('node:fs/promises');
 
 function registerRequests({ window, pageURL, workbench, text, updateMenu, configureHost, chooseAndroidSdk, setupHosSdk, errorCode }) {
   const resources = {
@@ -16,6 +15,9 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'livePreview',
     'liveAction',
     'liveTouch',
+    'liveClipboard',
+    'liveKeyboard',
+    'identifySkillTap',
     'acknowledgeAction',
     'action',
     'start',
@@ -30,11 +32,13 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'conversation',
     'renameConversation',
     'deleteConversation',
-    'skills',
-    'draftSkill',
-    'importSkill',
-    'validateSkill',
-    'exportSkill',
+    'listGuides',
+    'getGuide',
+    'saveGuide',
+    'deleteGuide',
+    'learnGuide',
+    'importGuide',
+    'exportGuide',
     'startEmulator',
     'environment',
     'diagnoseService',
@@ -50,6 +54,21 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     if (!trusted(event) || !methods.includes(name))
       throw Error('Invalid workbench request');
     try {
+      if (name === 'liveKeyboard') {
+        await workbench.liveKeyboard(args[0], args[1], args[2], {
+          isFocused: () => trusted(event) && window.isFocused(),
+        });
+        return { ok: true };
+      }
+      if (name === 'liveClipboard') {
+        // Only a successful skill-recording paste has a text receipt.
+        const value = await workbench.liveClipboard(args[0], args[1], args[2], {
+          isFocused: () => trusted(event) && window.isFocused(),
+          readText: () => clipboard.readText(),
+          writeText: value => clipboard.writeText(value),
+        });
+        return { ok: true, value };
+      }
       if (name === 'setLanguage') {
         const config = await workbench.setLanguage(args[0]);
         updateMenu();
@@ -77,15 +96,24 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
         });
         return { ok: true, value: folder.canceled ? null : await chooseAndroidSdk(folder.filePaths[0], workbench.language) };
       }
-      if (name === 'exportSkill') {
-        const { filename, data } = await workbench.exportSkill(args[0], args[1]);
-        const extension = args[1] === 'zip' ? 'zip' : 'json';
-        const file = await dialog.showSaveDialog(window, {
-          title: text('exportSkillTitle'),
-          defaultPath: basename(filename),
-          filters: [{ name: text('skillFileType'), extensions: [extension] }],
+      if (name === 'importGuide') {
+        const file = await dialog.showOpenDialog(window, {
+          title: text('openGuideTitle'), properties: ['openFile'],
+          filters: [{ name: 'SKILL.md', extensions: ['md'] }],
         });
-        if (!file.canceled) await writeFile(file.filePath, data, { mode: 0o600 });
+        if (file.canceled) return { ok: true, value: null };
+        const handle = await open(file.filePaths[0], 'r');
+        try {
+          return { ok: true, value: await workbench.importGuide(handle) };
+        } finally { await handle.close(); }
+      }
+      if (name === 'exportGuide') {
+        const markdown = workbench.exportGuide(args[0]);
+        const file = await dialog.showSaveDialog(window, {
+          title: text('saveGuideTitle'), defaultPath: 'SKILL.md',
+          filters: [{ name: 'SKILL.md', extensions: ['md'] }],
+        });
+        if (!file.canceled) await writeFile(file.filePath, markdown, { mode: 0o600 });
         return { ok: true, value: !file.canceled };
       }
       return { ok: true, value: await workbench[name](...args) };

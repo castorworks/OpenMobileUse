@@ -5,7 +5,7 @@ import { AgentTurn } from '../../ai/loop/turn.js';
 import { tool } from '../../ai/tools/definitions.js';
 import { observationTools, taskInstructions } from '../../ai/agent/prompts.js';
 import type { Decide, Tool } from '../../ai/loop/protocol.js';
-import { compileStep } from '../scripts/compiler.js';
+import { compileStep } from '../../execution/steps.js';
 import { object } from '../../shared/validation.js';
 import { isTargetUnavailable, isTransientObservation, readObservation, reason } from '../../execution/observation.js';
 import { screenshotSize } from '../../perception/capture.js';
@@ -146,7 +146,7 @@ function applicable(a: Action, v: View) {
   return true;
 }
 function reached(c: Check, v: View) {
-  if (v.app !== c.app) return false;
+  if (v.app !== c.app || v.visualFallback) return false;
   const count = matchingControls(v, c.selector).length;
   return c.state === 'visible' ? count === 1 : count === 0;
 }

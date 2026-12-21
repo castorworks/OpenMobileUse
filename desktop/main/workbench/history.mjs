@@ -87,20 +87,19 @@ export async function readConversation(api, signal, deviceId, chatId, cursor) {
   };
 }
 
-const visible = (run) => ['chat', 'agent', 'script'].includes(run.kind);
+const visible = (run) => ['chat', 'agent'].includes(run.kind);
 const active = (run) => visible(run) && !terminalRunStatus(run.status);
 
-export async function runSummaries(api, signal, deviceId, scriptsOnly) {
-  const recent = (run) => visible(run) && (!scriptsOnly || run.kind !== 'chat');
+export async function runSummaries(api, signal, deviceId) {
   const page = (query) => api.json('/api/runs?' + new URLSearchParams({ deviceId, ...query }), { signal });
   let running, history;
   try {
     const [current, previous] = await Promise.all([
       page({ view: 'workbench', activeOnly: 'true', limit: '200' }),
-      page({ view: scriptsOnly ? 'scripts' : 'workbench', limit: '31' }),
+      page({ view: 'workbench', limit: '31' }),
     ]);
     // Older releases silently ignore unknown query parameters.
-    if (current.items.every(active) && previous.items.every(recent)) {
+    if (current.items.every(active) && previous.items.every(visible)) {
       running = current.items;
       history = previous.items;
     }
@@ -110,7 +109,7 @@ export async function runSummaries(api, signal, deviceId, scriptsOnly) {
   if (!history) {
     const all = await listItems(api, '/api/runs', { query: { deviceId }, signal });
     running = all.filter(active);
-    history = all.filter(recent);
+    history = all.filter(visible);
   }
   const ended = new Set(history.filter(run => terminalRunStatus(run.status)).map(run => run.id));
   running = running.filter(run => !ended.has(run.id));

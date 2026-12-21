@@ -95,7 +95,7 @@ export async function pauseVideoCenter(device: StepDevice, identity: string, vie
         if (after?.state === 'paused') return after.evidence;
       } catch (error) {
         signal.throwIfAborted();
-        // A target error after the tap must not cause replay to retry the toggle.
+        // A target error after the tap must not cause another toggle.
         const code = reason(error);
         if (isTargetUnavailable(code)) break;
         if (!isTransientObservation(code)) throw error;

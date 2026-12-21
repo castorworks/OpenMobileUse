@@ -3,11 +3,10 @@ import { element } from '../components/dom.mjs';
 import { blockedScreens } from '../devices/access.mjs';
 import { createServiceEditor } from './service.mjs';
 
-export function createSettings(ui, { status, busy, deviceList, library, render, composer, changeLanguage }) {
+export function createSettings(ui, { status, busy, markFrame, deviceList, render, composer, changeLanguage }) {
   const { $, api, states } = ui;
   const { feedback, setStatus } = status;
   const { prepareAndroid, rescanAndroid, rescan } = deviceList;
-  const { resetScripts, refreshScripts } = library;
   const service = createServiceEditor(ui);
 
   function dialog(title, settings = false) {
@@ -200,14 +199,15 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
         deviceList.antiIdle.connect(false);
         ui.selected = '';
         ui.androidSetup = null;
-        resetScripts();
+        ui.recorder?.reset();
+        ui.guides?.reset();
         render();
       }
       $('key').value = '';
       showConnection();
       composer();
       if (restart) {
-        // The reconnected event already refreshes devices and scripts.
+        // The reconnected event already refreshes devices and skills.
         await showConnectionFields();
         const warning = ui.model.storageWarning;
         const missingImages = useImages && !ui.model.useImages;
@@ -226,7 +226,7 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
     $('dialog').close();
     await rescan();
     if (ui.model.storageWarning) setStatus('scan-status', () => describe(ui.model.storageWarning));
-    if (ui.workspaceMode === 'script') await refreshScripts();
+    if (ui.workspaceMode === 'guide') await ui.guides.refresh();
   }
   $('dialog').onclose = () => {
     $('key').value = '';
@@ -235,15 +235,20 @@ export function createSettings(ui, { status, busy, deviceList, library, render, 
 
   $('diagnose').onclick = () => {
     const id = ui.selected;
-    busy(id, async (s) => {
+    return busy(id, async (s) => {
       const report = await api.probe(id);
+      // A probe reports the new mode but issues no observation for a paused screenshot.
+      if (s.frame && (!!report.visualFallback !== !!s.frame.visualFallback ||
+          (s.blockedReason && report.controllable))) markFrame(id, null);
       s.diagnostic = report;
       const blocked = report.probes.find(p => blockedScreens.has(p.error));
       if (blocked) s.blockedReason = blocked.error;
+      else if (report.controllable) s.blockedReason = undefined;
       if (ui.selected !== id) return;
       dialog(t('diagnostics'));
       const rows = [
         report.controllable ? t('deviceControllable') : t('deviceUncontrollable'),
+        ...(report.controllable && report.visualFallback ? [t('visualModeHelp')] : []),
         ...report.probes.map(
           (p) =>
             nice(p.stage) +

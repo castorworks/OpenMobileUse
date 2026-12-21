@@ -1,13 +1,14 @@
 import { t, nice, describe } from '../i18n/index.mjs';
 import { element } from '../components/dom.mjs';
 import { runActive, displayRun } from '../state.mjs';
-import { label, deviceWarning } from './access.mjs';
+import { label, deviceBadge } from './access.mjs';
 import { bindAntiIdle } from './anti-idle.mjs';
 
-export function createDevices(ui, { refresh, refreshLibrary, render, status, showPlatformTools }) {
+export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, status, showPlatformTools }) {
   const { $, api, state } = ui;
   const { message, feedback, setStatus } = status;
   let scanPending, androidScanTimer;
+  let pollInterval = 1000, supportsAntiIdle;
   const antiIdle = bindAntiIdle(ui);
 
   function renderDevices() {
@@ -15,16 +16,7 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
     $('devices').replaceChildren(
       ...ui.devices.map((device) => {
         const b = element('button', undefined, 'device' + (device.available ? ' online' : ''));
-        const s = state(device.id);
-        const status = s.active
-          ? 'running'
-          : !device.available
-            ? 'offline'
-            : s.blockedReason || s.diagnostic?.controllable === false
-              ? 'warning'
-              : s.frame
-                ? 'ready'
-                : 'discovered';
+        const [status, detail] = deviceBadge(device, state(device.id));
         b.dataset.state = status;
         b.dataset.device = device.id;
         b.setAttribute('aria-current', String(device.id === ui.selected));
@@ -44,15 +36,7 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
                   .filter(Boolean)
                   .join(' · ')) +
               ' · ' +
-              {
-                running: t('running'),
-                offline: t(
-                  ['unauthorized', 'offline'].includes(device.state) ? device.state : 'unavailable',
-                ),
-                warning: deviceWarning(s),
-                ready: t('ready'),
-                discovered: t('discovered'),
-              }[status],
+              detail,
           ),
         );
         b.append(element('span', undefined, 'device-symbol'), wrap, element('i'));
@@ -77,39 +61,113 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
     return scanPending;
   }
 
+  function replaceDevices(devices) {
+    const previous = ui.devices.find(item => item.id === ui.selected);
+    const old = new Map(ui.devices.map(item => [item.id, item]));
+    ui.devices = devices;
+    for (const item of devices) {
+      // Never reuse an old gesture or review token across a disconnect.
+      if (old.get(item.id)?.available !== item.available && state(item.id).frame)
+        markFrame(item.id, null);
+    }
+    if (ui.selected && !ui.devices.some((t) => t.id === ui.selected) && !state().active) ui.selected = '';
+    const androidDevices = ui.devices.filter((t) => t.platform === 'android');
+    if (!ui.androidPreparing) {
+      if (ui.androidSetup?.supported && ui.androidSetup.missing.length) {
+        setStatus('scan-status', () => t('androidComponentsMissing'));
+      } else if (
+        ui.scanErrors.android && (previous ? previous.platform === 'android' : !ui.devices.length)
+      ) {
+        setStatus('scan-status', () => t('androidScanUnavailable'));
+      } else if (
+        previous?.platform === 'android' &&
+        previous.connection !== 'emulator' &&
+        !androidDevices.some((t) => t.id === previous.id)
+      ) {
+        setStatus('scan-status', () => t(previous.connection === 'usb' ? 'usbDeviceLost' : 'networkDeviceLost'));
+      } else if (androidDevices.some((t) => t.state === 'unauthorized')) {
+        setStatus('scan-status', () => t('androidAuthorize'));
+      } else if (androidDevices.some((t) => t.state === 'offline')) {
+        setStatus('scan-status', () => t('androidOffline'));
+      } else {
+        setStatus('scan-status', ui.devices.length ? '' : () => t('noDevices'));
+      }
+    }
+  }
+
+  function applyMonitor(devices, diagnostics) {
+    const previous = ui.devices;
+    // A capture or operation completed during the request takes priority
+    // over its older status sample, including pending-action decisions.
+    for (const device of devices) {
+      const s = state(device.id);
+      if (device.available && diagnostics.has(device.id) && (s.busy || s.diagnostic !== diagnostics.get(device.id))) {
+        const old = previous.find(item => item.id === device.id);
+        device.screenState = old.screenState;
+        device.needsReview = old.needsReview;
+        device.busy = old.busy;
+      }
+    }
+    const changed = devices.length !== previous.length || devices.some((item, i) =>
+      ['id', 'model', 'platform', 'connection', 'state', 'busy', 'needsReview'].some(key => item[key] !== previous[i][key]));
+    if (changed) {
+      replaceDevices(devices);
+      if (devices.length !== previous.length) antiIdle.connect(supportsAntiIdle);
+      render();
+    } else if (devices.some(({ screenState: screen }, i) =>
+      screen?.lock !== previous[i].screenState?.lock || screen?.power !== previous[i].screenState?.power)) {
+      ui.devices = devices;
+      renderDevices();
+    }
+  }
+
+  function watch(page) {
+    let timer, stopped = false, pending = false;
+    const visible = () => !stopped && !page.hidden;
+    const online = () => visible() && !scanPending && !ui.androidPreparing && ui.model?.connectionStatus === 'online';
+    async function poll() {
+      if (!visible() || pending) return;
+      pending = true;
+      const start = performance.now();
+      let delay = pollInterval;
+      try {
+        if (!online()) return;
+        const previous = ui.devices;
+        const diagnostics = new Map(previous.map(({ id }) => [id, state(id).diagnostic]));
+        const result = await api.devices('monitor').catch(() => {
+          // Preserve the last successful reading during a service outage.
+          delay = 5000;
+        });
+        if (result && online() && previous === ui.devices) applyMonitor(result.devices, diagnostics);
+      } finally {
+        pending = false;
+        if (visible()) timer = setTimeout(poll, Math.max(250, delay - (performance.now() - start)));
+      }
+    }
+    function visibility() {
+      clearTimeout(timer);
+      if (visible()) void poll();
+    }
+    page.addEventListener('visibilitychange', visibility);
+    page.defaultView.addEventListener('pagehide', () => {
+      stopped = true;
+      clearTimeout(timer);
+      page.removeEventListener('visibilitychange', visibility);
+    }, { once: true });
+    timer = setTimeout(poll, 1000);
+  }
+
   async function scanDevices() {
     $('scan').disabled = true;
     try {
       const r = await api.devices();
-      const previous = ui.devices.find((t) => t.id === ui.selected);
-      ui.devices = r.devices;
-      antiIdle.connect(r.supportsAntiIdle);
+      pollInterval = r.supportsMonitor ? 1000 : 5000;
+      supportsAntiIdle = r.supportsAntiIdle;
       ui.scanErrors = r.scanErrors ?? {};
       ui.androidSetup = r.androidSetup;
       if (ui.model) ui.model.modelProfiles = r.modelProfiles || [];
-      if (ui.selected && !ui.devices.some((t) => t.id === ui.selected) && !state().active) ui.selected = '';
-      const androidDevices = ui.devices.filter((t) => t.platform === 'android');
-      if (!ui.androidPreparing) {
-        if (ui.androidSetup?.supported && ui.androidSetup.missing.length) {
-          setStatus('scan-status', () => t('androidComponentsMissing'));
-        } else if (
-          r.unavailable.includes('android') && (previous ? previous.platform === 'android' : !ui.devices.length)
-        ) {
-          setStatus('scan-status', () => t('androidScanUnavailable'));
-        } else if (
-          previous?.platform === 'android' &&
-          previous.connection !== 'emulator' &&
-          !androidDevices.some((t) => t.id === previous.id)
-        ) {
-          setStatus('scan-status', () => t(previous.connection === 'usb' ? 'usbDeviceLost' : 'networkDeviceLost'));
-        } else if (androidDevices.some((t) => t.state === 'unauthorized')) {
-          setStatus('scan-status', () => t('androidAuthorize'));
-        } else if (androidDevices.some((t) => t.state === 'offline')) {
-          setStatus('scan-status', () => t('androidOffline'));
-        } else {
-          setStatus('scan-status', ui.devices.length ? '' : () => t('noDevices'));
-        }
-      }
+      replaceDevices(r.devices);
+      antiIdle.connect(r.supportsAntiIdle);
       updateAndroidSetupButton();
       render();
       const online = ui.devices.filter((t) => t.available);
@@ -173,7 +231,7 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
     const historyVersion = ++s.historyVersion, runVersion = s.runVersion;
     const chats = refreshLibrary(t.id, s.chat?.id);
     const history = api
-      .history(t.id, true)
+      .history(t.id)
       .then((data) => {
         if (historyVersion !== s.historyVersion) return;
         if (runVersion === s.runVersion) {
@@ -186,13 +244,14 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
         }
         if (s.active?.mode === 'chat' && s.chat?.id !== s.active.chatId)
           refreshLibrary(t.id, s.active.chatId);
-        if (!s.current) s.current = s.active?.mode === 'script' ? s.active : s.history[0];
+        if (!s.current) s.current = s.active?.mode === 'agent' ? s.active : s.history[0];
         if (ui.selected === t.id) render();
       })
       .catch((e) => message(t.id, () => describe(e.message)));
     await history;
+    const current = ui.devices.find(device => device.id === t.id);
     if (historyVersion === s.historyVersion && runVersion === s.runVersion &&
-        !s.busy && !s.active && t.available && !t.busy && !s.watchError)
+        !s.busy && !s.active && current?.available && !current.busy && !s.watchError)
       await refresh(t.id);
     await chats;
   }
@@ -218,5 +277,5 @@ export function createDevices(ui, { refresh, refreshLibrary, render, status, sho
     await scan();
   }
 
-  return { renderDevices, selectDevice, scan, rescan, updateAndroidSetupButton, prepareAndroid, rescanAndroid, antiIdle };
+  return { renderDevices, selectDevice, scan, rescan, watch, updateAndroidSetupButton, prepareAndroid, rescanAndroid, antiIdle };
 }

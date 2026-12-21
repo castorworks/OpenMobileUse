@@ -1,7 +1,7 @@
 import { AgentTurn } from '../loop/turn.js';
 import type { Decide } from '../loop/protocol.js';
 import { tool } from '../tools/definitions.js';
-import { parseSkillInvocation } from '../../automation/workflows/discovery.js';
+import { isRetiredInvocation, localOperation } from './local.js';
 import { ActionIntent } from '../../execution/intent.js';
 import { singleSwipeRequest } from '../../features/video/single-swipe.js';
 import { reason } from '../../execution/observation.js';
@@ -39,12 +39,13 @@ function counts(message: string) {
   return [...candidates];
 }
 
+const quotes = /「([^」]*)」|“([^”]*)”|『([^』]*)』|"([^"]*)"|(?<!\w)'([^']*)'/gu;
+
 function grounded(message: string, { app, query, limit, format }: RankedSearch) {
   // Check distinct source spans. A number inside an app name or query
   // cannot authorize reading that many results.
   if ([app, query].some(s => !s || s.trim() !== s || /[\x00-\x1f\x7f\u2028\u2029]/u.test(s))) return false;
   // Quoted terms must survive intact, including any command-like text inside.
-  const quotes = /「([^」]*)」|“([^”]*)”|『([^』]*)』|"([^"]*)"|(?<!\w)'([^']*)'/gu;
   for (const match of message.matchAll(quotes)) {
     const literal = match.slice(1).find(s => s !== undefined);
     if (literal && literal !== query && literal !== app && (literal.includes(query) || literal.includes(app))) return false;
@@ -69,11 +70,14 @@ export async function extractChatTask(
   // must keep the task that was verified before pausing.
   const skip = { modelCalls: 0 };
   if (!decide || previous?.collection || previous?.goals || previous?.review ||
-      previous?.lastAction || previous?.attempted?.length) return skip;
+      previous?.lastAction) return skip;
   const request = previous?.request ?? message;
-  if (parseSkillInvocation(request) || singleSwipeRequest(request)) return skip;
+  if (isRetiredInvocation(request) || localOperation(request) || singleSwipeRequest(request)) return skip;
   if (!counts(request).length) return skip;
   if (!ActionIntent.allowsSearchPlan(request)) return skip;
+  // An app-wide list of titles cannot express a channel or a request for
+  // each result's topic. Keep the full instruction in the interactive turn.
+  if (/视频号|(?:条|项|个|视频|结果)\s*的?\s*主题/u.test(request.replace(quotes, ''))) return skip;
 
   const id = 'plan';
   const search = tool(id, 'ranked_search', 'Collect the first N search result names in one app.', {

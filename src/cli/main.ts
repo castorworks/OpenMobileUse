@@ -1,5 +1,5 @@
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { lstat, mkdir, open, readFile, writeFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
 import { text as streamText } from 'node:stream/consumers';
 import { parseArgs } from 'node:util';
 import { ApiClient, ApiError, type RunRequest } from '../api/client.js';
@@ -9,9 +9,7 @@ import {
 import { diagnosticHint } from '../devices/diagnostic-hints.js';
 import { discoverLocalConnection } from '../service/local-connection.js';
 import { readStepArguments } from './steps.js';
-import type { SkillSummary } from '../automation/workflows/catalog.js';
-import { isSkillArguments } from '../automation/workflows/parameters.js';
-import { artifactBytes, saveCapture, uuid } from './artifacts.js';
+import { saveCapture, uuid } from './artifacts.js';
 import { progressEvents, runAndWait } from './runs.js';
 
 const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor', 'switchApp', 'dismissKeyboard',
@@ -32,10 +30,8 @@ function commonArgs(args: string[]) {
     args,
     options: {
       device: { type: 'string' },
-      script: { type: 'string' },
-      skill: { type: 'string' },
-      'skill-file': { type: 'string' },
-      'skill-args': { type: 'string' },
+      guide: { type: 'string' },
+      import: { type: 'string' },
       task: { type: 'string' },
       message: { type: 'string' },
       vision: { type: 'boolean' },
@@ -82,6 +78,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     console.log(cliHelp(messages));
     return;
   }
+  if (!Object.hasOwn(messages.commands, command)) throw Error(cliHelp(messages));
   if (args.length === 1 && args[0] === '--help') {
     const help = cliCommandHelp(messages, command);
     if (help) {
@@ -100,13 +97,27 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     ? await readStepArguments(command, args, () => streamText(process.stdin))
     : undefined;
   const values = single ? { device: single.device } : commonArgs(args);
-  const skillFile = values['skill-file'];
-  if (skillFile !== undefined && (!skillFile.trim() || command !== 'run' || values.skill !== undefined ||
-      values.script !== undefined)) throw Error(messages.invalidSkill);
-  if (values.skill !== undefined && command !== 'run') throw Error(messages.invalidSkill);
-  if (values['skill-args'] !== undefined && !values.skill && !skillFile) throw Error(messages.invalidSkillArgs);
-  if (command === 'skills') {
-    json({ skills: await allPages<SkillSummary>(api, '/api/skills') });
+  if (values.repeat !== undefined && command !== 'agent') throw Error(messages.repeatScope);
+  if (values.import !== undefined && command !== 'guides') throw Error(messages.invalidGuide);
+  let guideRef;
+  if (values.guide !== undefined) {
+    const [id, version, ...rest] = values.guide.split('@');
+    if (command !== 'chat' || !uuid.test(id) || !/^[1-9]\d{0,9}$/.test(version) ||
+        Number(version) > 2147483647 || rest.length) throw Error(messages.invalidGuide);
+    guideRef = { id, version: Number(version) };
+  }
+  if (command === 'guides') {
+    if (values.import === undefined) {
+      json({ guides: await allPages(api, '/api/guides') });
+    } else {
+      const { readGuide } = await import('../guides/client.js');
+      const handle = await open(values.import, 'r');
+      let markdown;
+      try { markdown = await readGuide(handle); } finally { await handle.close(); }
+      const { id, name, version } = await api.json<{ id: string; name: string; version: number }>(
+        '/api/guides', { method: 'POST', body: { markdown } });
+      json({ id, name, version });
+    }
     return;
   }
   if (command === 'devices') {
@@ -127,8 +138,6 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     throw Error(messages.chatOrAgentOptions);
   if (command !== 'chat' && values.message !== undefined) throw Error(messages.chatOnlyOption);
   if (command !== 'inspect' && values['include-layout']) throw Error(messages.inspectOnlyOption);
-  if (values.repeat !== undefined && command !== 'run' && command !== 'agent')
-    throw Error(messages.repeatScope);
   const repeat = values.repeat === undefined ? undefined : Number(values.repeat);
   if (repeat !== undefined && (!Number.isInteger(repeat) || repeat < 1 || repeat > 100))
     throw Error(messages.repeatRange);
@@ -151,39 +160,21 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   } else if (command === 'inspect') {
     if (!output) throw Error(messages.inspectOutputRequired);
     request = { deviceId, kind: 'capture', input: { includeLayout: !!values['include-layout'] } };
-  } else if (command === 'run') {
-    if (values.skill !== undefined || skillFile) {
-      const match = /^([a-z][a-z0-9_.-]{0,63})@([1-9]\d{0,9})$/.exec(values.skill ?? '');
-      if (values.script !== undefined || (!skillFile && (!match || Number(match[2]) > 2147483647))) throw Error(messages.invalidSkill);
-      let skillArgs: unknown;
-      if (values['skill-args'] !== undefined) {
-        try { skillArgs = JSON.parse(values['skill-args']); }
-        catch { throw Error(messages.invalidSkillArgs); }
-        if (!isSkillArguments(skillArgs)) throw Error(messages.invalidSkillArgs);
-      }
-      const source = skillFile ? { skill: JSON.parse(await readFile(skillFile, 'utf8')) } :
-        { skillId: match![1], skillVersion: Number(match![2]) };
-      request = { deviceId, kind: 'script', input: { ...source, skillArgs, repeat } };
-    } else {
-      if (!values.script) throw Error(messages.scriptRequired);
-      const script = JSON.parse(await readFile(values.script, 'utf8'));
-      request = { deviceId, kind: 'script', input: { script, repeat } };
-    }
   } else if (command === 'chat') {
     const message = values.message?.trim();
     if (!message || message.length > 2000) throw Error(messages.chatMessageRequired);
-    if (values.task !== undefined || values.script !== undefined)
-      throw Error(messages.chatInvalidOptions);
+    if (values.task !== undefined) throw Error(messages.chatInvalidOptions);
     if (output) {
+      if (extname(output).toLowerCase() !== '.md') throw Error(messages.guideOutputRequired);
       const existing = await lstat(output).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
       });
       if (existing) throw Error(messages.recordingExists);
     }
-    request = { deviceId, kind: 'chat', input: { message, modelProfile, useImages: !!values.vision } };
+    request = { deviceId, kind: 'chat', input: { message, modelProfile, useImages: !!values.vision, guideRef } };
   } else if (command === 'agent') {
     const task = values.task;
-    if (!task || values.script) throw Error(messages.agentTaskRequired);
+    if (!task) throw Error(messages.agentTaskRequired);
     if (task === bluetoothTask && values.vision) throw Error(messages.bluetoothVisionUnsupported);
     const taskInput = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(task) && !task.endsWith('.json')
       ? { taskId: task }
@@ -225,18 +216,26 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     }
   }
   if (command === 'chat') {
-    const recording = run.artifacts.find((artifact) => artifact.kind === 'recording');
-    let skillFile: string | undefined;
-    let skillError: string | undefined;
-    if (output && recording) {
+    let guideFile: string | undefined;
+    let guideError: string | undefined;
+    if (output) {
+      const { conversationId, turn, confirmedStepCount } = result;
       try {
-        const { draftFromConversation } = await import('../automation/workflows/portable.js');
-        const source = JSON.parse((await artifactBytes(api, recording)).toString('utf8'));
-        const skill = await draftFromConversation(source, basename(output, extname(output)) || 'Mobile task');
-        await writeFile(output, JSON.stringify(skill) + '\n', { flag: 'wx', mode: 0o600, flush: true });
-        skillFile = output;
+        if (!conversationId || confirmedStepCount === 0) throw new ApiError('RECORDING_NOT_FOUND', 404);
+        if (typeof conversationId !== 'string' || !uuid.test(conversationId) ||
+            typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 1)
+          throw new ApiError('API_INVALID_RESPONSE', 200);
+        // CLI chat creates a new conversation. Stop at this turn even if a
+        // different client has since continued it on the same account.
+        const source = await api.json('/api/conversations/' + conversationId + '/recording?throughTurn=' + turn);
+        const { requestGuideDraft } = await import('../guides/client.js');
+        const goal = String(request.input.message).slice(0, 500).replace(/[\uD800-\uDBFF]$/, '');
+        const { markdown } = await requestGuideDraft(api, goal, source, { modelProfile, language: locale });
+        await writeFile(output, markdown, { flag: 'wx', mode: 0o600, flush: true });
+        guideFile = output;
       } catch (error) {
-        skillError = (error as NodeJS.ErrnoException).code || 'SKILL_EXPORT_FAILED';
+        const code = (error as NodeJS.ErrnoException).code;
+        guideError = code === 'RECORDING_NOT_FOUND' ? 'NO_RECORDING' : code || 'GUIDE_EXPORT_FAILED';
       }
     }
     let events: Awaited<ReturnType<typeof progressEvents>> = [];
@@ -246,8 +245,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     } catch (error) {
       eventsError = error instanceof ApiError ? error.code : 'API_INVALID_RESPONSE';
     }
-    json({ ...report, stepCount: result.confirmedStepCount, events, eventsError, skillFile, skillError });
-    succeeded &&= !skillError;
+    json({ ...report, stepCount: result.confirmedStepCount, events, eventsError, guideFile, guideError });
+    succeeded &&= !guideError;
   } else if (command === 'inspect' && succeeded) {
     const metadata = { ...report, controlsChangedDuringCapture: result.stable === false };
     try {
@@ -260,7 +259,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     }
   } else {
     json(report);
-    if (output && (command === 'run' || command === 'agent')) {
+    if (output && command === 'agent') {
       if (!uuid.test(run.id)) throw new ApiError('API_INVALID_RESPONSE', 200);
       await mkdir(output, { recursive: true, mode: 0o700 });
       await writeFile(join(output, run.id + '.json'), JSON.stringify(report, null, 2) + '\n', {

@@ -11,8 +11,8 @@ import { createPreview } from './devices/preview.mjs';
 import { bindManualControls } from './devices/manual.mjs';
 import { createHistory } from './chat/history.mjs';
 import { bindComposer } from './chat/composer.mjs';
-import { createJournal } from './scripts/journal.mjs';
-import { createLibrary } from './scripts/library.mjs';
+import { createRecorder } from './guides/recorder.mjs';
+import { createGuides } from './guides/library.mjs';
 import { createSettings } from './settings/dialog.mjs';
 
 if (!('omu' in window)) throw Error('WORKBENCH_PRELOAD_UNAVAILABLE');
@@ -25,27 +25,25 @@ const preview = createPreview(ui, { renderFrame, render, status });
 const { busy, refresh, markFrame } = preview;
 const history = createHistory(ui, { message });
 const { refreshLibrary } = history;
-const { renderJournal, setJournal } = createJournal(ui);
-const library = createLibrary(ui, { status, busy, switchMode, setJournal, preview });
-const { refreshScripts, drawScripts } = library;
-ui.live = createLiveView(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts });
+ui.recorder = createRecorder(ui, { busy, switchMode, preview });
+ui.guides = createGuides(ui, { status, switchMode });
+ui.live = createLiveView(ui, { preview, renderFrame, message, refreshLibrary });
 const deviceList = createDevices(ui, {
-  refresh, refreshLibrary, render, status, showPlatformTools: () => settings.showPlatformTools(),
+  refresh, markFrame, refreshLibrary, render, status, showPlatformTools: () => settings.showPlatformTools(),
 });
 const { scan, renderDevices, updateAndroidSetupButton } = deviceList;
 const composer = bindComposer(ui, { history, busy, showModel: () => settings.showModel() });
-const settings = createSettings(ui, { status, busy, deviceList, library, render, composer, changeLanguage });
+const settings = createSettings(ui, { status, busy, markFrame, deviceList, render, composer, changeLanguage });
 const { showConnection, translateSettings } = settings;
-bindManualControls(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts });
-bindEvents(ui, { status, preview, render, refreshLibrary, refreshScripts, onConnection });
+bindManualControls(ui, { preview, renderFrame, message, refreshLibrary });
+bindEvents(ui, { status, preview, render, refreshLibrary, onConnection });
 
 function render() {
   const device = ui.devices.find((x) => x.id === ui.selected);
-  $('workspace-title').textContent = t(ui.workspaceMode === 'chat' ? 'chat' : 'scriptLibrary');
+  $('workspace-title').textContent = t({ chat: 'chat', guide: 'guideLibrary' }[ui.workspaceMode]);
   $('device-name').textContent = device ? label(ui, device) : t('selectDevice');
   renderDevices();
   renderFrame();
-  renderJournal();
   renderNotice();
   renderButtons(ui);
   composer();
@@ -55,19 +53,18 @@ function switchMode(value) {
   ui.workspaceMode = value;
   const chatting = value === 'chat';
   $('chat-panel').hidden = !chatting;
-  $('script-panel').hidden = chatting;
-  $('script-journal').hidden = chatting;
   $('new-chat').hidden = !chatting;
-  $('skill-actions').hidden = chatting;
-  $(chatting ? 'chat-mode' : 'script-mode').setAttribute('aria-current', 'page');
-  $(chatting ? 'script-mode' : 'chat-mode').removeAttribute('aria-current');
+  for (const mode of ['chat', 'guide']) {
+    if (mode === value) $(mode + '-mode').setAttribute('aria-current', 'page');
+    else $(mode + '-mode').removeAttribute('aria-current');
+  }
   $('manual-record-label').hidden = !chatting || !state().chat?.id;
   render();
 }
 $('chat-mode').onclick = () => switchMode('chat');
-$('script-mode').onclick = () => {
-  switchMode('script');
-  refreshScripts();
+$('guide-mode').onclick = () => {
+  switchMode('guide');
+  ui.guides.refresh();
 };
 
 function onConnection(event) {
@@ -82,7 +79,7 @@ function onConnection(event) {
   renderFrame();
   ui.recorder.sync();
   if (event.reconnected) void scan().then(() => {
-    if (ui.workspaceMode === 'script') void refreshScripts();
+    if (ui.workspaceMode === 'guide') void ui.guides.refresh();
     const id = ui.selected;
     if (id && !state(id).frame && ui.devices.find((t) => t.id === id)?.available) void refresh(id);
   });
@@ -95,11 +92,12 @@ function changeLanguage(language) {
   updateAndroidSetupButton();
   $('emulator').textContent = t($('emulator').disabled ? 'preparingEmulator' : 'startEmulator');
   translateSettings();
-  if (ui.workspaceMode === 'script') drawScripts();
+  ui.guides.draw();
   render();
 }
 
 changeLanguage(/^zh(?:-|$)/i.test(navigator.language) ? 'zh-CN' : 'en');
+deviceList.watch(document);
 api.config().then(async (v) => {
   ui.model = v;
   if (v.language && v.language !== displayLanguage) changeLanguage(v.language);

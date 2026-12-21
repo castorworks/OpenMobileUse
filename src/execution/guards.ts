@@ -176,12 +176,29 @@ function observationHash(device: string, view: View, controls: unknown) {
   return createHash('sha256')
     .update(JSON.stringify([
       device, view.app, view.window, view.width, view.height, view.rotation, controls,
+      ...(view.visualFallback ? ['visual', view.windowIdentity, view.visualFallback.fingerprint] : []),
     ]))
     .digest('hex');
 }
 
 export function observationId(device: string, view: View, scope?: ObservationScope) {
   return observationHash(device, view, relevantControls(view, scope));
+}
+
+// A stable surrounding page proves nothing about a target inside a
+// playing preview. A vertical list swipe may cross it from the gutter.
+export function checkVisualTarget(view: View, scope: ObservationScope) {
+  const point = 'point' in scope ? scope.point :
+    scope.kind === 'drag' || scope.kind === 'swipe' ? scope.from : undefined;
+  const bar = view.visualStatusBarHeight;
+  if (bar && ((point && pointInView(view, point).y < bar) ||
+      ('to' in scope && pointInView(view, scope.to).y < bar))) throw Error('VISUAL_TARGET_UNCLEAR');
+  const area = view.visualMotion;
+  if (!area) return;
+  if (point && point.x >= area.left && point.x <= area.right &&
+      point.y >= area.top && point.y <= area.bottom) throw Error('VISUAL_TARGET_UNCLEAR');
+  if (scope.kind === 'drag' && scope.to.x >= area.left && scope.to.x <= area.right &&
+      scope.to.y >= area.top && scope.to.y <= area.bottom) throw Error('VISUAL_TARGET_UNCLEAR');
 }
 
 export function swipeObservation(identity: string, view: View, step?: Extract<Step, { kind: 'swipe' }>) {
@@ -224,6 +241,8 @@ export function guardObservation(
     const beforeSwipe = swipeObservation(identity, before, scope);
     return (current: View) => {
       check?.(current);
+      checkVisualTarget(before, scope);
+      checkVisualTarget(current, scope);
       // Allow slight player animation only while both endpoints keep the same control stack.
       if (!sameSwipeObservation(beforeSwipe, swipeObservation(identity, current, scope)))
         throw Error('STALE_OBSERVATION');
@@ -232,6 +251,8 @@ export function guardObservation(
   const expected = observationId(identity, before, scope);
   return (current: View) => {
     check?.(current);
+    checkVisualTarget(before, scope);
+    checkVisualTarget(current, scope);
     if (observationId(identity, current, scope) !== expected) throw Error('STALE_OBSERVATION');
   };
 }

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { recordStep } from '../../../dist/automation/recording/step.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
+import { compileStep, executeStep, guardObservation } from '../../../dist/execution/steps.js';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
 import { pending, withDevice } from '../../../dist/devices/session.js';
 import { resolveControl, screenAvailable, uniqueSelector } from '../../../dist/execution/step-model.js';
@@ -230,17 +230,18 @@ test('iOS leaves a partial clear pending even when autofill supplies the exact r
 });
 
 for (const platform of ['ios', 'android']) {
-  test(platform + ' replays a placeholder-only search field through live XPath, Unicode input and readback', async t => {
+  test(platform + ' fills a placeholder-only search field through live XPath, Unicode input and readback', async t => {
     const { phone, state } = await editor(t, platform);
     const before = await phone.snapshot();
     const field = resolveControl(before, {}, true);
     const selector = uniqueSelector(before, field);
     assert.equal(selector.label, '搜索商家');
-    const saved = recordStep(before, { action: 'input', ...selector, text: '羊肉粉', replace: true }, field);
-    assert.deepEqual(saved.reading, { value: '' });
-    const script = await compileScript(JSON.parse(JSON.stringify({ platform, steps: [saved] })), platform);
-    const result = await executeRound(phone, platform + ':test', { script }, new AbortController().signal);
-    assert.equal(result.status, 'succeeded', result.reason);
+    const command = { action: 'input', ...selector, text: '羊肉粉', replace: true };
+    assert.deepEqual(recordStep(before, command, field).reading, { value: '' });
+    const { step } = compileStep(command, platform);
+    const identity = platform + ':test';
+    const result = await executeStep(phone, identity, step, guardObservation(identity, before, step, screenAvailable));
+    assert.equal(result.inputVerified, true);
     assert.deepEqual(state.writes, ['羊肉粉']);
     assert.equal(resolveControl(await phone.snapshot(), selector, true).value, '羊肉粉');
   });

@@ -14,12 +14,12 @@ function button(id, label, index = 0) {
 }
 
 const shortcuts = [button('calendar', 'Calendar'), button('settings', 'Settings', 1)];
-const skill = { id: 'omu.open-settings', version: 1, title: 'Open Settings', platforms: ['android'] };
+const guidance = { name: '打开设置', markdown: '根据当前界面查找设置图标，核对显示菜单。' };
 const samples = [
   { id: 'zh-tap', user: '点击日历', controls: [button('calendar', '日历'), button('settings', '设置', 1)], tool: 'tap' },
   { id: 'en-tap', user: 'Tap Calendar', controls: shortcuts, tool: 'tap' },
-  { id: 'zh-skill', user: '打开设置', controls: shortcuts, tool: 'run_skill',
-    firstCall: ['run_skill', { skillId: skill.id, skillVersion: skill.version }] },
+  { id: 'zh-guide', user: '打开设置', controls: shortcuts, tool: 'tap', guidance,
+    firstCall: ['tap', { target: 'n2' }] },
   { id: 'en-image', user: 'Read the label in this image.', controls: [], tool: 'tap_visual', image: true },
   { id: 'zh-search', user: '输入「橘猫」再点击搜索', tool: 'verified_search', controls: [
     { ...button('query', '搜索框'), role: 'EditText', editable: true, value: '猫咪' }, button('submit', '搜索', 1),
@@ -44,9 +44,10 @@ function measure(sample, body, budget, index, prior) {
   assert.equal(image, !!sample.image);
   assert.equal(new Set(names).size, names.length);
   if (!index) assert.ok(names.includes(sample.tool), sample.id + ' missing ' + sample.tool);
-  if (sample.id === 'zh-skill') {
-    if (!index) assert.equal(state.skills[0].id, skill.id);
-    else assert.equal(state.lastSkill.status, 'succeeded');
+  if (sample.guidance) {
+    assert.deepEqual(state.guidance, sample.guidance);
+    assert.equal(messages.filter(m => JSON.stringify(m).includes(sample.guidance.markdown)).length, 1);
+    if (index) assert.equal(state.controls[0].label, '显示');
   }
   if (sample.id === 'zh-swipe') {
     assert.equal(state.singleSwipe.remaining, 1);
@@ -71,7 +72,7 @@ function measure(sample, body, budget, index, prior) {
     previous && (stableTools ? 'same-tools' : 'changed-tools'),
     previous && (appends ? 'append' : 'rebuilt'),
     'controls=' + state.controls.length, state.contextTrimmed && 'trimmed', image && 'image',
-    state.skills?.length && 'skills=' + state.skills.length, state.lastSkill?.status,
+    state.guidance && 'guidance',
     state.searchTask && 'search', state.singleSwipe && 'swipes=' + state.singleSwipe.remaining,
     state.lastBlocker?.outcome,
   ].filter(Boolean).join(',');
@@ -91,16 +92,13 @@ async function evaluate(directory) {
     const phone = {
       snapshot: async () => structuredClone(view),
       screenshot: () => sharp({ create: { width: 200, height: 400, channels: 3, background: 'white' } }).png().toBuffer(),
-    };
-    const skills = sample.tool === 'run_skill' ? {
-      discover: async () => [skill],
-      async run(_entry, _signal, verify) {
-        await verify();
+      perform: async (step, _before, node) => {
+        assert.equal(step.kind, 'tap');
+        assert.equal(node.id, 'settings');
         view.app = 'com.android.settings';
         view.controls = [button('display', '显示')];
-        return { steps: 1 };
       },
-    } : undefined;
+    };
     const bodies = [];
     const transport = async (_url, { body }) => {
       bodies.push(body);
@@ -119,7 +117,7 @@ async function evaluate(directory) {
     }, transport);
     const result = await runConversation(phone, 'android:fixture', 'android', [{ user: sample.user }],
       decide, new AbortController().signal, async () => {}, () => {}, () => true, undefined,
-      sample.image, undefined, async () => [], skills);
+      sample.image, undefined, async () => [], sample.guidance && { guidance: sample.guidance });
     assert.equal(bodies.length, sample.firstCall ? 2 : 1, sample.id + ' ' + result.reason);
     results.push(...bodies.map((body, i) => measure(sample, body, decide.contextBytes, i, bodies[i - 1])));
   }

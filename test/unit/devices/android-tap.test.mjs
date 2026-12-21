@@ -4,10 +4,8 @@ import { createRequire } from 'node:module';
 import { DOMParser } from '@xmldom/xmldom';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
 import { xmlControls } from '../../../dist/perception/layout/native.js';
-import { executeStep, guardObservation, resolveControl, screenAvailable, uniqueSelector } from '../../../dist/execution/steps.js';
-import { compileStep } from '../../../dist/automation/scripts/compiler.js';
+import { compileStep, executeStep, guardObservation, resolveControl, screenAvailable, uniqueSelector } from '../../../dist/execution/steps.js';
 import { recordStep } from '../../../dist/automation/recording/step.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 
 const app = 'example.feed', role = 'android.widget.Button', id = app + ':id/comments';
 const w3cId = 'element-6066-11e4-a52e-4f735466cecf';
@@ -61,25 +59,21 @@ test('a unique live Android id and role survive a moving comment button', async 
   assert.deepEqual(clicks, ['moving']);
 });
 
-test('same-id comment buttons are selectable by card, including after list reordering and on replay', async t => {
+test('same-id comment buttons are selectable by card, including after list reordering', async t => {
   const before = page(['作品甲', '作品乙']);
   const node = before.controls.filter(c => c.id === id)[1];
   const selector = uniqueSelector(before, node);
   assert.equal(selector?.within, '作品乙');
   const command = { action: 'tap', ...selector };
-  const { step } = await compileStep(command, 'android');
+  const { step } = compileStep(command, 'android');
   const recorded = recordStep(before, command, node);
-  const tape = JSON.parse(JSON.stringify({ platform: 'android', steps: [recorded] }));
-  const script = await compileScript(tape, 'android');
-  assert.deepEqual(script.steps[0].command.step, step);
+  assert.equal(recorded.within, selector.within);
+  assert.equal(recorded.inApp, app);
   const after = page(['作品乙', '作品甲']);
   const { dev, clicks } = await driver(t, inLiveXml(after.layout));
   dev.snapshot = async () => after;
   await executeStep(dev, 'android:test', step, guardObservation('android:test', before, step, screenAvailable));
   assert.deepEqual(clicks, ['button-0-240']);
-  const result = await executeRound(dev, 'android:test', { script }, new AbortController().signal, () => {});
-  assert.equal(result.status, 'succeeded');
-  assert.deepEqual(clicks, ['button-0-240', 'button-0-240']);
 });
 
 test('a disappearing selected card cannot redirect its click to the sole remaining candidate', async t => {
@@ -191,11 +185,11 @@ test('the row title can contain both kinds of XPath quotes', async t => {
   assert.deepEqual(clicks, ['button-1-240']);
 });
 
-test('card-relative coordinates must be paired, bounded and attached to an Android card', async () => {
+test('card-relative coordinates must be paired, bounded and attached to an Android card', () => {
   const command = { action: 'tap', id, role, within: '作品乙', cardX: 0.5 };
-  await assert.rejects(compileStep(command, 'android'), /INVALID_SELECTOR/);
-  await assert.rejects(compileStep({ ...command, cardY: 2 }, 'android'), /COORDINATE_OUT_OF_RANGE/);
-  await assert.rejects(compileStep({ ...command, cardY: 0.5 }, 'ios'), /INVALID_SELECTOR/);
+  assert.throws(() => compileStep(command, 'android'), /INVALID_SELECTOR/);
+  assert.throws(() => compileStep({ ...command, cardY: 2 }, 'android'), /COORDINATE_OUT_OF_RANGE/);
+  assert.throws(() => compileStep({ ...command, cardY: 0.5 }, 'ios'), /INVALID_SELECTOR/);
 });
 
 test('unknown owners and absent ids fail closed on multiple live matches', async t => {

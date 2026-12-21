@@ -1,9 +1,10 @@
 import { t, nice, clock } from '../i18n/index.mjs';
-import { actionObservation, canAct, canReview, label, preparation } from '../devices/access.mjs';
+import { actionObservation, canAct, canReview, preparation } from '../devices/access.mjs';
 import { resumeState } from '../chat/continuation.mjs';
 
 export function renderButtons(ui) {
   ui.recorder?.sync();
+  ui.guides?.sync();
   const { $, state } = ui;
   const s = state(),
     device = ui.devices.find((x) => x.id === ui.selected),
@@ -26,9 +27,9 @@ export function renderButtons(ui) {
   $('gesture-modes').hidden = !!prepare;
   $('tap').disabled = !enabled || (!s.point && (s.hit === null || !!s.frame.controls?.[s.hit]?.focusOnly));
   $('back').disabled = !actionObservation(ui, 'back');
-  $('input').disabled = !enabled || !s.frame.observationId || !$('text').value;
-  $('text').disabled = !enabled || !s.frame.observationId;
-  $('control').disabled = !enabled;
+  $('text').disabled = !actionObservation(ui, 'input');
+  $('input').disabled = $('text').disabled || !$('text').value;
+  $('control').disabled = !enabled || !!s.frame.visualFallback;
   $('select-mode').disabled = !enabled;
   $('swipe-mode').disabled = !enabled;
   $('select-mode').setAttribute('aria-pressed', String(ui.mode === 'select'));
@@ -43,9 +44,8 @@ export function renderButtons(ui) {
   const hint = ui.live?.streaming && resume?.hint === 'resumeRefresh' ? 'resumePauseLive' : resume?.hint;
   $('resume-hint').textContent = hint ? t(hint) : '';
   $('chat-stop').hidden = !s.active;
-  $('stop').hidden = !s.active || s.active.mode === 'chat';
   $('start').disabled = !canStart || s.loadingChat || !s.draft.trim();
-  $('open-recording').disabled = s.loadingChat || !!s.active;
+  $('learn-chat').disabled = s.loadingChat || !!s.active || !!ui.recorder?.active;
   $('new-chat').disabled = !ui.selected || !free || s.loadingChat;
   $('chats').disabled = !ui.selected || !free || s.loadingChat;
   const chatBusy = !!s.chat && (s.active?.chatId === s.chat.id || !!s.chat.activeRunId);
@@ -56,22 +56,6 @@ export function renderButtons(ui) {
   $('more-chats').disabled = s.loadingChats;
   $('prompt').disabled = !device?.available;
   $('manual-record').disabled = !canStart || !!s.blockedReason;
-  if (ui.workspaceMode === 'script') {
-    $('script-target').textContent = device?.available
-      ? t('runTarget', { device: label(ui, device) })
-      : t('chooseScriptTarget');
-    for (const button of $('script-list').querySelectorAll('[data-platforms]')) {
-      const compatible = !!device && button.dataset.platforms.split(',').includes(device.platform);
-      button.disabled = !canStart || !compatible;
-      button.title = device && !compatible ? t('incompatibleTarget') : '';
-    }
-  }
-  $('stop').disabled = !s.active || stopping;
-  $('chat-stop').disabled = $('stop').disabled;
-  $('chat-stop').textContent = stopping
-    ? t('stopping')
-    : s.active?.mode === 'script'
-      ? t('stopScript')
-      : t('stop');
-  $('stop').textContent = stopping ? t('stopping') : t('stopTaskButton');
+  $('chat-stop').disabled = !s.active || stopping;
+  $('chat-stop').textContent = stopping ? t('stopping') : t('stop');
 }

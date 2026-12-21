@@ -9,11 +9,13 @@ export function createPreview(ui, { renderFrame, render, status }) {
 
   function markFrame(id, frame) {
     const s = state(id);
+    const device = ui.devices.find(item => item.id === id);
+    if (device) device.screenState = undefined;
     s.frame = frame;
     if (frame?.blockedReason || frame?.observationId || frame?.gestureObservationId ||
         frame?.backObservationId || frame?.screenState?.lock === 'unlocked') {
       s.blockedReason = frame.blockedReason;
-      s.diagnostic = { controllable: !s.blockedReason };
+      s.diagnostic = { controllable: !s.blockedReason, visualFallback: frame.visualFallback === true };
     }
     clearTimeout(s.expiryTimer);
     const remaining = frameLifetime(frame);

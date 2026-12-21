@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import type { RunService } from '../../service/runs/service.js';
-import type { TouchInput } from '../../service/devices/live-controls.js';
+import type { ClipboardInput, TouchInput } from '../../service/devices/live-controls.js';
 import { ApiError, hasPermission, requireDevice, requirePermission, type ApiData, type Grant } from '../../storage/api-data.js';
 import { previewHeader, previewMediaType, touchHeader } from '../preview.js';
 import type { Handler } from './types.js';
@@ -37,6 +37,7 @@ export class DevicePreviews {
     authorize(grant, id);
     requirePermission(grant!, 'devices:control');
     const input = body as TouchInput;
+    input.recordSkill = input.phase === 'down' && !input.conversationId && parameters['X-OMU-Record-Skill'] === '1';
     if (input.conversationId) {
       requirePermission(grant!, 'conversations:write');
       const chat = this.data.getConversation(grant!, input.conversationId);
@@ -47,6 +48,7 @@ export class DevicePreviews {
     }
     const recording = await this.runs.touch(id, grant!, input);
     if (!recording) return send(200, {});
+    if (!('conversationId' in recording)) return send(200, recording);
     const { conversationId, conversationETag, step } = recording;
     if (!step) return send(200, { recordingError: 'TOUCH_RECORDING_UNAVAILABLE' });
     // Record a completed manual gesture only once, after UP. Never submit a
@@ -62,6 +64,21 @@ export class DevicePreviews {
     }
   };
 
+  clipboard: Handler = async ({ grant, parameters, body, send }) => {
+    const id = String(parameters.deviceId);
+    const check = () => {
+      const current = this.data.currentGrant(grant!);
+      authorize(current, id);
+      requirePermission(current!, 'devices:control');
+      requirePermission(current!, 'devices:clipboard');
+      return current!;
+    };
+    const text = await this.runs.clipboard(id, check(), body as ClipboardInput);
+    // The grant may have been revoked while waiting for the device reply.
+    check();
+    send(200, text === undefined ? {} : { text });
+  };
+
   stream: Handler = async ({ grant, response, parameters }) => {
     if (this.closed) throw new ApiError(503, 'SERVICE_DRAINING');
     const id = String(parameters.deviceId);
@@ -75,8 +92,9 @@ export class DevicePreviews {
     if (response.destroyed) return;
     response.once('close', () => cancel.abort());
     const optedIn = parameters['X-OMU-Touch'] === '1' && hasPermission(grant!, 'devices:control');
-    const notify = (ready: boolean) => {
-      if (!signal.aborted && !response.destroyed) response.write(touchHeader(ready));
+    const clipboard = parameters['X-OMU-Clipboard'] === '1' && hasPermission(grant!, 'devices:clipboard');
+    const notify = (ready: boolean, canCopy: boolean) => {
+      if (!signal.aborted && !response.destroyed) response.write(touchHeader(ready, clipboard && canCopy));
     };
     const source = this.runs.previewSource(id, signal, parameters.images === true || existing.length > 0, grant!,
       optedIn ? notify : undefined);
@@ -91,6 +109,7 @@ export class DevicePreviews {
     }, { once: true });
     response.writeHead(200, {
       'X-OMU-Preview': source.control.id,
+      ...(optedIn && clipboard && { 'X-OMU-Keyboard': '1' }),
       'Content-Type': previewMediaType, 'Cache-Control': 'no-store, no-transform',
       'X-Content-Type-Options': 'nosniff', 'X-Accel-Buffering': 'no',
     });

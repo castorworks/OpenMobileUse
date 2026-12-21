@@ -39,7 +39,10 @@ export function accessGate(view: View, screenText?: ScreenText): 'login' | 'veri
     !item.field && Math.abs(item.y - line.y) <= 0.35 && pattern.test(item.text));
   for (const line of lines) {
     if (challenge.test(line.text) || enterCode.test(line.text)) return 'verification';
-    if (code.test(line.text) && (line.field || nearby(line, verifyTitle) || nearby(line, requestCode)))
+    // Screenshot-only observations cannot mark an OCR label as an editor.
+    if (view.visualFallback && /^(?:(?:支付|登录)?密[码碼]|password|passcode|pin)$/u.test(line.text))
+      return 'verification';
+    if (code.test(line.text) && (view.visualFallback || line.field || nearby(line, verifyTitle) || nearby(line, requestCode)))
       return 'verification';
     if (requestCode.test(line.text) && nearby(line, verifyTitle)) return 'verification';
   }
@@ -47,10 +50,8 @@ export function accessGate(view: View, screenText?: ScreenText): 'login' | 'veri
   // A navigation button or a promotion offering sign-in is not a wall.
   if (lines.some(line => !line.field && optional.test(line.text))) return;
   for (const line of lines) {
-    if (line.field) {
-      if (account.test(line.text) && nearby(line, login)) return 'login';
-      continue;
-    }
+    if ((line.field || view.visualFallback) && account.test(line.text) && nearby(line, login)) return 'login';
+    if (line.field) continue;
     if (required.test(line.text)) return 'login';
     if ((viewPrompt.test(line.text) || englishViewPrompt.test(line.text)) && nearby(line, login)) return 'login';
   }

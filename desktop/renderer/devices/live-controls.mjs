@@ -1,5 +1,6 @@
 import { t, describe } from '../i18n/index.mjs';
-import { applyBlockedStatus } from './access.mjs';
+import { applyBlockedStatus, blockedScreens } from './access.mjs';
+import { bindLiveKeyboard } from './live-keyboard.mjs';
 
 // Coordinates are relative to the displayed picture, excluding the monitor's
 // padding. The service checks the decoded dimensions against the touch area.
@@ -20,19 +21,27 @@ function isDrag(press, event) {
     event.clientY - rect.top - from.y * rect.height) >= 5;
 }
 
-export function bindLiveControls(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts, current, canInput }) {
+export function bindLiveControls(ui, { preview, renderFrame, message, refreshLibrary, current, canInput }) {
   const { $, state, api } = ui;
   const canvas = $('live-screen');
   let press, lastWheel = -Infinity;
 
   function nativeTouch() {
     const stream = current();
-    if (ui.recorder?.recording(stream?.device)) return false;
-    // Use the capture-checked path until a previously locked phone has been
-    // confirmed accessible again. Do not start a native contact on a lock screen.
-    return !!(stream?.nativeTouch && stream.format === 'h264' && !state().blockedReason &&
+    // A locked phone or a missing control tree needs a checked live action.
+    // Direct touch, keyboard and clipboard would skip the snapshot check.
+    const s = state();
+    return !!(stream?.nativeTouch && stream.format === 'h264' && !s.blockedReason && !s.diagnostic?.visualFallback &&
       typeof api.liveTouch === 'function' &&
       ui.devices.some(item => item.id === stream.device && ['android', 'harmony'].includes(item.platform)));
+  }
+
+  function clipboard() {
+    return !!(current()?.clipboard && nativeTouch() && typeof api.liveClipboard === 'function');
+  }
+
+  function keyboard() {
+    return !!(current()?.keyboard && clipboard() && typeof api.liveKeyboard === 'function');
   }
 
   function ready() {
@@ -73,10 +82,9 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
         const { result, chatId } = await (ui.recorder?.recording(id) ? ui.recorder.capture(id, send) : send());
         if (result.status !== 'succeeded') throw Error(result.reason || 'LIVE_ACTION_FAILED');
         s.blockedReason = undefined;
-        s.diagnostic = { controllable: true };
+        s.diagnostic = { controllable: true, visualFallback: result.visualFallback === true };
         if (chat) {
           await refreshLibrary(id, chatId || chat.id);
-          if (ui.workspaceMode === 'script') await refreshScripts();
         }
       } catch (error) {
         if (review(id, s, error.message)) return;
@@ -101,7 +109,6 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
       s.liveLibraryVersion = version;
       await request;
       if (s.liveLibraryVersion === version) s.liveLibraryVersion = undefined;
-      if (ui.workspaceMode === 'script') await refreshScripts();
     }, 300);
   }
 
@@ -111,6 +118,8 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     held.last = at;
     const { stream, gestureId, width, height, s } = held, id = stream.device;
     const input = { gestureId, phase, ...at, width, height, frame: stream.displayedFrame };
+    const elapsed = phase === 'up' && held.ticket ? Math.round(performance.now() - held.started) : 0;
+    if (phase === 'down' && held.ticket) input.recordSkill = true;
     if (phase === 'down' && held.chatId) {
       input.conversationId = held.chatId;
       input.revision = held.revision;
@@ -119,6 +128,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     try {
       result = await api.liveTouch(id, stream.id, input);
     } catch (error) {
+      held.ticket?.cancel(error.message);
       if (held.failed || ui.states.get(id) !== s) return;
       held.failed = true;
       const cancelled = held.cancelled;
@@ -134,7 +144,22 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
       renderFrame();
       return;
     }
-    if (phase !== 'up' || held.failed || ui.states.get(id) !== s) return;
+    if (phase !== 'up' || held.failed) return;
+    if (held.ticket) {
+      const { from } = held;
+      if (blockedScreens.has(result?.recordingError)) {
+        held.ticket.cancel(result.recordingError);
+        applyBlockedStatus(s, result.recordingError);
+      } else if (held.dragged && from.x === at.x && from.y === at.y) {
+        held.ticket.cancel('TOUCH_RECORDING_UNAVAILABLE');
+      } else {
+        const step = held.dragged
+          ? { ...swipe(from, at), durationMs: Math.max(1, Math.min(10000, elapsed)) }
+          : { action: elapsed >= 500 ? 'longPress' : 'tap', ...from };
+        held.ticket.confirm(step, result);
+      }
+    }
+    if (ui.states.get(id) !== s) return;
     if (result?.recorded) refreshRecording(id, s, result.chatId || held.chatId, result.revision);
     if (result?.recordingError) message(id, () => describe(result.recordingError), 'warning');
     else if (held.notice && held.notice === s.notice) message(id, '');
@@ -148,7 +173,11 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     if (press !== held) return;
     Object.assign(held, { s, gestureId: crypto.randomUUID(), width: canvas.width, height: canvas.height,
       chatId: chat?.id, revision: chat?.revision, notice: s.notice });
-    return touch(held, 'down', held.from);
+    const id = held.stream.device;
+    if (ui.recorder?.recording(id)) held.ticket = ui.recorder.startNative(id);
+    const down = touch(held, 'down', held.from);
+    if (!held.wheel) held.ticket?.freeze(canvas);
+    return down;
   }
 
   function release() {
@@ -164,6 +193,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     const held = release();
     if (!held?.gestureId) return;
     held.cancelled = true;
+    held.ticket?.cancel();
     return touch(held, 'cancel');
   }
 
@@ -173,12 +203,63 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     return ['left', 'top', 'width', 'height'].every(key => rect[key] === held.rect[key]);
   }
 
+  // Bind only to the phone surface. The composer, dialogs and selected
+  // desktop text retain normal OS editing shortcuts.
+  canvas.onkeydown = event => {
+    if (event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey ||
+        !!event.ctrlKey === !!event.metaKey || !clipboard() || !ready() || press) return;
+    const key = event.key.toLowerCase();
+    if (key !== 'c' && key !== 'v') return;
+    event.preventDefault();
+    if (event.repeat) return;
+    const stream = current(), id = stream.device, action = key === 'c' ? 'copy' : 'paste';
+    const input = { action, frame: stream.displayedFrame, width: canvas.width, height: canvas.height };
+    return preview.busy(id, async s => {
+      if (s.frame) preview.markFrame(id, null);
+      const record = action === 'paste' ? ui.recorder?.startInput(id, stream.id) : undefined;
+      if (record) input.recordSkill = true;
+      try {
+        const reply = await api.liveClipboard(id, stream.id, input);
+        record?.confirm(reply?.text);
+        if (stream === current()) message(id, () => t(action === 'copy' ? 'phoneCopied' : 'phonePasteSent'), 'success');
+      } catch (error) {
+        record?.cancel(error.message);
+        if (review(id, s, error.message) || stream !== current()) return;
+        applyBlockedStatus(s, error.message);
+        throw error;
+      }
+    });
+  };
+  const typing = bindLiveKeyboard($('live-keyboard'), {
+    available: keyboard, ready: () => ready() && !press, shortcut: canvas.onkeydown,
+    async send(command) {
+      const stream = current(), id = stream.device, s = state();
+      const input = { ...command, frame: stream.displayedFrame, width: canvas.width, height: canvas.height };
+      if (s.frame) preview.markFrame(id, null);
+      const record = ui.recorder?.startInput(id, stream.id, command.key);
+      // The main process orders keystrokes with the tap. A per-keystroke
+      // busy flag here would lose characters during rapid typing.
+      try {
+        await api.liveKeyboard(id, stream.id, input);
+        record?.confirm(command.text);
+      } catch (error) {
+        record?.cancel(error.message);
+        if (current() !== stream || review(id, s, error.message)) return;
+        applyBlockedStatus(s, error.message);
+        message(id, () => describe(error.message));
+        renderFrame();
+      }
+    },
+  });
+  canvas.onfocus = () => typing.focus();
   canvas.oncontextmenu = event => event.preventDefault();
   canvas.onpointerdown = event => {
     if (press?.wheel) cancel();
     if (press || event.isPrimary === false || !ready() || ![0, 2].includes(event.button)) return cancel();
     const rect = canvas.getBoundingClientRect(), from = point(event, rect);
     if (!from) return;
+    if (keyboard()) typing.focus(event);
+    else if (clipboard()) canvas.focus({ preventScroll: true });
     try {
       canvas.setPointerCapture(event.pointerId);
     } catch (error) {
@@ -192,8 +273,8 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     if (!press || press.wheel || press.pointer !== event.pointerId) return;
     const to = point(event, press.rect);
     if (!to || event.buttons === 0 || !valid(press)) return cancel();
-    if (press.gestureId) return touch(press, 'move', to);
     if (isDrag(press, event)) press.dragged = true;
+    if (press.gestureId) return touch(press, 'move', to);
   };
   canvas.onpointercancel = canvas.onlostpointercapture = canvas.onpointerleave = event => {
     if (press && !press.wheel && (!event || event.pointerId === press.pointer)) return cancel();
@@ -204,7 +285,10 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     const from = held.from, to = point(event, held.rect);
     if (!to || held.pointer !== event.pointerId || held.button !== event.button || !valid(held)) return cancel();
     release();
-    if (held.gestureId) return touch(held, 'up', to);
+    if (held.gestureId) {
+      if (isDrag(held, event)) held.dragged = true;
+      return touch(held, 'up', to);
+    }
     if (isDrag(held, event)) return held.back ? undefined : act(swipe(from, to));
     if (!held.dragged && !held.back && ui.recorder?.recording(held.stream.device) &&
         performance.now() - held.started >= 500) return act({ action: 'longPress', ...to });
@@ -242,14 +326,18 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
     const shift = event.deltaY > 0 ? 0.2 : -0.2;
     const from = { x, y: 0.5 + shift }, to = { x, y: 0.5 - shift };
     if (!nativeTouch()) return act(swipe(from, to));
-    press = { stream: current(), from, rect, wheel: true };
+    press = { stream: current(), from, rect, wheel: true, dragged: true, started: performance.now() };
     return wheelTouch(press, to);
   };
   return {
-    cancel, nativeTouch,
+    cancel, nativeTouch, clipboard, keyboard,
     cancelTouch() { if (press?.gestureId) cancel(); },
     sync() {
-      const enabled = ready();
+      const enabled = ready(), shortcuts = clipboard();
+      typing.sync();
+      canvas.tabIndex = shortcuts ? 0 : -1;
+      if (shortcuts) canvas.setAttribute('aria-keyshortcuts', 'Control+C Control+V Meta+C Meta+V');
+      else canvas.removeAttribute('aria-keyshortcuts');
       canvas.setAttribute('aria-disabled', String(!enabled));
       canvas.setAttribute('aria-busy', String(!!state().busy));
       if (!enabled || (press && !valid(press))) cancel();

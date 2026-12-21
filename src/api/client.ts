@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { previewMediaType } from './preview.js';
 
 export const defaultApiURL = 'http://127.0.0.1:18765';
-export type RunKind = 'capture' | 'diagnose' | 'step' | 'script' | 'chat' | 'agent';
+export type RunKind = 'capture' | 'diagnose' | 'step' | 'chat' | 'agent';
 export type RunStatus =
   | 'queued' | 'starting' | 'running' | 'cancelling'
   | 'succeeded' | 'needs_review' | 'failed' | 'cancelled';
@@ -21,7 +21,7 @@ export type RunSummary = {
 };
 export type Artifact = {
   id: string;
-  kind: 'screenshot' | 'layout' | 'recording' | 'report';
+  kind: 'screenshot' | 'layout' | 'report';
   mediaType: string;
   url: string;
   observedAt?: string;
@@ -50,6 +50,7 @@ export type RunRequest = {
 };
 type RequestOptions = {
   method?: string;
+  timeoutMs?: number;
   body?: unknown;
   headers?: HeadersInit;
   signal?: AbortSignal;
@@ -126,7 +127,7 @@ export class ApiClient {
     if (options.body !== undefined) headers.set('Content-Type', 'application/json');
     const body = options.body === undefined ? undefined : JSON.stringify(options.body);
     const stream = headers.get('Accept') === 'text/event-stream' || headers.get('Accept') === previewMediaType;
-    const timeout = stream ? undefined : AbortSignal.timeout(30000);
+    const timeout = stream ? undefined : AbortSignal.timeout(options.timeoutMs ?? 30000);
     const signal = options.signal && timeout
       ? AbortSignal.any([options.signal, timeout])
       : options.signal ?? timeout;

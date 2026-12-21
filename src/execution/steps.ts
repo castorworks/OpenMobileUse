@@ -1,3 +1,4 @@
+import { object } from '../shared/validation.js';
 import type { Platform } from '../devices/types.js';
 import { isAppIdentifier, type CommandStep, type LaunchStep, type Selector } from './step-model.js';
 
@@ -61,6 +62,12 @@ export function checkStepArguments(kind: StepKind, options: Record<string, unkno
   const allowed: readonly string[] = stepArguments[kind];
   if (Object.keys(options).some((key) => key !== 'observation' && !allowed.includes(key)))
     throw new Error('OPTION_NOT_SUPPORTED_FOR_STEP');
+}
+
+export function compileStep(raw: unknown, platform: Platform) {
+  if (!object(raw) || typeof raw.action !== 'string') throw new Error('INVALID_STEP');
+  const { action, ...options } = raw;
+  return compileCommandStep(action, options, platform);
 }
 
 export function compileCommandStep(action: string, options: Record<string, unknown>, platform: Platform) {

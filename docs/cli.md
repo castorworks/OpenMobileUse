@@ -2,7 +2,7 @@
 
 English · [简体中文](zh-CN/cli.md)
 
-The CLI connects to the Open Mobile Use service to discover devices, send chat requests, perform single-step actions, replay JSON scripts, and run Agent tasks. Results are returned as JSON. Run `node dist/cli.js --help` for the full command list or `node dist/cli.js <command> --help` for a specific command.
+The CLI connects to the Open Mobile Use service to discover devices, manage skills, send chat requests, perform single-step actions, and run Agent tasks. Results are returned as JSON. Run `node dist/cli.js --help` for the full command list or `node dist/cli.js <command> --help` for a specific command.
 
 ## Interface Language
 
@@ -13,7 +13,7 @@ node dist/cli.js --lang zh-CN --help
 node dist/cli.js --lang en --help
 ```
 
-Set `$env:OMU_LANG = 'zh-CN'` in PowerShell or `export OMU_LANG=zh-CN` in a macOS shell to choose a language for the current terminal. Programs can read the JSON output, error codes, and script fields in either language. When `doctor` can suggest a fix, it writes the hint in the selected language to standard error. Use `--json` for the JSON report alone.
+Set `$env:OMU_LANG = 'zh-CN'` in PowerShell or `export OMU_LANG=zh-CN` in a macOS shell to choose a language for the current terminal. Programs can read the JSON output and error codes in either language. When `doctor` can suggest a fix, it writes the hint in the selected language to standard error. Use `--json` for the JSON report alone.
 
 ## Setup
 
@@ -56,7 +56,7 @@ node dist/cli.js doctor --device "$DEVICE" --json
 
 Single-step commands control the foreground app directly and run without a model.
 
-Run `prepare` to wake a supported Android or HarmonyOS phone and dismiss a verified swipe-only lock. A passcode or biometric prompt requires confirmation on the phone. Chat, agent and script runs prepare the device automatically. Refresh the observation after preparation before using coordinates.
+Run `prepare` to wake a supported Android or HarmonyOS phone and dismiss a verified swipe-only lock. A passcode or biometric prompt requires confirmation on the phone. Chat and agent tasks prepare the device automatically. Refresh the observation after preparation before using coordinates.
 
 ```sh
 node dist/cli.js prepare --device "$DEVICE" --json
@@ -105,51 +105,48 @@ printf '%s' ' 中文 "OK" ' | node dist/cli.js input --device "$DEVICE" --stdin
 
 `input` appends text by default. Omit the ID and label to type into the currently focused ordinary input field. Use `--replace` to replace the entire value or combine it with `--text ''` to clear the field. `--stdin` reads from standard input, which is useful for text with quotes or leading and trailing spaces.
 
-## Scripts and Conditional Waits
+## Skills for chat
 
-Use `node dist/cli.js skills --json` to list installed [workflows](skills.md). This list starts empty. Use `--skill-file` to run exported JSON directly. Choose one of `--script`, `--skill-file` and `--skill` per run.
-
-For parameterized workflows, pass a single JSON object with `--skill-args`. The [search template](skills.md) accepts `{"query":"cats"}`. Recordings may store the supplied text. Keep credentials out of the arguments.
-
-Save the search template as `skill.json` and open the search page on a test device. This example submits a search.
+Use `guides` to manage [SKILL.md guidance](skills.md). With the service configured, the following commands work in PowerShell and macOS shells. The first command **operates the selected phone**. If the turn produces a recording, a separate model call drafts a guide from the first 500 characters of your request and a filtered summary of those actions.
 
 ```sh
-node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json --skill-args '{"query":"OpenMobileUse"}' --json
+node dist/cli.js chat --device "$DEVICE" --message 'Open Settings and check whether Bluetooth is on' --output ./SKILL.md --json
 ```
 
-`run` executes JSON script steps in order without calling a model. Add `--repeat <count>` to run the script 1 to 100 times and `--output <directory>` to save a JSON report for each run. The following example uses [examples/scripts/settings-search.json](../examples/scripts/settings-search.json) to open search and return in system settings on all three platforms. The script targets a phone set to Simplified Chinese.
+Check `guideFile` or `guideError` in the result. The CLI leaves existing files intact. A failed export does not undo phone actions. Review the draft, remove private details, then import it to save a new skill to your account.
 
 ```sh
-node dist/cli.js run --device "$DEVICE" --script examples/scripts/settings-search.json --output ./results --json
-node dist/cli.js waitFor --device "$DEVICE" --label '蓝牙地址' --state visible --timeout-ms 10000
+node dist/cli.js guides --import ./SKILL.md --json
+node dist/cli.js guides --json
 ```
 
-Handwritten scripts and legacy chat recordings use the same JSON format. The CLI can also replay existing V2 recordings. The top-level `steps` array contains an object for each action and its arguments. Use the top-level `platform` to restrict the script to a phone platform, or define platform-specific controls in `targets` and refer to them with each step's `target`. Use `platforms` to limit an individual step to specific phone platforms.
+Use the returned `id` and current `version` in place of `<UUID>@<version>` below. The reference applies to this turn. An ordinary request without `--guide` can match a saved skill automatically.
 
-In recordings, `goHome` verifies the home screen on Android, HarmonyOS and iOS, `pauseVideoCenter` verifies that the same video is paused, and `verifiedSearch` verifies the actual query and the requested result.
+```sh
+node dist/cli.js chat --device "$DEVICE" --guide '<UUID>@<version>' --message 'Check Bluetooth status' --json
+```
 
-Common actions include `launchApp`, `tap`, `swipe`, `input`, `back`, and `waitFor`. Arguments follow the single-step commands and use lower camel case in JSON, such as `fromX`, `durationMs`, and `timeoutMs`. Select controls by `id`, `label`, or `role`. On iOS, use `back` with the page's navigation or cancel button. On HarmonyOS and Android, `back` presses the system back button. If the software keyboard is open, the first press may dismiss it.
+Reading or referencing a skill requires `guides:read`. Import requires `guides:write`. To request a draft, the CLI reads confirmed actions from the conversation through the completed turn and calls `/api/guides/learn`. In addition to normal chat permissions, the token needs `artifacts:read` for the recording and `guides:write` for learning. The learning request also checks `runs:submit`. A turn without recorded actions returns `NO_RECORDING` in `guideError`.
+
+## Conditional waits and navigation
+
+On iOS, use `back` with the page's navigation or cancel button. On HarmonyOS and Android, `back` presses the system back button. If the software keyboard is open, the first press may dismiss it.
 
 `waitFor` waits for a control to appear (`visible`) or disappear (`hidden`). If several controls briefly share a label, the command keeps waiting until there is a unique match or all matches disappear. On timeout, it returns `AMBIGUOUS_ELEMENT` if multiple matches remain, the corresponding read error if it cannot read the screen, or `WAIT_TIMEOUT` otherwise.
 
-If a script cannot find a control by label or ID, it checks again on the original page and attempts the step up to three times. A step with an explicit `observation` requires that exact capture. If a step fails, the report includes its one-based index in `failedStep` and the error code. Exit code 0 means success, 1 means execution failed, and 2 means invalid arguments or script.
-
-Use `run --skill-file` with a skill exported by the workbench or `chat`. Supply parameters with `--skill-args`. Use `run --script` for legacy files. Recorded steps include `inApp`. Some also check `reading` or `screen`. Choose a compatible device on the same phone platform and restore the starting screen before replaying. Steps that use on-screen text recognize it locally. [Recording and replay prerequisites](desktop.md#skill-studio)
-
 ## Free-Form Chat
 
-`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. Use `--output` to export the confirmed steps as an API skill file that you can replay from the CLI or import into the workbench.
+`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. `--output` accepts only a new Markdown file ending in `.md`.
 
-If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat can look up installed apps by display name. If names are unavailable or ambiguous, include the package or bundle ID in the request. Single-step `launch --app` and scripts still use an identifier or `settings`.
+If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat can look up installed apps by display name. If names are unavailable or ambiguous, include the package or bundle ID in the request. Single-step `launch --app` uses an identifier or `settings`.
 
 ```sh
-node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --output ./skill.json
-node dist/cli.js run --device "$DEVICE" --skill-file ./skill.json
+node dist/cli.js chat --device "$DEVICE" --message 'Open Settings and check whether Bluetooth is on' --json
 ```
 
 ## Agent Navigation
 
-`agent` uses the task file to let a model operate the phone step by step. The host executes the actions allowed by the task and independently verifies each checkpoint against a new observation. Use `--repeat` and `--output` as with `run`.
+`agent` uses the task file to let a model operate the phone step by step. The host executes the actions allowed by the task and independently verifies each checkpoint against a new observation. Use `--repeat` for 1–100 rounds and `--output <directory>` for a JSON report.
 
 Use `--model-profile` to select a model configuration authorized by the host. Omit it to use the host's default configuration. On startup, the service reads `OMU_MODEL_BASE_URL`, `OMU_MODEL`, and `OMU_MODEL_KEY_ENV`. Set the model key on the host. To allow the default model to view screenshots, set `OMU_ALLOW_MODEL_IMAGES=true` before starting the service. Use a JSON array in `OMU_MODEL_PROFILES` to configure multiple models.
 
@@ -159,7 +156,7 @@ When the provider reports a truncated reply, the service discards its tool calls
 
 The service budgets for the tool schemas and estimates image cost from the resized image dimensions. On dense screens, chat prioritizes controls matching the request, new labels, local text and recent notes. It omits lower-priority controls and their tool references together. If the screenshot cannot fit with the current request, chat switches to native controls and local text recognition.
 
-Chat selects English or Chinese instructions from the user dialogue. Each decision includes rules for the tools and evidence available in that turn. The user goal, screen content and workflow summaries stay outside the system instructions. A completed workflow can supply `lastSkill` evidence until another device action. A foreground app name alone only identifies the app.
+Chat selects English or Chinese instructions from the user dialogue. Each decision includes rules for the tools and evidence available in that turn. The user goal, screen content and skill guidance stay outside the system instructions. A foreground app name alone only identifies the app.
 
 Run `npm run eval:prompts` from the repository root for a local comparison of system instructions and serialized request sizes. This uses simulated devices and responses without sending requests to a model. The output measures UTF-8 bytes. Token use and task accuracy require separate model evaluation.
 
@@ -174,7 +171,7 @@ The report shows `succeeded` once all checkpoints pass. It shows `needs_review` 
 
 ### Task Files and Visual Targeting
 
-The task JSON includes `schemaVersion: 1`, `id`, `goal`, permitted foreground `apps`, named `actions`, and ordered `checkpoints`. Optional limits include `limits.turns` (default 20, maximum 100) and `limits.ms` (default 120000, maximum 600000). Each action specifies its app and one general script step. A checkpoint specifies the required action in `afterAction`, the target app, the control, and the required state.
+The task JSON includes `schemaVersion: 1`, `id`, `goal`, permitted foreground `apps`, named `actions`, and ordered `checkpoints`. Optional limits include `limits.turns` (default 20, maximum 100) and `limits.ms` (default 120000, maximum 600000). Each action specifies its app and one permitted device operation. A checkpoint specifies the required action in `afterAction`, the target app, the control, and the required state.
 
 The model sees the current app, allowed action names, and checkpoints. For a control that needs an image to locate, such as a canvas containing an image, set `visual: true` on the action and use `id` or `label` to select the control uniquely. With `--vision`, the model can request a screenshot of that control's region (`request_view`) and pick a tap location inside it (`tap_visual`). The host converts that location to device coordinates before executing the tap. Screenshots stay in memory.
 

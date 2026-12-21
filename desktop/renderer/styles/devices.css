@@ -97,6 +97,22 @@
 #live-screen[aria-disabled="false"] {
   cursor: pointer;
 }
+#live-screen[aria-keyshortcuts]:focus,
+.canvas:has(#live-keyboard:focus) #live-screen {
+  outline-color: var(--primary);
+}
+/* A real editor anchors the desktop IME candidate window at the tap. */
+#live-keyboard {
+  position: fixed;
+  width: 1px;
+  height: 1em;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  resize: none;
+}
 #live-screen[aria-disabled="false"]:active {
   cursor: grabbing;
 }
@@ -300,9 +316,6 @@
   color: var(--success);
   background: var(--success-bg);
 }
-:is(#script-feedback, #manage-feedback, #settings-status)[data-tone='error'] {
+#settings-status[data-tone='error'] {
   color: var(--danger);
-}
-#script-feedback[data-tone='success'] {
-  color: var(--success);
 }

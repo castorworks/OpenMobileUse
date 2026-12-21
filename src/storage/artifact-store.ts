@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { active, clock, ServiceError, type Artifact, type ArtifactKind, type MediaType, type RunData, type RunStore } from './run-store.js';
+import { active, artifactKinds, clock, ServiceError, type Artifact, type ArtifactKind, type MediaType, type RunData, type RunStore } from './run-store.js';
 
 type ArtifactRow = { metadata: string; file: string; expiresAt: string | null; purgedAt: string | null };
 type Retention = { eventRetentionMs: number; runRetentionMs: number; runHistoryLimit?: number };
@@ -39,13 +39,9 @@ export class ArtifactStore {
     await mkdir(this.artifactDir, { recursive: true, mode: 0o700 });
   }
 
-  async discard(id: string) {
-    await rm(join(this.artifactDir, id), { force: true }).catch(() => {});
-  }
-
   async save(
     runId: string, kind: ArtifactKind, mediaType: MediaType, data: Buffer | string,
-    fields: Pick<Artifact, 'partial' | 'observationId' | 'observedAt'> = {},
+    fields: Pick<Artifact, 'observationId' | 'observedAt'> = {},
     attach?: () => void,
   ) {
     const artifact = await this.write(runId, kind, mediaType, data, fields);
@@ -61,9 +57,9 @@ export class ArtifactStore {
     return artifact;
   }
 
-  async write(
+  private async write(
     runId: string, kind: ArtifactKind, mediaType: MediaType, data: Buffer | string,
-    fields: Pick<Artifact, 'partial' | 'observationId' | 'observedAt'> = {},
+    fields: Pick<Artifact, 'observationId' | 'observedAt'> = {},
   ): Promise<Artifact> {
     const id = randomUUID();
     const createdAt = clock();
@@ -85,7 +81,7 @@ export class ArtifactStore {
     return metadata;
   }
 
-  publish(runId: string, artifact: Artifact) {
+  private publish(runId: string, artifact: Artifact) {
     this.db.prepare('INSERT INTO service_artifacts(runId,id,metadata,file,expiresAt) VALUES(?,?,?,?,?)')
       .run(runId, artifact.id, JSON.stringify(artifact), artifact.id, artifact.expiresAt ?? null);
     this.store.event(runId, 'artifact.available', artifact);
@@ -97,6 +93,7 @@ export class ArtifactStore {
       .get(runId, artifactId) as unknown as ArtifactRow | undefined;
     if (!row) throw new ServiceError(404, 'UNKNOWN_ARTIFACT');
     const artifact = JSON.parse(row.metadata) as Artifact;
+    if (!artifactKinds.includes(artifact.kind)) throw new ServiceError(404, 'UNKNOWN_ARTIFACT');
     if (row.purgedAt || (row.expiresAt && Date.parse(row.expiresAt) <= Date.now()))
       throw new ServiceError(410, 'ARTIFACT_EXPIRED');
     const data = await readFile(join(this.artifactDir, row.file)).catch((error) => {
@@ -179,7 +176,9 @@ export class ArtifactStore {
     }
     if (ids.length) this.tx(() => {
       const pending = this.db.prepare('SELECT 1 FROM service_artifacts WHERE runId=? AND purgedAt IS NULL LIMIT 1');
-      const deletes = ['service_events', 'service_confirmed_steps', 'service_artifacts', 'service_idempotency']
+      // Older databases can still have an extra foreign key into service_runs.
+      const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_confirmed_steps'").get();
+      const deletes = ['service_events', 'service_artifacts', 'service_idempotency', ...(legacy ? ['service_confirmed_steps'] : [])]
         .map(table => this.db.prepare('DELETE FROM ' + table + ' WHERE runId=?'));
       for (const id of ids) {
         if (pending.get(id)) continue;

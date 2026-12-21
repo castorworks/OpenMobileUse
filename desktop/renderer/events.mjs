@@ -4,7 +4,7 @@ import { withDetail } from './components/status.mjs';
 import { applyBlockedStatus, hasCurrentChatFrame } from './devices/access.mjs';
 import { runActive, displayRun } from './state.mjs';
 
-function acceptRun(s, r) {
+function acceptRun(s, r, continuedBy) {
   if (runActive(r)) {
     if (s.completedRuns.has(r.id)) return false;
     if (s.active?.id === r.id && r.lastEventId < s.active.lastEventId) return false;
@@ -20,6 +20,13 @@ function acceptRun(s, r) {
     if (s.completedRuns.size > 32) s.completedRuns.delete(s.completedRuns.values().next().value);
     if (r.mode !== 'chat') displayRun(s, r);
     if (s.active && s.active.id !== r.id) return false;
+    if (continuedBy) {
+      // Keep manual controls locked until the accepted run arrives. A
+      // concurrent takeover belongs to the new run ID too.
+      if (s.takeoverRun === r.id) s.takeoverRun = continuedBy;
+      s.runVersion++;
+      return true;
+    }
     s.active = null;
     if (r.mode === 'chat') s.lastChatRun = r;
     applyBlockedStatus(s, r.reason, r.result?.frame);
@@ -30,13 +37,13 @@ function acceptRun(s, r) {
   return true;
 }
 
-export function bindEvents(ui, { status, preview, render, refreshLibrary, refreshScripts, onConnection, delay = setTimeout }) {
+export function bindEvents(ui, { status, preview, render, refreshLibrary, onConnection, delay = setTimeout }) {
   const { $, api, state } = ui;
   const { message, setStatus, feedback } = status;
   const { markFrame, refresh, requireReview } = preview;
 
   $('refresh').onclick = () => refresh();
-  $('stop').onclick = $('chat-stop').onclick = () => stop(false);
+  $('chat-stop').onclick = () => stop(false);
   $('chat-takeover').onclick = () => stop(true);
   async function stop(takeover) {
     const id = ui.selected,
@@ -44,6 +51,7 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
     if (!s.active || s.stopping || s.active.status === 'cancelling' || (takeover && s.active.mode !== 'chat')) return;
     const runId = s.active.id;
     s.takeoverRun = takeover ? runId : undefined;
+    s.stopRequest = runId;
     s.stopping = true;
     renderButtons(ui);
     try {
@@ -51,8 +59,10 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
       // terminal event, including when the driver has an in-flight action.
       await api.stop(id, runId);
     } catch (e) {
-      if (s.active?.id !== runId) return;
+      // A failed cancellation may arrive after an automatic handoff.
+      if (s.stopRequest !== runId) return;
       message(id, () => describe(e.message));
+      s.stopRequest = undefined;
       s.stopping = false;
       s.takeoverRun = undefined;
       renderButtons(ui);
@@ -68,17 +78,22 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
       return;
     }
     if (event.type === 'connection') return onConnection(event);
-    const debugging = ui.debugEvent?.(event);
     const s = state(event.device);
     if (event.type === 'run') {
       const r = event.record;
-      if (!acceptRun(s, r)) return;
+      if (!acceptRun(s, r, event.continuedBy)) return;
+      if (event.continuedBy) {
+        refreshLibrary(event.device, r.chatId);
+        return;
+      }
       if (!s.active) {
         if (r.mode === 'chat') {
           refreshLibrary(event.device, r.chatId);
-          if (ui.workspaceMode === 'script') refreshScripts();
+          if (r.cleanupError === 'AUTO_CONTINUATION_UNCONFIRMED')
+            message(event.device, () => describe(r.cleanupError), 'warning');
         }
         const takeover = s.takeoverRun === r.id;
+        s.stopRequest = undefined;
         s.stopping = false;
         s.takeoverRun = undefined;
         const unknown = ['ACTION_OUTCOME_UNKNOWN', 'PENDING_ACTION_REVIEW_REQUIRED'].includes(r.reason);
@@ -89,7 +104,7 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
           } else markFrame(event.device, null);
           s.reviewAfterRun = unknown ? 'review' : 'manual';
           if (ui.selected === event.device) void refresh(event.device);
-        } else if (ui.selected === event.device && !(debugging && ui.live?.streaming)) {
+        } else if (ui.selected === event.device) {
           delay(() => {
             if (ui.selected === event.device && !state().active && !state().busy && !hasCurrentChatFrame(ui, r))
               refresh(event.device);
@@ -109,6 +124,7 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, refres
           if (s.current?.id === event.runId)
             s.current = { ...s.current, status: 'disconnected', reason: event.error };
           s.active = null;
+          s.stopRequest = undefined;
           s.stopping = false;
           s.takeoverRun = undefined;
           markFrame(event.device, null);

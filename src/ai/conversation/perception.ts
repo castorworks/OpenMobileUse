@@ -123,9 +123,12 @@ export async function inspectFrame(
   let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;
   let ocrImage: Buffer | undefined;
   let ocrView: View | undefined;
+  let readable = false;
   if (inspectScreen && captureIssue === undefined) {
     try {
-      if (!sendImage || visualPoint || preferText) {
+      // Without a tree, check local text for sign-in or verification prompts
+      // before exposing the same frame to an authorized image model.
+      if (view.visualFallback || !sendImage || visualPoint || preferText) {
         const scan = await readScreenText(device, identity, view, signal, undefined, recognizeText, true);
         ocrImage = scan.image;
         ocrView = scan.view;
@@ -150,7 +153,7 @@ export async function inspectFrame(
     }
     // If OCR produced no usable content, reuse its validated PNG. Decorative
     // punctuation, keyboard letters and the status bar aren't enough to act.
-    const readable = [...screenText.values()].some(({ text, y }) =>
+    readable = [...screenText.values()].some(({ text, y }) =>
       y > 0.05 && /\p{Script=Han}|[\p{L}\p{N}]{2}/u.test(text));
     // A cursor advance cannot prove what an IME actually committed. When
     // possible, show the existing frame if local text misses the expected echo.
@@ -162,5 +165,5 @@ export async function inspectFrame(
       modelFrame = await modelImage(frame);
     }
   }
-  return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText, matched };
+  return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText, matched, readable };
 }

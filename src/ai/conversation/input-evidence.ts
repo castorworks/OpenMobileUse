@@ -1,5 +1,6 @@
 import { hasWrittenValue, matchingControls, type Control, type Selector, type View } from '../../execution/step-model.js';
 import { searchBaseline, searchField, searchForm, searchResultMarker, submitButtons } from '../../features/search/verified-search.js';
+import { videoChannelQuery } from './goals.js';
 
 type Edit = { before: View; field: Control; selector: Selector; text: string };
 type Unconfirmed = Edit & {
@@ -7,7 +8,7 @@ type Unconfirmed = Edit & {
   previousResults?: Set<string>;
   replacement?: Selector;
   alreadyVisible: boolean;
-  replayable: boolean;
+  recordSearch: boolean;
   requireResults: boolean;
   written: boolean;
   submitted?: boolean;
@@ -56,8 +57,9 @@ export class InputEvidence {
     // A plain "search for X" can use ordinary input/tap tools. Seeing X in
     // the edit box alone must not satisfy a request for search results.
     const editOnly = /(?:不要|不用|不|别|勿)(?:点击?|按)?(?:搜索?|提交)|\b(?:don't|do not|never)\s+(?:search|submit)\b/i.test(instruction);
-    const direct = !editOnly && !!text.trim() && instruction.split(text).slice(0, -1).some(prefix =>
-      /(?:搜(?:索|一下)?|\bsearch(?:\s+for)?)\s*[「“『"']?\s*$/i.test(prefix));
+    const direct = !editOnly && !!text.trim() && (videoChannelQuery(instruction) === text ||
+      instruction.split(text).slice(0, -1).some(prefix =>
+        /(?:搜(?:索|一下)?|\bsearch(?:\s+for)?)\s*[「“『"']?\s*$/i.test(prefix)));
     if (written && !direct) return;
     const identified = searchField(before);
     const single = direct && !identified && before.controls.filter(c => c.editable).length === 1;
@@ -67,12 +69,12 @@ export class InputEvidence {
     if (this.pending.some(edit => edit.before.app === before.app && edit.text === text &&
         (edit.field.id === field.id || (edit.search && search)))) return;
     this.attempts.push({ app: before.app, fieldId: field.id, text });
-    const replayable = !written && !!search && text.length <= 200 && searchForm(before)?.field === field;
+    const recordSearch = !written && !!search && text.length <= 200 && searchForm(before)?.field === field;
     const alreadyVisible = before.controls.some(c => displays(c, text));
     // Keep the field peers and the pre-action evidence, not the full UI tree.
     const controls = before.controls.filter(node => node.editable && node.role === field.role);
     this.pending.push({ before: { ...before, layout: undefined, controls }, field, selector, text,
-      search, replayable, alreadyVisible, requireResults, written });
+      search, recordSearch, alreadyVisible, requireResults, written });
   }
 
   attempted(app: string, field: Control, text: string) {
@@ -111,7 +113,7 @@ export class InputEvidence {
       if (edit.search && field && buttons?.length === 1 && buttons[0] === node) {
         for (const label of searchBaseline(view, field).previous) edit.search.previous.add(label);
         edit.submitted = true;
-        deferSubmit ||= edit.replayable;
+        deferSubmit ||= edit.recordSearch;
       } else if (node.labels.includes(edit.text))
         edit.previousResults = new Set(view.controls.filter(n => !n.editable).map(resultKey));
     }
@@ -128,7 +130,7 @@ export class InputEvidence {
   // Result evidence must survive a second live read. Commit it before leaving
   // the result screen so follow-up steps don't lose a verified earlier goal.
   settle(previous: View, fresh: View) {
-    const searches: { query: string; replayable: boolean }[] = [];
+    const searches: { query: string; recordSearch: boolean }[] = [];
     this.pending = this.pending.filter(edit => {
       if (!edit.requireResults && !edit.submitted && replacementValue(edit, previous) && replacementValue(edit, fresh)) return false;
       const marker = resultMarker(edit, previous);
@@ -136,7 +138,7 @@ export class InputEvidence {
       if (!edit.search && marker === 'saved' &&
           this.pending.some(other => other !== edit && other.before.app === fresh.app && other.text === edit.text)) return true;
       if (edit.search) searches.push({ query: edit.text,
-        replayable: edit.replayable && (!!edit.submitted || (edit.requireResults && !edit.previousResults)) });
+        recordSearch: edit.recordSearch && (!!edit.submitted || (edit.requireResults && !edit.previousResults)) });
       return false;
     });
     return searches;

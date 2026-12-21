@@ -8,8 +8,13 @@ import { homedir } from 'node:os';
 import { basename, dirname, delimiter, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { agentToolchain, adbPath, hdcToolchain, list, readAndroidSettings, run } from '../../host/toolchain.js';
+import { agentToolchain, adbPath, androidToolEnvironment, hdcToolchain, list, readAndroidSettings, run } from '../../host/toolchain.js';
 import type { Platform, Target } from '../../devices/types.js';
+import type { ScreenState } from '../../skills/types.js';
+import { AndroidScreenProbe } from '../../devices/android/screen.js';
+import { AndroidHierarchy } from '../../devices/android/visual.js';
+import { localVideoFrame } from '../../devices/android/raw-screen.js';
+import { HarmonyScreenProbe } from '../../devices/harmony/screen.js';
 import { Harmony } from '../../devices/harmony/driver.js';
 import type { Device } from '../../features/bluetooth/navigation.js';
 import type { Dispatch } from '../../devices/session.js';
@@ -25,7 +30,11 @@ import type { BindPreviewTouch, PreviewFrame } from './live-preview.js';
 
 export const servicePlatforms: readonly Platform[] = ['android', 'harmony', 'ios'];
 export type ConnectedTarget = Target & { hardwareKey?: string };
-export type ServiceDevice = StepDevice & Device & { commentOrigin?: CommentVideo; settingsScreen?(view: View): { page: string; marker?: string } };
+export type ServiceDevice = StepDevice & Device & {
+  commentOrigin?: CommentVideo;
+  settingsScreen?(view: View): { page: string; marker?: string };
+  deferHierarchyRetry?(): void;
+};
 export type DriverStatus = { platform: Platform; available: boolean; code?: string };
 export type OwnedDriverSession = { endpoint: string; sessionId: string; ports: number[] };
 export type DriverSession = {
@@ -37,6 +46,7 @@ export type DriverSession = {
 
 export interface ServiceDrivers {
   keepAwake?: typeof keepAwake;
+  screenState?(target: ConnectedTarget): Promise<ScreenState | undefined>;
   preview?(target: Target, signal: AbortSignal, stillOnly: boolean, bind?: BindPreviewTouch): AsyncIterable<PreviewFrame>;
   touchView?(target: Target, signal: AbortSignal): Promise<View>;
   discover(platform: Platform): Promise<ConnectedTarget[]>;
@@ -212,10 +222,12 @@ export class NativeServiceDrivers implements ServiceDrivers {
   private startup?: Promise<string>;
   private readonly reserved = new Set<number>();
   private readonly startedWda = new Set<string>();
+  private readonly androidHierarchy: AndroidHierarchy;
   private closing = false;
 
   constructor(options: NativeDriverOptions = {}) {
     this.mode = options.appiumMode ?? 'external';
+    this.androidHierarchy = new AndroidHierarchy(this.mode === 'managed' ? localVideoFrame : undefined);
     this.external = this.mode === 'external' ? appiumEndpoint(options.appiumUrl).href : '';
     this.environment = { ...process.env };
     for (const key of options.secretKeys ?? []) delete this.environment[key];
@@ -239,6 +251,22 @@ export class NativeServiceDrivers implements ServiceDrivers {
 
   async discover(platform: Platform) {
     return Promise.all((await list(platform)).map(identify));
+  }
+
+  // Sidebar reads must never start Appium/WDA, capture content or wake a phone.
+  async screenState(target: ConnectedTarget) {
+    if (target.platform === 'ios') return;
+    const android = target.platform === 'android';
+    const bin = android ? adbPath() : hdcToolchain().executable;
+    const env = android ? androidToolEnvironment() : undefined;
+    const signal = AbortSignal.timeout(850);
+    const shell = (...args: string[]) => run(bin, [android ? '-s' : '-t', target.id, 'shell', ...args], 850, signal, env);
+    if (/^(tcp|network)$/i.test(target.connection ?? '')) {
+      if (!target.hardwareKey) return;
+      const serial = android ? await shell('getprop', 'ro.serialno') : await shell('param', 'get', 'const.product.serial');
+      if (serial !== target.hardwareKey) return;
+    }
+    return (android ? new AndroidScreenProbe(shell) : new HarmonyScreenProbe(shell)).getLockState();
   }
 
   // Read the foreground context for an opted-in recording in parallel with
@@ -370,6 +398,7 @@ export class NativeServiceDrivers implements ServiceDrivers {
         endpoint,
         newCommandTimeoutSeconds,
         waitForIdleTimeoutMs: target.platform === 'android' ? 1000 : undefined,
+        androidHierarchy: this.androidHierarchy,
         systemPort: target.platform === 'android' ? ports[0] : undefined,
         wdaLocalPort: target.platform === 'ios' ? ports[0] : undefined,
         disableAutoLaunch: true,

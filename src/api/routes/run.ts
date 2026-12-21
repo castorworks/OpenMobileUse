@@ -43,6 +43,8 @@ async function streamEvents(data: ApiData, runs: RunService, context: RouteConte
         if (!response.write('id: ' + event.sequence + '\nevent: ' + event.type +
           '\ndata: ' + JSON.stringify(event) + '\n\n')) await once(response, 'drain', { signal: controller.signal });
       }
+      // A page can end in retired artifact events omitted by the store.
+      if (batch.nextAfter === undefined) after = Math.max(after, batch.lastEventId);
       // The event cursor is authoritative. Do not read result payloads or
       // artifact metadata (or query empty batches) on every idle heartbeat.
       while (true) {
@@ -81,7 +83,7 @@ export function runRoutes(data: ApiData, runs: RunService, isDraining: () => boo
         ...historyAccess(grant!), ...historyPage(parameters, scope),
         deviceId: parameters.deviceId as string | undefined,
         status: parameters.status as string | undefined,
-        view: parameters.view as 'scripts' | 'workbench' | undefined,
+        view: parameters.view as 'workbench' | undefined,
         activeOnly: parameters.activeOnly === true,
       });
       send(200, pageResult(items, parameters, scope, newest));

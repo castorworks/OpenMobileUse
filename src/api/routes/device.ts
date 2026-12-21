@@ -20,8 +20,18 @@ export function deviceRoutes(runs: RunService): Record<string, Handler> {
       send(200, settings(grant!));
     },
     async listDevices({ grant, parameters, send }) {
-      const items = (await runs.listDevices(parameters.refresh === true)).filter((item) => canUseDevice(grant!, item.id));
-      send(200, paginate(items, parameters, 'devices', byId, true));
+      const monitor = parameters.monitor === true;
+      const items = (await runs.listDevices(parameters.refresh === true, monitor && !parameters.cursor))
+        .filter((item) => canUseDevice(grant!, item.id));
+      const page = paginate(items, parameters, 'devices', byId, true);
+      if (monitor && hasPermission(grant!, 'devices:control')) {
+        await Promise.all(page.items.map(async item => {
+          if (item.state !== 'available' || item.busy) return;
+          const screenState = await runs.screenState(item.id);
+          if (screenState) Object.assign(item, { screenState });
+        }));
+      }
+      send(200, page);
     },
     getDevice({ grant, parameters, send }) {
       const id = String(parameters.deviceId);

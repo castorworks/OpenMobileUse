@@ -5,9 +5,14 @@ import { createStatus } from '../../desktop/renderer/components/status.mjs';
 import { createFrameView } from '../../desktop/renderer/devices/frame.mjs';
 import { createLiveView } from '../../desktop/renderer/devices/live.mjs';
 import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
-import { actionObservation, canReview } from '../../desktop/renderer/devices/access.mjs';
+import { actionObservation, canReview, deviceBadge } from '../../desktop/renderer/devices/access.mjs';
+import { bindManualControls } from '../../desktop/renderer/devices/manual.mjs';
+import { createSettings } from '../../desktop/renderer/settings/dialog.mjs';
+import { formatFrame } from '../../desktop/main/workbench/preview.mjs';
 import { bindEvents } from '../../desktop/renderer/events.mjs';
-import { t } from '../../desktop/renderer/i18n/index.mjs';
+import { t, translatePage } from '../../desktop/renderer/i18n/index.mjs';
+import { createRecorder } from '../../desktop/renderer/guides/recorder.mjs';
+import { guideRequest } from '../../dist/guides/evidence.js';
 
 const capture = id => ({ observationId: id, image: 'image-' + id, controls: [], stable: true });
 const image = { format: 'jpeg', data: Uint8Array.of(1, 2, 3) };
@@ -23,16 +28,20 @@ function desktop(context, overrides = {}) {
   const nodes = new Map(), calls = [], drawn = [], acks = [], actions = [], recordings = [];
   const $ = id => {
     if (!nodes.has(id)) nodes.set(id, {
-      dataset: {}, style: {}, setAttribute() {}, removeAttribute() {},
+      dataset: {}, style: {}, setAttribute() {}, removeAttribute() {}, toggleAttribute() {},
       replaceChildren(...items) { this.options = items; },
     });
     return nodes.get(id);
   };
   const page = Object.assign(new EventTarget(), { defaultView: new EventTarget() });
+  nodes.set('live-keyboard', Object.assign(new EventTarget(), {
+    style: {}, focus() { page.activeElement = this; },
+  }));
   Object.assign($('canvas'), { clientWidth: 330, clientHeight: 630 });
   const canvas = $('live-screen');
   const rect = { left: 10, top: 20, width: 300, height: 600 };
   Object.assign(canvas, {
+    focus() { page.activeElement = this; },
     getContext: () => ({ drawImage(frame) { drawn.push(frame); } }),
     getBoundingClientRect: () => ({ ...rect }),
     setPointerCapture() {},
@@ -68,7 +77,7 @@ function desktop(context, overrides = {}) {
   };
   context.after(() => page.defaultView.dispatchEvent(new Event('pagehide')));
   render();
-  const pointer = { pointerId: 1, button: 0, clientX: 85, clientY: 170 };
+  const pointer = { pointerId: 1, button: 0, clientX: 85, clientY: 170, preventDefault() {} };
   const click = (end = {}, start = {}) => {
     canvas.onpointerdown({ ...pointer, ...start });
     return canvas.onpointerup({ ...pointer, ...start, ...end });
@@ -145,6 +154,90 @@ test('Pause requires a newly loaded observation, and resuming disables every man
   assert.equal($('refresh').hidden, true);
   assert.notEqual(calls.at(-1).streamId, calls[0].streamId);
   for (const action of ['tap', 'back', 'swipe', 'input']) assert.equal(actionObservation(ui, action), undefined);
+});
+
+test('Visual mode keeps checked live gestures and restores direct touch only after a native observation', async context => {
+  const { ui, $, preview, frame, click, phases } = nativeDesktop(context);
+  const sent = [];
+  ui.api.liveAction = async (_, __, step) => {
+    sent.push(step);
+    return { result: { status: 'succeeded', visualFallback: sent.length === 1 } };
+  };
+  ui.api.liveClipboard = ui.api.liveKeyboard = () => assert.fail('Unexpected keyboard or clipboard transfer');
+  await frame(key);
+  await frame({ nativeTouch: true, keyboard: true, clipboard: true });
+  preview.markFrame('first', { ...capture('fallback'), visualFallback: true });
+  assert.deepEqual(deviceBadge(ui.devices[0], ui.state()), ['ready', t('visualMode')]);
+  assert.equal($('foreground').textContent, 'Visual mode · H.264');
+  assert.equal($('live-keyboard').hidden, true);
+  await click();
+  await click({ clientY: 320 });
+  assert.deepEqual(sent, [
+    { action: 'tap', x: 0.25, y: 0.25 },
+    { action: 'swipe', fromX: 0.25, fromY: 0.25, toX: 0.25, toY: 0.5 },
+  ]);
+  assert.deepEqual(phases(), []);
+  assert.equal($('foreground').textContent, 'H.264');
+  assert.equal($('live-keyboard').hidden, false);
+  await click();
+  assert.deepEqual(phases(), ['down', 'up']);
+});
+
+test('Paused visual capture authorizes coordinates only after display and never sends text or a stale selector', async context => {
+  const visual = formatFrame('png', {}, {
+    ...capture('visual'), visualFallback: true, actionWidth: 600, actionHeight: 1200,
+    controls: [{ id: 'old', role: 'Button', enabled: true, labels: [], bounds: { x: 5, y: 5, width: 300, height: 600 } }],
+  });
+  const actions = [];
+  const { ui, $, preview, render, rect, pointer } = desktop(context, {
+    async refresh() { return { frame: visual, unconfirmed: [] }; },
+    async action(...args) { actions.push(args); return { result: { status: 'succeeded' }, frame: capture('native') }; },
+  });
+  bindManualControls(ui, { preview, renderFrame: render, message: createStatus(ui).message });
+  await $('live-toggle').onclick();
+  assert.equal(actionObservation(ui, 'tap'), undefined);
+  $('shot').onload();
+  assert.deepEqual(visual.controls, []);
+  assert.equal($('control').options[0].textContent, 'Select a point on the screenshot');
+  assert.equal(actionObservation(ui, 'swipe'), 'visual');
+  $('text').value = 'private';
+  $('text').oninput();
+  for (const id of ['text', 'input', 'control']) assert.equal($(id).disabled, true);
+  await $('input').onclick();
+  Object.assign($('screen'), { getBoundingClientRect: () => rect, setPointerCapture() {} });
+  $('screen').onpointerdown(pointer);
+  $('screen').onpointerup(pointer);
+  await $('tap').onclick();
+  assert.deepEqual(actions.map(args => args.slice(0, 3)), [['first', { action: 'tap', x: 0.25, y: 0.25 }, 'visual']]);
+  $('shot').onload();
+  assert.equal($('control').disabled, false);
+  assert.equal($('text').disabled, false);
+  assert.equal(deviceBadge(ui.devices[0], ui.state())[1], t('ready'));
+  preview.markFrame('first', { ...visual, blockedReason: 'SENSITIVE_OR_BLOCKED_SCREEN' });
+  $('shot').onload();
+  assert.equal(actionObservation(ui, 'tap'), undefined);
+  assert.equal(deviceBadge(ui.devices[0], ui.state())[0], 'warning');
+});
+
+test('Diagnostics describe visual mode in both languages and invalidate a paused frame from another mode', async context => {
+  const page = { documentElement: {}, querySelectorAll: () => [], createElement: () => ({}) };
+  stub(context, 'document', page);
+  context.after(() => translatePage('en', page));
+  const { ui, $, preview } = desktop(context, {
+    async probe() { return { controllable: true, visualFallback: true, probes: [{ stage: 'observation', ok: true }], unconfirmed: [] }; },
+  });
+  createSettings(ui, { ...preview, deviceList: {}, status: createStatus(ui) });
+  $('dialog').showModal = () => {};
+  for (const [language, mode] of [['en', 'Visual mode'], ['zh-CN', '视觉模式']]) {
+    translatePage(language, page);
+    preview.markFrame('first', language === 'en' ? capture('old') :
+      { ...capture('blocked'), visualFallback: true, blockedReason: 'DEVICE_LOCKED' });
+    await $('diagnose').onclick();
+    assert.equal(ui.state().frame, null);
+    assert.equal(ui.state().blockedReason, undefined);
+    assert.deepEqual(deviceBadge(ui.devices[0], ui.state()), ['ready', mode]);
+    assert.ok($('diagnostic-content').options.some(row => row.textContent.includes(mode)));
+  }
 });
 
 test('Pending actions and task takeover pause the stream before a manual decision', async context => {
@@ -434,10 +527,9 @@ test('An unknown live action outcome pauses for verification without retrying th
   assert.equal(ui.state().pendingActions[0].id, 'pending');
 });
 
-test('skill recording on H.264 sends one checked step per completed gesture and restores native touch on pause', async context => {
+test('skill recording without a native channel keeps the checked fallback for completed gestures', async context => {
   const { $, ui, canvas, frame, click, pointer, actions, touches, phases } = nativeDesktop(context);
-  $('script-list').querySelectorAll = () => [];
-  ui.workspaceMode = 'script';
+  ui.workspaceMode = 'guide';
   let paused = false;
   ui.recorder = {
     sync() {},
@@ -445,7 +537,6 @@ test('skill recording on H.264 sends one checked step per completed gesture and 
     capture: (id, send) => send(true),
   };
   await frame(key);
-  await frame({ nativeTouch: true });
   await click();
   await click({ clientY: 400 });
   let now = 0;
@@ -460,9 +551,452 @@ test('skill recording on H.264 sends one checked step per completed gesture and 
   assert.ok(actions.every(args => args[8] === true && !args[5]));
   assert.deepEqual(touches, []);
   paused = true;
+  await frame({ nativeTouch: true });
   await click();
   assert.deepEqual(phases(), ['down', 'up']);
   assert.equal(actions.length, 3);
+});
+
+async function recordingDesktop(context, callback) {
+  const view = nativeDesktop(context, callback);
+  const { $, ui, frame } = view;
+  stub(context, 'document', { createElement: () => ({ append() {}, toggleAttribute() {}, remove() {}, replaceWith() {} }) });
+  $('rec-steps').append = () => {};
+  ui.workspaceMode = 'guide';
+  const drafts = [];
+  ui.guides = { learn: draft => drafts.push(draft), sync() {} };
+  ui.recorder = createRecorder(ui, { switchMode() {} });
+  context.after(() => ui.recorder.reset());
+  await frame(key);
+  await frame({ nativeTouch: true });
+  ui.recorder.beginGuide('Find a contact');
+  return { ...view, drafts };
+}
+
+test('Visual mode blocks recorded text entry without preventing navigation or recording gestures', async context => {
+  const { $, preview } = await recordingDesktop(context);
+  preview.markFrame('first', { ...capture('visual'), visualFallback: true });
+  $('rec-text').value = 'private';
+  for (const mode of ['replace', 'append']) {
+    $('rec-action').value = mode;
+    $('rec-action').onchange();
+    assert.equal($('rec-add').disabled, true);
+    assert.equal($('rec-text').disabled, true);
+    assert.equal($('rec-action').disabled, false);
+    assert.equal($('rec-home').disabled, false);
+    await $('rec-entry').onsubmit({ preventDefault() {} });
+  }
+  preview.markFrame('first', capture('native'));
+  assert.equal($('rec-text').disabled, false);
+  assert.equal($('rec-add').disabled, false);
+});
+
+test('live skill recording accepts a burst during delayed acknowledgements and recognition, in pointer order', async context => {
+  const acknowledgements = [], targets = [];
+  const { $, ui, canvas, click, touches, actions, drafts } = await recordingDesktop(context, ({ phase }) => {
+    if (phase !== 'up') return;
+    const reply = Promise.withResolvers();
+    acknowledgements.push(reply);
+    return reply.promise;
+  });
+  let picture = 0;
+  canvas.toBlob = resolve => resolve(new Blob([Uint8Array.of(picture)]));
+  ui.api.identifySkillTap = (bytes, point) => {
+    const job = Promise.withResolvers();
+    targets.push({ job, picture: new Uint8Array(bytes)[0], point });
+    return job.promise;
+  };
+  const presses = [];
+  for (picture = 0; picture < 25; picture++) {
+    presses.push(click({}, { clientX: 40 + picture * 10 }));
+    assert.equal(touches.length, (picture + 1) * 2);
+    assert.ok(touches.at(-2).recordSkill);
+    assert.equal(ui.state().busy, false);
+  }
+  assert.deepEqual(actions, []);
+  for (const ack of acknowledgements.slice(1).reverse()) ack.resolve({});
+  await Promise.all(presses.slice(1));
+  assert.equal($('rec-finish').disabled, false);
+  const finished = $('rec-finish').onclick();
+  assert.equal(drafts.length, 0);
+  acknowledgements[0].resolve({});
+  await presses[0];
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(targets.length, 8);
+  assert.equal(drafts.length, 0);
+  for (const { job, picture: i, point } of targets.reverse()) {
+    assert.equal(point.x, (30 + i * 10) / 300);
+    if (i % 2) job.reject(Error('SCREEN_TEXT_UNAVAILABLE'));
+    else job.resolve({ action: 'tapScreenText', text: 'key' + i });
+  }
+  await finished;
+  const { steps } = drafts[0];
+  assert.equal(steps.length, 25);
+  for (const [i, step] of steps.entries()) {
+    if (i < 8 && !(i % 2)) assert.equal(step.text, 'key' + i);
+    else assert.deepEqual(step, { action: 'tap', x: (30 + i * 10) / 300, y: 0.25 });
+  }
+});
+
+test('live skill recording preserves long presses, swipes and native selectors, skips cancelled and paused touches', async context => {
+  const tap = { action: 'tap', id: 'search', inApp: 'demo.app' };
+  const { $, canvas, pointer, click, actions, drafts, phases } = await recordingDesktop(context, () =>
+    ({ skillContext: { tap, inApp: tap.inApp, screen: { width: 1080, height: 2160, rotation: 0, anchors: [] } } }));
+  let now = 0;
+  context.mock.method(performance, 'now', () => now);
+  await click();
+  await canvas.onpointerdown(pointer);
+  now += 700;
+  await canvas.onpointerup(pointer);
+  await canvas.onpointerdown(pointer);
+  now += 110;
+  await canvas.onpointermove({ ...pointer, clientY: 300 });
+  await canvas.onpointerup({ ...pointer, clientY: 420 });
+  await canvas.onpointerdown(pointer);
+  await canvas.onpointercancel(pointer);
+  $('rec-pause').onclick();
+  await click();
+  await $('rec-finish').onclick();
+  assert.deepEqual(actions, []);
+  assert.deepEqual(phases(), ['down', 'up', 'down', 'up', 'down', 'move', 'up', 'down', 'cancel', 'down', 'up']);
+  const { steps } = drafts[0];
+  assert.deepEqual(steps.map(s => s.action), ['tap', 'longPress', 'swipe']);
+  assert.deepEqual(steps[0], tap);
+  assert.equal(steps[1].screen.width, 1080);
+  assert.equal(steps[2].durationMs, 110);
+});
+
+test('a late target cannot restore an undone step or change a restarted recording', async context => {
+  const { $, ui, canvas, click, drafts } = await recordingDesktop(context);
+  const target = Promise.withResolvers();
+  canvas.toBlob = resolve => resolve(new Blob(['old']));
+  ui.api.identifySkillTap = () => target.promise;
+  await click();
+  await new Promise(resolve => setImmediate(resolve));
+  $('rec-undo').onclick();
+  assert.equal($('rec-finish').disabled, true);
+  await click();
+  $('rec-restart').onclick();
+  await click({ clientY: 440 });
+  target.resolve({ action: 'tapScreenText', text: 'old' });
+  await $('rec-finish').onclick();
+  assert.deepEqual(drafts[0].steps.map(step => step.action), ['swipe']);
+});
+
+test('finishing a native draft bounds recognition time and ignores late results', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const { $, ui, canvas, click, drafts } = await recordingDesktop(context);
+  const slow = Promise.withResolvers();
+  canvas.toBlob = resolve => resolve(new Blob(['frozen']));
+  ui.api.identifySkillTap = () => slow.promise;
+  await click();
+  await new Promise(resolve => setImmediate(resolve));
+  const finished = $('rec-finish').onclick();
+  context.mock.timers.tick(4000);
+  await finished;
+  assert.deepEqual(drafts[0].steps, [{ action: 'tap', x: 0.25, y: 0.25 }]);
+  slow.resolve({ action: 'tapScreenText', text: 'too late' });
+  await new Promise(resolve => setImmediate(resolve));
+  await $('rec-finish').onclick();
+  assert.equal(drafts.length, 1);
+  assert.deepEqual(drafts[0].steps, [{ action: 'tap', x: 0.25, y: 0.25 }]);
+});
+
+test('a refused native press neither records nor retries and a protected screen never reaches OCR', async context => {
+  let refused = true;
+  const { $, ui, canvas, click, actions, phases, drafts } = await recordingDesktop(context, ({ phase }) => {
+    if (refused && phase === 'down') throw Error('DEVICE_BUSY');
+    if (phase === 'up') return { recordingError: 'SENSITIVE_OR_BLOCKED_SCREEN' };
+  });
+  let calls = 0;
+  canvas.toBlob = resolve => resolve(new Blob(['private']));
+  ui.api.identifySkillTap = () => calls++;
+  await click();
+  refused = false;
+  await click();
+  await $('rec-finish').onclick();
+  assert.equal(calls, 0);
+  assert.equal(ui.state().blockedReason, 'SENSITIVE_OR_BLOCKED_SCREEN');
+  assert.deepEqual(drafts, []);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(phases(), ['down', 'up', 'down', 'up']);
+});
+
+async function recordingKeyboard(context) {
+  const view = await recordingDesktop(context);
+  const { ui, $, frame } = view;
+  const keyboard = [], clipboard = [];
+  ui.api.liveKeyboard = async (_device, _stream, command) => { keyboard.push(command); };
+  ui.api.liveClipboard = async (_device, _stream, command) => {
+    clipboard.push(command);
+    if (command.recordSkill) return { text: '张三' };
+  };
+  await frame({ nativeTouch: true, clipboard: true, keyboard: true });
+  const editor = $('live-keyboard');
+  return { ...view, editor, keyboard, clipboard,
+    type: data => editor.oninput({ inputType: 'insertText', data }),
+    press: (key, props) => editor.onkeydown({ key, ...props, preventDefault() {} }),
+  };
+}
+
+test('a skill records committed text and the paste receipt once, with edits and no extra device actions', async context => {
+  const { $, click, drafts, editor, keyboard, clipboard, actions, type, press } = await recordingKeyboard(context);
+  await click();
+  await type('A');
+  editor.dispatchEvent(new Event('compositionstart'));
+  editor.oninput({ inputType: 'insertCompositionText', isComposing: true, data: 'nihao' });
+  editor.dispatchEvent(Object.assign(new Event('compositionend'), { data: '你好' }));
+  await press('v', { ctrlKey: true });
+  await type('👩‍💻');
+  await press('Backspace');
+  await press('ArrowLeft');
+  await type('小');
+  await press('Home');
+  await press('Delete');
+  await press('End');
+  await type('！');
+  await press('c', { ctrlKey: true });
+  await press('Enter');
+  await type('旧内容');
+  await press('a', { metaKey: true });
+  await press('v', { metaKey: true });
+  await $('rec-finish').onclick();
+  assert.deepEqual(clipboard.map(item => [item.action, item.recordSkill]),
+    [['paste', true], ['copy', undefined], ['paste', true]]);
+  assert.deepEqual(keyboard.map(item => item.text ?? item.key),
+    ['A', '你好', '👩‍💻', 'Backspace', 'ArrowLeft', '小', 'Home', 'Delete', 'End', '！', 'Enter', '旧内容', 'SelectAll']);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(drafts[0].steps, [
+    { action: 'tap', x: 0.25, y: 0.25 },
+    { action: 'input', text: '你好张小三！', replace: false },
+    { action: 'input', text: '张三', replace: true },
+  ]);
+  const request = guideRequest('查找张三', drafts[0]);
+  assert.deepEqual(request.recording.steps, [{ action: 'tap' }, { action: 'input' }, { action: 'input' }]);
+  assert.doesNotMatch(JSON.stringify(request), /张|你好|旧内容|nihao/);
+});
+
+test('finishing waits for keyboard and paste replies and keeps the original order around taps', async context => {
+  const { $, ui, click, drafts, type, press } = await recordingKeyboard(context);
+  const pending = [], paste = Promise.withResolvers();
+  ui.api.liveKeyboard = () => {
+    const request = Promise.withResolvers();
+    pending.push(request);
+    return request.promise;
+  };
+  ui.api.liveClipboard = () => paste.promise;
+  await click();
+  const first = type('1'), second = type('2');
+  await click();
+  const last = press('v', { ctrlKey: true });
+  const finish = $('rec-finish').onclick();
+  pending[1].resolve();
+  await second;
+  paste.resolve({ text: 'a\nb' });
+  await last;
+  assert.equal(drafts.length, 0);
+  pending[0].resolve();
+  await Promise.all([first, finish]);
+  assert.deepEqual(drafts[0].steps.map(step => step.text ?? step.action), ['tap', '12', 'tap', 'a\nb']);
+});
+
+test('a clipboard-only preview records the sent paste but ignores a missing receipt and a cancelled draft', async context => {
+  const { $, ui, frame, canvas, drafts, click } = await recordingDesktop(context);
+  const deferred = Promise.withResolvers();
+  const replies = [deferred.promise, undefined, { text: '  新的内容\n第二行  ' }];
+  const transfers = [];
+  ui.api.liveClipboard = async (_device, _stream, command) => {
+    transfers.push(command);
+    return replies.shift();
+  };
+  await frame({ nativeTouch: true, clipboard: true });
+  await click();
+  const paste = () => canvas.onkeydown({ key: 'v', metaKey: true, preventDefault() {} });
+  const old = paste();
+  $('rec-cancel').onclick();
+  ui.recorder.beginGuide('new demo');
+  deferred.resolve({ text: 'previous demo' });
+  await old;
+  await paste();
+  assert.equal($('rec-finish').disabled, true);
+  assert.ok($('rec-feedback').textContent.includes(t('recMissed')));
+  await paste();
+  await $('rec-finish').onclick();
+  assert.deepEqual(transfers.map(command => command.recordSkill), [true, true, true]);
+  assert.deepEqual(drafts[0].steps, [{ action: 'input', text: '  新的内容\n第二行  ', replace: false }]);
+});
+
+test('pausing, undo, failed transfers and a restarted demonstration isolate recorded text', async context => {
+  const { $, ui, click, clipboard, drafts, type, press } = await recordingKeyboard(context);
+  await click();
+  const gate = Promise.withResolvers();
+  const send = ui.api.liveKeyboard;
+  ui.api.liveKeyboard = () => gate.promise;
+  const previous = type('old');
+  $('rec-restart').onclick();
+  gate.resolve();
+  await previous;
+  ui.api.liveKeyboard = send;
+  await type('x');
+  await press('Backspace');
+  assert.equal($('rec-finish').disabled, true);
+  await type('kept');
+  $('rec-pause').onclick();
+  await type('private');
+  await press('v', { ctrlKey: true });
+  assert.equal(clipboard[0].recordSkill, undefined);
+  $('rec-pause').onclick();
+  await type('gone');
+  await press('v', { ctrlKey: true });
+  $('rec-undo').onclick();
+  ui.api.liveKeyboard = async () => { throw Error('DEVICE_BUSY'); };
+  await type('failed');
+  ui.api.liveClipboard = async () => { throw Error('CLIPBOARD_EMPTY'); };
+  await press('v', { ctrlKey: true });
+  await $('rec-finish').onclick();
+  assert.deepEqual(drafts[0].steps, [{ action: 'input', text: 'kept', replace: false }]);
+});
+
+test('The focused live screen sends one clipboard shortcut for Ctrl or Command without recording chat text', async context => {
+  const { ui, $, frame, canvas, click, page, calls, actions, recordings } = nativeDesktop(context);
+  const sent = [];
+  ui.api.liveClipboard = async (...args) => { sent.push(args); };
+  const keydown = (key, modifiers) => canvas.onkeydown({ key, ...modifiers, preventDefault() { this.prevented = true; } });
+  await frame(key);
+  await frame({ nativeTouch: true, clipboard: true });
+  assert.equal(canvas.tabIndex, 0);
+  assert.match($('manual-hint').textContent, /Ctrl\+C|⌘C/);
+  await click();
+  assert.equal(page.activeElement, canvas);
+  ui.state().recordManual = true;
+  ui.state().chat = { id: 'chat', revision: 'revision' };
+  await keydown('C', { ctrlKey: true });
+  assert.equal($('notice').textContent, t('phoneCopied'));
+  await frame({ ...key, keyFrame: false });
+  await keydown('v', { metaKey: true });
+  assert.equal($('notice').textContent, t('phonePasteSent'));
+  assert.deepEqual(sent, [
+    ['first', calls[0].streamId, { action: 'copy', frame: 1, width: 600, height: 1200 }],
+    ['first', calls[0].streamId, { action: 'paste', frame: 2, width: 600, height: 1200 }],
+  ]);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(recordings, []);
+  const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'v', ctrlKey: true });
+  page.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false);
+  for (const extra of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { repeat: true },
+    { isComposing: true }, { defaultPrevented: true }, { ctrlKey: false }]) {
+    await keydown('v', { ctrlKey: true, ...extra });
+  }
+  await keydown('x', { ctrlKey: true });
+  assert.equal(sent.length, 2);
+});
+
+test('Clipboard is gated by the current interactive channel, focus, device state and active contacts', async context => {
+  const { ui, canvas, page, pointer, frame, render, $ } = nativeDesktop(context);
+  const sent = [], pending = Promise.withResolvers();
+  ui.api.liveClipboard = async (...args) => { sent.push(args); return pending.promise; };
+  const paste = () => canvas.onkeydown({ key: 'v', ctrlKey: true, preventDefault() {} });
+  const available = { nativeTouch: true, clipboard: true };
+  await frame(available);
+  await paste();
+  await frame(key);
+  await canvas.onpointerdown(pointer);
+  await paste();
+  await canvas.onpointerup(pointer);
+  page.defaultView.dispatchEvent(new Event('blur'));
+  await paste();
+  page.defaultView.dispatchEvent(new Event('focus'));
+  for (const field of ['active', 'busy', 'blockedReason', 'reviewAfterRun']) {
+    ui.state()[field] = true;
+    await paste();
+    ui.state()[field] = undefined;
+  }
+  await frame({ nativeTouch: false });
+  await paste();
+  await frame({ nativeTouch: true });
+  await paste();
+  assert.equal(canvas.tabIndex, -1);
+  await frame(available);
+  assert.equal(sent.length, 0);
+  const first = paste();
+  await paste();
+  assert.equal(sent.length, 1);
+  pending.reject(Error('CLIPBOARD_EMPTY'));
+  await first;
+  assert.match($('notice').textContent, /CLIPBOARD_EMPTY/);
+  assert.equal(ui.state().busy, false);
+  ui.selected = 'second';
+  render();
+  await paste();
+  assert.equal(sent.length, 1);
+});
+
+test('Direct typing commits each IME result once, preserves bursts and keeps input out of chat recordings', async context => {
+  const { ui, $, frame, click, page, calls, actions, recordings } = nativeDesktop(context);
+  const sent = [], gate = Promise.withResolvers();
+  ui.api.liveKeyboard = async (...args) => { sent.push(args); await gate.promise; };
+  ui.api.liveClipboard = async () => assert.fail('unexpected clipboard access');
+  await frame({ nativeTouch: true, clipboard: true, keyboard: true });
+  await frame(key);
+  await click();
+  const editor = $('live-keyboard');
+  assert.equal(page.activeElement, editor);
+  ui.state().recordManual = true;
+  ui.state().chat = { id: 'demo' };
+  const keydown = (key, props = {}) => editor.onkeydown({ key, preventDefault() {}, ...props });
+  keydown('a');
+  const first = editor.oninput({ inputType: 'insertText', data: 'a' });
+  assert.equal(ui.state().busy, false);
+  editor.dispatchEvent(new Event('compositionstart'));
+  editor.oninput({ inputType: 'insertCompositionText', isComposing: true, data: 'zhong' });
+  keydown('Enter');
+  keydown('Backspace', { isComposing: true });
+  editor.dispatchEvent(Object.assign(new Event('compositionend'), { data: '中文' }));
+  editor.oninput({ inputType: 'insertCompositionText', data: '中文' });
+  keydown('Backspace');
+  keydown('a', { metaKey: true });
+  keydown('Enter');
+  keydown('Enter', { repeat: true });
+  editor.oninput({ inputType: 'insertFromPaste', data: 'not a keystroke' });
+  gate.resolve();
+  await first;
+  assert.deepEqual(sent, [
+    { action: 'type', text: 'a' }, { action: 'type', text: '中文' },
+    { action: 'key', key: 'Backspace' }, { action: 'key', key: 'SelectAll' }, { action: 'key', key: 'Enter' },
+  ].map(input => ['first', calls[0].streamId, { ...input, frame: 1, width: 600, height: 1200 }]));
+  assert.equal(editor.value, '');
+  assert.deepEqual(actions, []);
+  assert.deepEqual(recordings, []);
+});
+
+test('Direct typing cancels composition on disconnection and ignores busy or inactive input', async context => {
+  const { ui, $, frame, page, click, render } = nativeDesktop(context);
+  const sent = [], editor = $('live-keyboard');
+  ui.api.liveKeyboard = async (...args) => sent.push(args);
+  ui.api.liveClipboard = async () => {};
+  const capable = { nativeTouch: true, clipboard: true, keyboard: true };
+  await frame(key);
+  await frame({ nativeTouch: true, clipboard: true });
+  assert.equal(editor.hidden, true);
+  await frame(capable);
+  await click();
+  editor.dispatchEvent(new Event('compositionstart'));
+  ui.selected = 'second';
+  render();
+  await frame(key);
+  await frame(capable);
+  editor.dispatchEvent(Object.assign(new Event('compositionend'), { data: 'wrong phone' }));
+  const type = () => editor.oninput({ inputType: 'insertText', data: 'x' });
+  ui.state().busy = true;
+  await type();
+  ui.state().busy = false;
+  page.defaultView.dispatchEvent(new Event('blur'));
+  await type();
+  page.defaultView.dispatchEvent(new Event('focus'));
+  await frame({ nativeTouch: false });
+  await type();
+  assert.deepEqual(sent, []);
 });
 
 test('Native touch follows the pointer immediately, including holds, repeated taps and delayed replies', async context => {

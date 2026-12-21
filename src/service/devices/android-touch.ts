@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { createConnection, type Socket } from 'node:net';
 import type { View } from '../../devices/types.js';
+import { ScrcpyClipboard } from './android-clipboard.js';
 import type { BindPreviewTouch, PreviewTouch } from './live-preview.js';
 
 export function androidTouchView(windows: string): View {
@@ -39,6 +40,7 @@ function packet({ phase, x, y, width, height }: PreviewTouch) {
 
 export class ScrcpyTouch {
   private socket?: Socket;
+  private clipboard?: ScrcpyClipboard;
   private video?: Socket;
   private enabled = false;
   private closed = false;
@@ -59,7 +61,7 @@ export class ScrcpyTouch {
     socket.on('error', this.close);
     socket.once('end', this.close);
     socket.once('close', this.close);
-    socket.resume();
+    this.clipboard = new ScrcpyClipboard(socket);
     await once(socket, 'connect', { signal: startup });
     startup.throwIfAborted();
   }
@@ -70,7 +72,7 @@ export class ScrcpyTouch {
     if (this.closed || !this.socket?.writable) throw Error('NATIVE_TOUCH_UNAVAILABLE');
     if (this.enabled) return;
     this.enabled = true;
-    this.bind(this.send);
+    this.bind(this.send, this.clipboard?.send);
   }
 
   private readonly send = (event: PreviewTouch) => {
@@ -101,6 +103,7 @@ export class ScrcpyTouch {
     if (this.closed) return;
     this.closed = true;
     this.enabled = false;
+    this.clipboard?.close();
     this.signal.removeEventListener('abort', this.close);
     const socket = this.socket;
     try {

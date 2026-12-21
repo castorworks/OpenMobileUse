@@ -28,8 +28,13 @@ test('retention migrates old files, isolates deletion failures and never reaps a
     VALUES (?,'phone','succeeded','capture','user','{}','{}','{}',?,?)`)
     .run(runId, new Date().toISOString(), new Date().toISOString());
   const insert = db.prepare('INSERT INTO service_artifacts(runId,id,metadata,file) VALUES (?,?,?,?)');
-  for (const id of [first, second]) insert.run(runId, id, JSON.stringify({ id, expiresAt: new Date(0).toISOString() }), id);
+  for (const id of [first, second]) insert.run(runId, id, JSON.stringify({ id, kind: 'screenshot', expiresAt: new Date(0).toISOString() }), id);
+  const hidden = randomUUID();
+  insert.run(runId, hidden, JSON.stringify({ id: hidden, kind: 'recording' }), hidden);
   const files = new ArtifactStore(data, runs, dir, 1000);
+  await assert.rejects(files.get(runId, hidden), { status: 404, code: 'UNKNOWN_ARTIFACT' });
+  assert.deepEqual(runs.getRun(runId).artifacts.map(item => item.id), [first, second]);
+  db.prepare('DELETE FROM service_artifacts WHERE id=?').run(hidden);
   const limits = { runRetentionMs: 600000, eventRetentionMs: 600000, runHistoryLimit: 256 };
   const prune = () => files.prune(limits, () => false);
   const row = id => db.prepare('SELECT * FROM service_artifacts WHERE id=?').get(id);
@@ -93,6 +98,8 @@ test('each device retains only its newest runs while conversations keep turn sna
   await writeFile(join(api.artifactDir, artifactId), 'report');
   api.db.prepare(`INSERT INTO service_events(runId,sequence,type,at,data) VALUES (?,1,'run.status',?,'{}')`)
     .run(evicted, stamp(0));
+  // Upgraded databases may still have this foreign key. Retention must continue working.
+  api.db.exec('CREATE TABLE service_confirmed_steps (runId TEXT REFERENCES service_runs(id), sequence INTEGER, body TEXT)');
   api.db.prepare('INSERT INTO service_confirmed_steps(runId,sequence,body) VALUES (?,1,?)').run(evicted, '{}');
   api.db.prepare(`INSERT INTO service_artifacts(runId,id,metadata,file,expiresAt) VALUES (?,?,?,?,NULL)`)
     .run(evicted, artifactId, JSON.stringify({ id: artifactId, kind: 'report', mediaType: 'application/json' }), artifactId);

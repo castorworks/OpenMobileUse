@@ -1,4 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
+// Authorize a single transfer during the actual keystroke on the canvas.
+// A scripted event or a direct call from page JS cannot read or overwrite
+// the user's clipboard through the connected phone.
+let clipboardKey;
+window.addEventListener('keydown', event => {
+  if (event.isTrusted && ['live-screen', 'live-keyboard'].includes(event.target?.id) && !event.repeat && !event.isComposing &&
+      event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && /^[cv]$/i.test(event.key))
+    clipboardKey = event;
+}, true);
+
 const bridge = {};
 for (const method of [
   'devices',
@@ -8,6 +18,9 @@ for (const method of [
   'livePreview',
   'liveAction',
   'liveTouch',
+  'liveClipboard',
+  'liveKeyboard',
+  'identifySkillTap',
   'acknowledgeAction',
   'action',
   'start',
@@ -22,11 +35,13 @@ for (const method of [
   'conversation',
   'renameConversation',
   'deleteConversation',
-  'skills',
-  'draftSkill',
-  'importSkill',
-  'validateSkill',
-  'exportSkill',
+  'listGuides',
+  'getGuide',
+  'saveGuide',
+  'deleteGuide',
+  'learnGuide',
+  'importGuide',
+  'exportGuide',
   'startEmulator',
   'environment',
   'diagnoseService',
@@ -34,6 +49,19 @@ for (const method of [
   'chooseAndroidSdk',
 ]) {
   bridge[method] = async (...args) => {
+    if (method === 'liveKeyboard' && document.activeElement?.id !== 'live-keyboard') throw Error('LIVE_CONTROL_UNAVAILABLE');
+    if (method === 'liveClipboard') {
+      const key = clipboardKey;
+      clipboardKey = undefined;
+      if (!key?.eventPhase || key.target !== document.activeElement ||
+          args[2]?.action !== (key.key.toLowerCase() === 'c' ? 'copy' : 'paste'))
+        throw Error('CLIPBOARD_UNAVAILABLE');
+      if (args[2].recordSkill === true) {
+        const recorder = document.getElementById('recorder');
+        if (args[2].action !== 'paste' || !recorder || recorder.hidden || recorder.hasAttribute('data-paused'))
+          throw Error('CLIPBOARD_UNAVAILABLE');
+      }
+    }
     const r = await ipcRenderer.invoke('omu:request', method, ...args);
     if (!r.ok) throw Error(r.message || r.error);
     return r.value;

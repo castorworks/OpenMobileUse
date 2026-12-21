@@ -6,8 +6,10 @@ export function preparation(s) {
   // Older services cannot distinguish a swipe-only screen from a passcode prompt.
   if (s.blockedReason !== 'DEVICE_LOCKED' ||
       (s.frame?.blockedReason && s.frame.blockedReason !== 'DEVICE_LOCKED')) return;
-  const screen = s.frame?.screenState;
-  const skills = s.frame?.availableSkills;
+  return screenPreparation(s.frame?.screenState, s.frame?.availableSkills);
+}
+
+function screenPreparation(screen, skills) {
   if (Array.isArray(skills) && (!skills.includes('ensureDeviceReady') ||
       (screen?.power === 'asleep' && !skills.includes('wakeScreen')) ||
       (screen?.lock === 'swipe' && !skills.includes('dismissLockScreen')))) return;
@@ -22,6 +24,27 @@ export function deviceWarning(s) {
   const prepare = preparation(s);
   if (!prepare) return t('readOnlyScreen');
   return t(prepare === 'wakeScreen' ? 'screenAsleep' : 'swipeAvailable');
+}
+
+// A status sample is display-only. Only a capture can issue an observation
+// or authorize preparation, and a power probe cannot clear a sensitive view.
+export function deviceBadge(device, s) {
+  if (!device.available) return ['offline', t(['unauthorized', 'offline'].includes(device.state) ? device.state : 'unavailable')];
+  if (s.active || device.busy) return ['running', t('running')];
+  if (device.needsReview || s.pendingActions?.length) return ['warning', t('pendingReview')];
+  const screen = device.screenState;
+  if (screen?.lock === 'authentication') return ['warning', t('authenticationRequired')];
+  if (s.blockedReason === 'SENSITIVE_OR_BLOCKED_SCREEN') return ['warning', deviceWarning(s)];
+  if (screen?.lock === 'swipe') {
+    if (s.blockedReason === 'DEVICE_AUTH_REQUIRED') return ['warning', deviceWarning(s)];
+    return ['warning', t(screenPreparation(screen, s.frame?.availableSkills) ? 'swipeAvailable' : 'readOnlyScreen')];
+  }
+  if (screen?.power === 'asleep') return ['warning', t('screenAsleep')];
+  if (!s.blockedReason && s.diagnostic?.controllable === false) return ['warning', deviceWarning(s)];
+  if (!s.blockedReason && s.diagnostic?.visualFallback) return ['ready', t('visualMode')];
+  if (screen?.power === 'awake' && screen.lock === 'unlocked') return ['ready', t('ready')];
+  if (s.blockedReason) return ['warning', deviceWarning(s)];
+  return s.frame || s.diagnostic?.controllable ? ['ready', t('ready')] : ['discovered', t('discovered')];
 }
 
 export function applyBlockedStatus(s, reason, frame) {
@@ -69,6 +92,7 @@ function canReadFrame(ui) {
 export function actionObservation(ui, action) {
   const s = ui.state();
   if (!canReadFrame(ui) || s.blockedReason || s.frame.blockedReason) return;
+  if (s.frame.visualFallback && !['tap', 'swipe', 'back'].includes(action)) return;
   if (s.frame.observationId) return s.frame.observationId;
   if (action === 'tap' || action === 'swipe') return s.frame.gestureObservationId;
   if (action === 'back' && ui.devices.some(d => d.id === ui.selected && ['android', 'harmony'].includes(d.platform)))

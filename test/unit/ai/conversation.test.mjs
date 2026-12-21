@@ -4,8 +4,7 @@ import timers from 'node:timers/promises';
 import sharp from 'sharp';
 import { decode } from '../../../dist/ai/tools/definitions.js';
 import { conversationTimeLimitMs, runConversation } from '../../../dist/ai/conversation/conversation.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
-import { captureView } from '../../../dist/perception/capture.js';
+import { captureView, visualView } from '../../../dist/perception/capture.js';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
 
 function control(id, role = 'Stack', bounds = { x: 0, y: 0, width: 10, height: 10 }) {
@@ -171,7 +170,7 @@ for (const [platform, name, installed] of [
   ['ios', 'Note Book', { id: 'example.Notes', name: 'Note  Book' }],
   ['harmony', '阅读器', { id: 'example.reader', name: '阅读器' }],
 ]) {
-  test(platform + ' resolves ' + name + ' locally and records a replayable identifier', async () => {
+  test(platform + ' resolves ' + name + ' locally and records an app identifier', async () => {
     const device = phone([control('home', 'Button')]);
     let lookups = 0;
     device.listApps = async () => {
@@ -194,7 +193,6 @@ for (const [platform, name, installed] of [
     assert.equal(result.status, 'succeeded');
     assert.equal(lookups, 1);
     assert.deepEqual(records[0], { action: 'launchApp', app: installed.id, inApp: 'example.feed' });
-    await compileScript({ platform, steps: records }, platform);
   });
 }
 
@@ -624,12 +622,16 @@ test('a late toolbar icon is offered ahead of layout wrappers', async () => {
   );
 });
 
+async function searchIcon() {
+  return sharp(await frame('#eeeeee')).composite([{ input: Buffer.from(
+    '<svg width="200" height="400"><circle cx="177" cy="37" r="9" fill="none" stroke="black" stroke-width="3"/><path d="M184 44 L193 53" stroke="black" stroke-width="3"/></svg>'
+  ) }]).png().toBuffer();
+}
+
 test('a messaging task can tap an unlabeled search icon using screen coordinates', async () => {
   const device = phone();
   device.view.app = 'com.tencent.mm';
-  const screen = await sharp(await frame('#eeeeee')).composite([{ input: Buffer.from(
-    '<svg width="200" height="400"><circle cx="177" cy="37" r="9" fill="none" stroke="black" stroke-width="3"/><path d="M184 44 L193 53" stroke="black" stroke-width="3"/></svg>'
-  ) }]).png().toBuffer();
+  const screen = await searchIcon();
   device.screenshot = async () => screen;
   const taps = [];
   device.perform = async (step, view) => {
@@ -643,6 +645,102 @@ test('a messaging task can tap an unlabeled search icon using screen coordinates
   }, true, { user: '打开微信，给 ricl 发消息，说你好' });
   assert.deepEqual(taps, ['tap']);
   assert.equal(records[0].action, 'tapImage');
+});
+
+for (const vision of ['enabled', 'disabled', 'rejected']) {
+  test('missing Android hierarchy uses one checked frame for recognition and gestures, vision=' + vision, async () => {
+    const device = phone();
+    const first = await frame('#eeeeee');
+    const icon = await searchIcon();
+    const actions = [];
+    device.snapshot = async () => actions.length === 2
+      ? { ...device.view, controls: [control('result', 'Text')] }
+      : visualView({ ...device.view }, 'local-fingerprint-' + actions.length, actions.length ? icon : first);
+    device.perform = async step => { actions.push(step); };
+    let rejected = false;
+    const { result, records } = await run(device, (obs, names, messages) => {
+      const image = messages.some(m => Array.isArray(m.content));
+      assert.ok(!JSON.stringify(messages).includes('local-fingerprint'));
+      if (actions.length === 2) {
+        assert.equal(obs.visualFallback, undefined);
+        assert.equal(image, false);
+        return ['finish', { evidence: 'n1', message: '已打开结果' }];
+      }
+      assert.equal(obs.visualFallback, true);
+      assert.equal(image, vision !== 'disabled' && !rejected);
+      assert.equal(names.includes('tap_visual'), image);
+      assert.equal(names.includes('input_text'), false);
+      assert.equal(obs.screenText[0].text, actions.length ? '搜索' : '更多');
+      if (vision === 'rejected' && !rejected) {
+        rejected = true;
+        throw Error('MODEL_HTTP_415');
+      }
+      if (!actions.length) return ['swipe', { direction: 'up' }];
+      return image ? ['tap_visual', { x: 0.9, y: 0.1, label: '搜索' }] : ['tap', { target: 'v1' }];
+    }, vision !== 'disabled', {
+      recognizeText: async png => [{ text: png === first ? '更多' : '搜索', x: .9, y: .1, confidence: 1 }],
+    });
+    assert.equal(result.status, 'succeeded', result.reason);
+    assert.deepEqual(actions.map(step => step.kind), ['swipe', 'tap']);
+    assert.ok(Math.abs(actions[1].point.x - .9) < .01 && Math.abs(actions[1].point.y - .1) < .01);
+    assert.deepEqual(records.map(s => s.action), ['swipe', vision === 'enabled' ? 'tapImage' : 'tapScreenText', 'check']);
+  });
+}
+
+test('screenshot-only verification prompts stay local and unreadable frames never authorize blind gestures', async () => {
+  const device = phone();
+  visualView(device.view, 'protected', await frame('white'));
+  for (const text of ['密码', '请输入短信验证码', 'Login required', '', '17:14']) {
+    const protectedPage = !!text && text !== '17:14';
+    const { result, records } = await run(device, assert.fail, protectedPage, {
+      recognizeText: async () => text ? [{ text, x: .5, y: protectedPage ? .3 : .02, confidence: 1 }] : [],
+      preview: assert.fail,
+    });
+    assert.equal(result.status, 'needs_review');
+    assert.equal(result.reason, protectedPage ? 'SENSITIVE_OR_BLOCKED_SCREEN' : 'SCREEN_TEXT_UNAVAILABLE');
+    assert.equal(result.modelCalls, 0);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('unstable screenshot-only captures never fall back to an empty native observation', async () => {
+  const device = phone();
+  const picture = await frame('white');
+  let reads = 0;
+  device.snapshot = async () => visualView({ ...device.view }, String(++reads), picture);
+  const { result } = await run(device, assert.fail, true, { recognizeText: async () => [] });
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.reason, 'STALE_OBSERVATION');
+  assert.equal(result.modelCalls, 0);
+  assert.equal(reads, 4);
+});
+
+test('a different screenshot in the same window invalidates a planned coordinate tap', async () => {
+  const device = phone();
+  const icon = await searchIcon(), changed = await frame('#eeeeee');
+  let moved = false;
+  device.snapshot = async () => visualView({ ...device.view }, moved ? 'later' : 'original', moved ? changed : icon);
+  const { result, records, events } = await run(device, () => {
+    if (moved) return ['ask_user', { message: '画面已变化，请核对。' }];
+    moved = true;
+    return ['tap_visual', { x: .9, y: .1, label: '搜索' }];
+  }, true, { recognizeText: async () => [] });
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.modelCalls, 2);
+  assert.ok(events.includes('STALE_OBSERVATION'));
+  assert.deepEqual(records, []);
+});
+
+test('a lost hierarchy after tapping a popup does not prove dismissal', async () => {
+  const device = phone([{ ...control('close_popup', 'Button'), labels: ['关闭弹窗'] }]);
+  const picture = await frame('white');
+  let taps = 0;
+  device.perform = async () => { taps++; };
+  device.snapshot = async () => !taps ? device.view : visualView({ ...device.view, controls: [] }, 'popup', picture);
+  const { result, records } = await run(device, assert.fail, false, { user: '关闭弹窗' });
+  assert.equal(result.reason, 'POPUP_DISMISS_UNVERIFIED');
+  assert.equal(taps, 1);
+  assert.deepEqual(records, []);
 });
 
 test('an unclear visual tap can recover a native target beyond the control limit', async () => {
@@ -776,8 +874,7 @@ test('consecutive swipes through a visual feed retain item notes across history 
     rotation: 0,
     anchors: ['field0', 'field1', 'field2'].map((id) => ({ id, role: 'Text' })),
   });
-  const script = JSON.parse(JSON.stringify({ platform: 'android', steps: records }));
-  await compileScript(script, 'android');
+  assert.equal(JSON.parse(JSON.stringify(records)).length, records.length);
 });
 
 test('an unchanged feed keeps the model trying until timeout and preserves findings', async t => {
@@ -1050,18 +1147,13 @@ function ordinarySearch(obs) {
 }
 
 for (const auto of [true, false]) {
-  test('direct search confirms a static result and replays once, auto-submit=' + auto, async () => {
+  test('direct search confirms a static result, auto-submit=' + auto, async () => {
     const device = searchPhone({ auto });
     const { result, records } = await run(device, ordinarySearch, false, searchOptions);
     assert.equal(result.status, 'succeeded');
     assert.deepEqual(device.actions, auto ? ['input'] : ['input', 'tap']);
     assert.deepEqual(records.map(s => s.action), ['verifiedSearch', 'check']);
     assert.equal(records[0].query, '黑神话');
-    const replay = searchPhone({ auto });
-    const script = await compileScript({ platform: 'harmony', steps: records }, 'harmony');
-    const round = await executeRound(replay, 'harmony:test', { script }, new AbortController().signal);
-    assert.equal(round.status, 'succeeded');
-    assert.deepEqual(replay.actions, device.actions);
   });
 }
 
@@ -1472,7 +1564,7 @@ test('an unreadable initial view recovers after more than six attempts before an
   assert.deepEqual(records.map(s => s.action), ['check']);
 });
 
-test('standalone Android Home completes after verification and replays with a different default launcher', async () => {
+test('standalone Android Home completes only after verification', async () => {
   const device = phone([control('player')]);
   let launcher = 'example.launcher';
   let presses = 0;
@@ -1492,14 +1584,6 @@ test('standalone Android Home completes after verification and replays with a di
   assert.equal(result.modelCalls, 1);
   assert.equal(presses, 1);
   assert.deepEqual(records, [{ inApp: 'example.feed', action: 'goHome' }]);
-
-  const script = await compileScript({ platform: 'android', steps: records }, 'android');
-  device.view.app = 'example.other';
-  launcher = 'example.customhome';
-  const replay = await executeRound(device, 'android:test', { script }, new AbortController().signal, () => {});
-  assert.equal(replay.status, 'succeeded');
-  assert.equal(device.view.app, launcher);
-  assert.equal(presses, 2);
 });
 
 test('Android Home continues a request that also opens settings', async () => {

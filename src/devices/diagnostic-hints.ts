@@ -32,8 +32,8 @@ const hints: Record<string, { en: string; 'zh-CN': string }> = {
     'zh-CN': '请在手机上确认键盘是否已收起。',
   },
   SENSITIVE_OR_BLOCKED_SCREEN: {
-    en: 'Handle the protected screen or dialog on the phone, then refresh the preview.',
-    'zh-CN': '请先在手机上处理受保护的界面或弹窗，然后刷新画面。',
+    en: 'Could not confirm it’s safe to interact with this screen. Check the phone and try again.',
+    'zh-CN': '暂时无法确认当前页面能否安全操作。请检查手机画面后重试。',
   },
   DEVICE_IDENTITY_CONFLICT: {
     en: 'The connection now identifies a different phone. Refresh devices and verify the selected phone.',

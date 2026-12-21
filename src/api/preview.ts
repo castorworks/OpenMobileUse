@@ -18,12 +18,12 @@ export function previewHeader(frame?: PreviewFrame) {
 
 // Only clients opting into touch receive these zero-length state changes.
 // They never advance the frame counter, even when the picture is static.
-export function touchHeader(ready: boolean) {
-  return Buffer.from([ready ? 5 : 6, 0, 0, 0, 0]);
+export function touchHeader(ready: boolean, clipboard = false) {
+  return Buffer.from([!ready ? 6 : clipboard ? 7 : 5, 0, 0, 0, 0]);
 }
 
 export async function* readPreview(
-  response: Response, received: () => void, touch?: (ready: boolean) => void,
+  response: Response, received: () => void, touch?: (ready: boolean, clipboard: boolean) => void,
 ): AsyncGenerator<PreviewFrame> {
   if (response.headers.get('content-type')?.split(';')[0] !== previewMediaType || !response.body) {
     await response.body?.cancel().catch(() => {});
@@ -55,9 +55,9 @@ export async function* readPreview(
             received();
             continue;
           }
-          if (touch && (type === 5 || type === 6) && !size) {
+          if (touch && (type === 5 || type === 6 || type === 7) && !size) {
             received();
-            touch(type === 5);
+            touch(type !== 6, type === 7);
             continue;
           }
           if (type < 1 || type > 4 || !size || size > maxPayload) throw Error('API_INVALID_RESPONSE');

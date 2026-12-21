@@ -2,15 +2,15 @@ import { t } from '../i18n/index.mjs';
 import { createLiveDecoder } from './live-decoder.mjs';
 import { bindLiveControls } from './live-controls.mjs';
 
-// Live gestures belong to the current stream. Only a separate capture can
-// authorize the paused controls, text input or review of pending actions.
-export function createLiveView(ui, { preview, renderFrame, message, refreshLibrary, refreshScripts }, page = document) {
+// Live gestures and clipboard commands belong to the current stream. Only
+// a separate capture can authorize paused controls or pending action review.
+export function createLiveView(ui, { preview, renderFrame, message, refreshLibrary }, page = document) {
   const { $, api, state } = ui;
   const toggle = $('live-toggle');
   let owner, current, retryTimer, retryDelay = 0;
   let paused = false, stillOnly = false, unavailable, focused = true;
   const controls = bindLiveControls(ui, {
-    preview, renderFrame, message, refreshLibrary, refreshScripts, current: () => current,
+    preview, renderFrame, message, refreshLibrary, current: () => current,
     canInput: () => focused && !page.hidden,
   });
 
@@ -70,6 +70,8 @@ export function createLiveView(ui, { preview, renderFrame, message, refreshLibra
     // Capability changes are independent of the decoder's frame sequence.
     if (typeof message.nativeTouch === 'boolean') {
       stream.nativeTouch = message.nativeTouch;
+      stream.clipboard = message.clipboard === true;
+      stream.keyboard = message.keyboard === true;
       if (!stream.nativeTouch) controls.cancelTouch();
       renderFrame();
       return;
@@ -106,7 +108,8 @@ export function createLiveView(ui, { preview, renderFrame, message, refreshLibra
     toggle.textContent = t(paused ? 'resumeLive' : 'pauseLive');
     $('refresh').hidden = streaming;
     const interactive = controls.sync();
-    return { streaming, interactive, focused, unavailable, nativeTouch: controls.nativeTouch(),
+    return { streaming, interactive, focused, unavailable, nativeTouch: controls.nativeTouch(), clipboard: controls.clipboard(),
+      keyboard: controls.keyboard(),
       paused: !!owner && paused && !unavailable, format: current?.format,
       connecting: retryDelay ? 'liveRetry' : 'liveConnecting' };
   }

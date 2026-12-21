@@ -12,11 +12,13 @@ For older services without an idle shutdown endpoint, the workbench verifies the
 
 1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.
 2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. Reply in the same chat when the model asks a question, or select **Stop** while a task is running.
-3. Select **Skills** → **Record skill** and operate the phone preview. You can also create a blank skill, import a file or select **Create skill** above a conversation.
+3. Select **Skills** → **Teach by example** to demonstrate a task. You can also write a new skill, import `SKILL.md` or select **Learn from chat** above a recorded conversation.
 
-Chat can [select installed workflows automatically](skills.md#use-a-workflow-in-chat). Try “Run my script 'Morning check'” for a saved recording. Execution details show which workflow ran.
+[Skills](skills.md) help the model decide what to do from the current screen. Select **Use in chat** to reference a saved skill for one turn.
 
 If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed.
+
+While the window is visible, the sidebar updates connection status for all devices. With a service that supports monitoring and a token with control access, it also checks idle Android and HarmonyOS phones for power and lock changes about once a second. These checks never capture the screen or wake the phone. iPhone lock indicators still reflect the last screen capture.
 
 ## Keep screens on
 
@@ -28,7 +30,7 @@ The service saves these settings across restarts. They apply while the service i
 
 On Windows and macOS, selecting an available device starts a live view in the right panel. It follows the phone while idle, while waiting for a model reply, and during tasks. Switching devices, minimizing the window or closing it releases the previous stream. Restoring the window reconnects automatically. During reconnection the last available capture appears with its timestamp.
 
-- **Android** uses the bundled scrcpy 5.1 server over ADB. Audio, clipboard synchronization and automatic wake-up stay off. H.264 video is capped at 1280 pixels on the longer edge and 30 frames per second. Static screens can send fewer frames. If scrcpy cannot start, the service tries the system screen recorder. If video encoding or decoding is unavailable, the workbench switches to consecutive screenshots.
+- **Android** uses the bundled scrcpy 5.1 server over ADB. Audio, automatic clipboard synchronization and automatic wake-up stay off. H.264 video is capped at 1280 pixels on the longer edge and 30 frames per second. Static screens can send fewer frames. If scrcpy cannot start, the service tries the system screen recorder. If video encoding or decoding is unavailable, the workbench switches to consecutive screenshots.
 - **iPhone** uses the WebDriverAgent MJPEG stream on the connected macOS host. First use may take longer while signing and starting the agent for the initial capture. The Windows workbench can access that host over HTTPS.
 - **HarmonyOS** streams H.264 over HDC at a target of 30 frames per second with HOScrcpy installed on the connected host. Startup can take a few seconds. The workbench shows screenshots until video arrives, then displays **Live**. A static screen keeps its last frame until the phone sends a change. If video is unavailable or another mirror is using the device, the workbench switches to **Auto-refresh** with consecutive screenshots. [Set up HOScrcpy](setup.md#harmonyos)
 
@@ -36,9 +38,30 @@ On Android and HarmonyOS, the hint below the picture shows when you can click, h
 
 Native touch requires the `devices:control` permission on a custom service. The managed local service already grants it. The service reserves the device for one contact at a time. Wait for an active task or review to finish. If native input is unavailable, **Live** and **Auto-refresh** still accept clicks and swipes through the checked step controls after release. On iPhone, use the app's back button.
 
-Select **Pause for controls** to enter text, pick a specific control or check a still image. After using the phone directly, select **Refresh screen** to update the paused image. Select **Resume live** to return to the stream. Taking over a task or reviewing unconfirmed actions pauses the stream automatically. With older services, use the paused controls or manual refresh.
+### Android visual mode
 
-With manual recording enabled in chat, the workbench saves completed taps and straight swipes to that chat when it can identify the foreground app and display. Use **Record skill** in **Skills** to capture a long press. The phone can act even if a recording fails. Verify the result before repeating an action. Live video frames stay out of run artifacts. Initial device selection, paused controls and manual refreshes still use captures.
+If the Android control tree times out, is empty or cannot be parsed, the workbench checks the lock state, foreground window and screenshot. When these checks pass, the device list and connection diagnostics show **Visual mode**. You can tap, swipe or go back on the live screen, or choose **Pause for controls** to select a point on a screenshot. If the page changes, check the updated picture before trying again.
+
+Chat reads text locally with OCR. It sends screenshots to the model for visual targeting only when image input is enabled. In visual mode the workbench disables native control selection, computer keyboard input and direct clipboard transfers. A locked phone, a protected window or an unsafe editor stops the operation. The service retries the control tree on a change of app or Android activity and periodically on subsequent reads. Native controls return automatically when the tree is available again.
+
+### Type on Android with your computer keyboard
+
+When the keyboard hint appears below the live picture, click the phone field where you want the cursor and start typing. Clicking a workbench chat or settings field returns the keyboard to that field.
+
+- Use your computer's input method to choose a Chinese word. Only the committed text goes to the phone. Printable ASCII goes directly to the app. Non-ASCII text, including Chinese and emoji, uses Paste and replaces the phone clipboard.
+- Use Backspace, Delete, the arrow keys, Home, End and **Ctrl+A** (**⌘A** on macOS) to edit. Enter can trigger a search or send a message, depending on the app.
+- **Copy from the phone** by holding and selecting text in the picture, then pressing **Ctrl+C** (**⌘C** on macOS). The workbench requests Copy and transfers the resulting phone clipboard text to your computer. If the app ignores Copy, you may get the previous phone clipboard contents.
+- **Paste into the phone** by copying text on your computer, clicking the target field in the picture and pressing **Ctrl+V** (**⌘V** on macOS). This replaces the phone clipboard and requests Paste. Check the result in the app.
+
+During a [skill demonstration](#demonstrate-on-the-phone-preview), the local step list shows the text you type or paste. **Pause before entering sensitive information.** Copy and individual keystrokes do not create steps. Chat recordings omit these keyboard and clipboard actions.
+
+The workbench transfers plain text on demand when the service can confirm the phone is unlocked. Copy and Paste use native keys on Android 7 and later. Custom services also require `devices:clipboard`. On iPhone, HarmonyOS or any stream without the shortcut hint, use the text field under **Pause for controls**.
+
+### Pause and record
+
+Select **Pause for controls** to pick a specific control or check a still image. After using the phone directly, select **Refresh screen** to update the paused image. Select **Resume live** to return to the stream. Taking over a task or reviewing unconfirmed actions pauses the stream automatically. With older services, use the paused controls or manual refresh.
+
+With manual recording enabled in chat, the workbench saves completed taps and straight swipes to that chat when it can identify the foreground app and display. Use **Teach by example** in **Skills** to capture a long press. The phone can act even if a recording fails. Verify the result before repeating an action. Live video frames stay out of run artifacts. Initial device selection, paused controls and manual refreshes still use captures.
 
 ## Workbench settings
 
@@ -57,7 +80,7 @@ The service sends the task, foreground app, and a summary of visible controls to
 
 Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
 
-For text entry, the service identifies an editable field and reads back its full value. A suggested search term can be a placeholder. A visible keyboard or text in a screenshot alone cannot identify the input target. If the only editor has no ID or label, is focused, and has a readable value, choose **Focused text field** in **Manual controls**. Restore that page and focus before replay. The service checks the app, screen geometry, recorded landmarks, and previous value.
+For text entry, the service identifies an editable field and reads back its full value. A suggested search term can be a placeholder. A visible keyboard or text in a screenshot alone cannot identify the input target. If the only editor has no ID or label, is focused, and has a readable value, choose **Focused text field** in **Manual controls**.
 
 After three consecutive actions or waits with no visible change, the service prompts the model to try another route. After five, the turn can only verify the result, summarize progress or ask you for help.
 
@@ -67,7 +90,7 @@ To open an app by name, the service matches the name locally against the phone�
 
 When closing the comments panel in Douyin, the service taps once inside the button, clear of the system gesture area, then checks the panel and the original video. When explicitly asked to swipe up once and check whether the video changed, it sends just one swipe and reports the result using the observed author or title before and after the gesture. The workbench marks the result for review if the evidence is insufficient or the device acknowledgment is missing.
 
-Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Add manual actions to this chat recording** to append confirmed manual actions to the selected chat.
+Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Include manual actions in the recording** to append confirmed manual actions to the selected chat.
 
 Chat history shows the conversations bound to the selected device. Search by title, load more conversations, rename a conversation, or delete it and its messages when no task is running in that conversation. A new chat is created with its first message; switch to **New chat** to start another one.
 
@@ -101,7 +124,7 @@ For a consequential action such as sending a message or placing an order, check 
 
 On supported Android and HarmonyOS devices, the service can recognize a sleeping display or a lock screen that only needs an upward swipe. If live view is active, select **Pause for controls** first. Under **Manual controls**, select **Wake screen**, **Swipe to unlock**, or **Wake and swipe up**, depending on the phone's state. The workbench checks the result and refreshes the preview. This action stays out of chat recordings.
 
-Starting a chat task, script, or skill prepares a supported phone automatically. If it falls asleep during screen recognition or model processing, the service checks the lock type again. For a confirmed sleeping display or swipe-only lock, the service wakes the screen or swipes as needed and checks the current page and target before proceeding. It neither repeats actions already dispatched nor records the screen preparation in the script. For an older chat paused by a swipe-only lock, select **Continue task** to have the service check the phone again.
+Starting a chat task prepares a supported phone automatically. If it falls asleep during screen recognition or model processing, the service checks the lock type again. For a confirmed sleeping display or swipe-only lock, the service wakes the screen or swipes as needed and checks the current page and target before proceeding. It neither repeats actions already dispatched nor records the screen preparation in the demonstration. For an older chat paused by a swipe-only lock, select **Continue task** to have the service check the phone again.
 
 Selecting a device, running diagnostics, refreshing the preview and observation-only requests leave the lock screen in place. Ordinary manual controls still require a usable current screen.
 
@@ -109,24 +132,23 @@ If the phone requests a PIN, pattern, or biometric check, complete it on the pho
 
 ## Skill studio
 
-### Record on the phone preview
+1. Choose **Skills** → **Teach by example**. Describe the reusable goal, such as “Open a contact’s chat in WeChat without sending a message.” Leave out personal details. Select **Start demonstration**, operate the preview, then select **Finish and learn**. Your demonstration operates the phone. Drafting the guide takes no further phone actions.
+2. To reuse a recording, select **Learn from chat** above the conversation. Check the goal and select **Draft SKILL.md**. The configured model receives the goal and a filtered action summary. If drafting fails, choose **Retry learning** without repeating the demonstration.
+3. Review the [Markdown guide](skills.md). Check the starting screens, missing details, alternatives, and evidence of completion. Remove sensitive values. **New skill** and **Import SKILL.md** also open the editor. **Keep in window** retains a draft temporarily. **Confirm and save** makes it available to your account on this service.
+4. Select **Use in chat** on a saved skill and send a task. The model consults that revision for the turn. With no explicit selection the service can match one relevant skill. Look for **Skill consulted** in chat. Select **Edit guidance** to update or delete a skill. Saving replaces the current revision. Use **Export SKILL.md** for a portable copy.
 
-1. Select a device and choose **Skills** → **Record skill**. No chat or model is required. Taps, long presses, drags, wheel swipes and Back appear after device confirmation. Only actions sent through the workbench are captured. Drags replay in a straight line. Long presses run on mouse release.
-2. Focus a field on the phone and select **Replace text** or **Append text**. The panel also lets you go home, dismiss the keyboard or launch an app by ID. Add replay conditions with **Wait for label** or **Check result**. Use **Pause for controls** and select a unique control to wait for it or check its value or toggle state.
-3. **Pause** lets you adjust the phone without recording. Switching devices, leaving Skills or disconnecting pauses recording. Return to the same device to resume. Undo removes the last recorded action and leaves the phone as it is. **Start over** clears this recording.
-4. **Organize steps** turns a launcher tap into an app launch after a confirmed app change. It combines continuous edits to one field and replaces repeated swipes with a list search when the list and target row are identifiable. Turn it off to restore the original actions. Idle time is omitted. Playback waits for recorded targets. Explicit wait steps can specify appearance, disappearance and a timeout.
-5. Choose **Finish and edit**. If you typed a query, tapped a matching result and checked the same title, the editor can link all three exact matches to a single `query` argument. Text selectors must identify a unique target on replay. Canceling the editor returns to the paused recording.
+If drafting fails, keep the window open. Select **Keep in window** while you check the model connection or quota. If the reply was incomplete or in the wrong format, describe the task and its completion criteria in one sentence and choose **Retry learning**. This takes no further phone actions. Closing the window or switching services clears the unsaved demonstration.
 
-The recorder resolves each tap against native controls before dispatch. When no unique selector is available, it tries local OCR, a small image patch and finally relative coordinates with screen checks. Review coordinate steps for sensitivity to changes in layout, orientation and resolution.
+### Demonstrate on the phone preview
 
-### Edit, debug and export
+1. Select a device and choose **Skills** → **Teach by example**. The workbench records taps, long presses, drags, wheel swipes and Back sent through the preview. With native H.264 touch on Android and HarmonyOS, contact starts on mouse-down and you can keep tapping. Steps appear in gesture order once the touch channel accepts each release.
+2. Click a field in the live Android preview and type or paste. Once the phone control channel accepts the text, the recorder groups consecutive typing and pastes into one input step. Press Backspace or select all and retype to update that step. After a tap, Enter or a recording pause, the next input starts a new step. Check the actual result on the phone.
+3. You can also choose **Replace text** or **Append text** and select **Type on phone** in the recording panel. The panel lets you go home, dismiss the keyboard or launch an app by ID. Add cues for the model with **Wait for label** or **Check result**. Use **Pause for controls** and select a unique control to wait for it or check its value or toggle state.
+4. **Pause** lets you adjust the phone without recording. Switching devices, leaving Skills or disconnecting pauses recording. Return to the same device to resume. **Undo last action** removes the last recorded action, including any text grouped in it, and leaves the phone as it is. **Start over** clears this recording.
+5. **Organize steps** turns a launcher tap into an app launch after a confirmed app change. It combines continuous edits to one field and replaces repeated swipes with a list search when the list and target row are identifiable. Turning it off reverses these changes. Idle time is omitted. Select **Finish and learn** to request a draft.
 
-1. Select **Create skill** above a conversation to load confirmed steps, including manual actions you chose to include. In **Skills** you can also start a new skill or import a skill JSON file or ZIP package.
-2. Enter a name, ID, version, purpose and target platforms. Add, reorder or remove steps. Expand **View step data** to check apps, selectors, original values and image fragments. Each file can contain up to 1,000 steps.
-3. Switch **Fixed text** to **API parameter** for variable inputs. Name each parameter, for example `query`. The same name uses the same value throughout. Preview the request and check titles, literal values, screen checks and images before sharing. Only the selected values are replaced.
-4. Export **API JSON**. An external client reads the file as an object and passes it as [`input.skill` to `POST /api/runs`](api-design.md#run-a-skill-file). **Agent skill ZIP** also includes `SKILL.md`, `assets/skill.json` and a standalone Node.js runner in `scripts/run.mjs`. The workbench reads only the skill JSON on import.
-5. Use **Single step**, **Next step**, **Run from here** or **Test all** in the editor. These operate the selected device from its current screen. Restore the expected starting state first. The editor requests only the arguments used by the selected steps and marks failures at their original step numbers. You can also choose **Keep in window**, then **This window** and **Test run**.
+Native recording uses control information available before release and identifies targets locally in the background from the picture at mouse-down. Full frames stay in memory temporarily. The demonstration may include recognized text or a small image patch. Bursts can skip OCR. When recognition falls behind, times out or finds no unique target, the recorder may have only relative coordinates. It includes app and screen information when available in time. **Finish and learn** waits for input and touch replies and allows up to four more seconds for recognition. The workbench removes entered text, coordinates and image fragments from the summary before sending it to the model. Review unresolved targets in the draft.
 
-**Skills** opens on **This window**, which starts empty. Creating and importing skills keeps them in this window. Export before closing or switching services. Conversations and their confirmed actions stay on the service until you delete them; run details follow the per-device run retention. Select **Installed** to fetch manually installed [host workflows](skills.md).
+Back, paused controls and streams without native touch still use individual checked actions. Use **Pause for controls** when you need control tree matching or confirmed launcher transitions.
 
-Windows and macOS use the same file format for compatible phones. iPhones require a macOS host.
+Windows and macOS use the same `SKILL.md` format. Choose a compatible phone platform when referencing the guide. Connecting an iPhone requires a macOS host.

@@ -9,7 +9,7 @@ tags:
 - {name: Devices}
 - {name: Tasks}
 - {name: Runs}
-- {name: Scripts}
+- {name: Guides}
 - {name: Conversations}
 paths:
   /healthz:
@@ -158,6 +158,10 @@ paths:
         in: query
         description: "Wait for a device discovery refresh with a time limit."
         schema: {type: boolean}
+      - name: monitor
+        in: query
+        description: "Refresh connections periodically with a bounded wait. With devices:control, include best-effort power and lock state for idle Android and HarmonyOS devices. Does not authorize actions."
+        schema: {type: boolean}
       responses:
         '200':
           description: "Query succeeded."
@@ -211,6 +215,10 @@ paths:
         in: header
         description: "Opt into native control notifications with devices:control. Zero-length records 5 and 6 indicate ready and unavailable. Neither increments the frame counter."
         schema: {type: string, const: "1"}
+      - name: X-OMU-Clipboard
+        in: header
+        description: "With X-OMU-Touch and devices:clipboard, receive empty record 7 instead of 5 when both native touch and text clipboard are ready."
+        schema: {type: string, const: "1"}
       responses:
         '200':
           description: "Each record starts with one type byte and a 32-bit big-endian payload length. Type 0 is an empty heartbeat, 1 JPEG, 2 PNG, 3 H.264 key frame with SPS/PPS, 4 H.264 delta. Video uses Annex B access units. Maximum payload is 16 MiB."
@@ -218,6 +226,9 @@ paths:
             X-OMU-Preview:
               description: "Temporary identifier bound to this stream, device and caller."
               schema: {type: string, format: uuid}
+            X-OMU-Keyboard:
+              description: "When present, record 7 also enables direct keyboard input."
+              schema: {type: string, const: "1"}
           content:
             application/vnd.omu.preview:
               schema: {type: string, format: binary}
@@ -237,6 +248,10 @@ paths:
       description: "Requires the current preview token and devices:control. Use increasing sequence numbers and a fresh gestureId for each contact. Do not retry events. Optional conversation fields on down record a completed gesture."
       x-omu-permission: devices:control
       parameters:
+      - name: X-OMU-Record-Skill
+        in: header
+        description: "On down without a conversation, request optional pre-release recording hints on up. Never stores or replays a gesture."
+        schema: {type: string, enum: ['1']}
       - name: deviceId
         in: path
         required: true
@@ -281,12 +296,114 @@ paths:
                   chatId: {type: string, format: uuid}
                   revision: {type: string}
                   recordingError: {type: string}
+                  skillContext:
+                    type: object
+                    properties:
+                      inApp: {type: string}
+                      screen: {type: object}
+                      tap: {type: object}
+                      list: {type: string}
         '400': {$ref: '#/components/responses/Error400'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
         '409': {$ref: '#/components/responses/Error409'}
         '412': {$ref: '#/components/responses/Error412'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /api/devices/{deviceId}/preview/clipboard:
+    post:
+      operationId: deviceClipboard
+      tags: [Devices]
+      summary: "Copy or paste plain text on a native preview"
+      description: "Requires preview permissions, devices:control and devices:clipboard. Share the increasing sequence with touch events. Copy requests the phone's Copy key and reads its resulting clipboard. Paste sets the phone clipboard and requests Paste. Never retry automatically."
+      x-omu-permission: devices:clipboard
+      parameters:
+      - name: deviceId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, frame, width, height, sequence, action]
+              additionalProperties: false
+              properties:
+                id: {type: string, format: uuid}
+                frame: {type: integer, minimum: 1}
+                width: {type: integer, minimum: 1, maximum: 16384}
+                height: {type: integer, minimum: 1, maximum: 16384}
+                sequence: {type: integer, minimum: 1}
+                action: {enum: [copy, paste]}
+                text: {type: string, minLength: 1, description: "Paste only, up to 262130 UTF-8 bytes."}
+              if: {properties: {action: {const: paste}}}
+              then: {required: [text]}
+              else: {not: {required: [text]}}
+      responses:
+        '200':
+          description: "Copy returns the phone clipboard text. Paste returns an empty object after dispatch, without verifying the app's response."
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                properties:
+                  text: {type: string, minLength: 1}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+  /api/devices/{deviceId}/preview/keyboard:
+    post:
+      operationId: deviceKeyboard
+      tags: [Devices]
+      summary: "Send committed text or an editing key to a native Android preview"
+      description: "Requires preview permissions, devices:control and devices:clipboard. Use the next shared touch and clipboard sequence. Non-ASCII text replaces the device clipboard and requests Paste. Never retry automatically."
+      x-omu-permission: devices:clipboard
+      parameters:
+      - name: deviceId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, frame, width, height, sequence, action]
+              additionalProperties: false
+              properties:
+                id: {type: string, format: uuid}
+                frame: {type: integer, minimum: 1}
+                width: {type: integer, minimum: 1, maximum: 16384}
+                height: {type: integer, minimum: 1, maximum: 16384}
+                sequence: {type: integer, minimum: 1}
+                action: {enum: [type, key]}
+                text: {type: string, minLength: 1, maxLength: 300, description: "Committed text up to 300 UTF-8 bytes without control characters."}
+                key: {enum: [Backspace, Delete, Enter, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Home, End, SelectAll]}
+              if: {properties: {action: {const: type}}}
+              then: {required: [text], not: {required: [key]}}
+              else: {required: [key], not: {required: [text]}}
+      responses:
+        '200':
+          description: "The native channel accepted the input. Check the app for the result."
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
         '422': {$ref: '#/components/responses/Error422'}
         '500': {$ref: '#/components/responses/Error500'}
         '503': {$ref: '#/components/responses/Error503'}
@@ -475,8 +592,8 @@ paths:
         schema: {$ref: '#/components/schemas/RunStatus'}
       - name: view
         in: query
-        description: Workbench includes chat, agent and script runs. Scripts includes agent and script runs.
-        schema: {type: string, enum: [workbench, scripts]}
+        description: Workbench includes chat and agent runs.
+        schema: {type: string, enum: [workbench]}
       - name: activeOnly
         in: query
         schema: {type: boolean}
@@ -604,13 +721,10 @@ paths:
         schema: {type: string, format: uuid}
       responses:
         '200':
-          description: "Returns the original content. Recordings use Script JSON and are ready to replay."
+          description: "Returns the capture or report."
           content:
             application/json:
-              schema:
-                anyOf:
-                - {$ref: '#/components/schemas/Script'}
-                - {type: object}
+              schema: {type: object}
             application/xml:
               schema: {type: string}
             image/png:
@@ -620,199 +734,149 @@ paths:
         '404': {$ref: '#/components/responses/Error404'}
         '410': {$ref: '#/components/responses/Error410'}
         '500': {$ref: '#/components/responses/Error500'}
-  /api/skills:
+  /api/guides:
     get:
-      operationId: listSkills
-      tags: [Scripts]
-      summary: "List installed skill versions (empty by default)"
-      x-omu-permission: scripts:read
+      operationId: listGuides
+      tags: [Guides]
+      summary: "List the caller's saved SKILL.md metadata without loading the documents"
+      x-omu-permission: guides:read
       parameters:
-      - name: cursor
-        in: query
-        schema: {type: string}
-      - name: limit
-        in: query
-        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      - {name: cursor, in: query, schema: {type: string}}
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
       responses:
         '200':
-          description: "Available skills, ordered by ID and newest version first."
+          description: "Personal skill library"
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/SkillPage'}
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/GuideSummary'}}
+                  nextCursor: {type: string}
+                additionalProperties: false
         '400': {$ref: '#/components/responses/Error400'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
-        '500': {$ref: '#/components/responses/Error500'}
-  /api/scripts:
-    get:
-      operationId: listScripts
-      tags: [Scripts]
-      summary: "List scripts"
-      x-omu-permission: scripts:read
-      parameters:
-      - name: cursor
-        in: query
-        description: "Opaque pagination cursor from the previous query."
-        schema: {type: string}
-      - name: limit
-        in: query
-        description: "Number of results per page."
-        schema: {type: integer, minimum: 1, maximum: 200, default: 50}
-      - name: includeArchived
-        in: query
-        description: "Include archived user scripts."
-        schema: {type: boolean}
-      responses:
-        '200':
-          description: "Query succeeded."
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ScriptPage'}
-        '400': {$ref: '#/components/responses/Error400'}
-        '401': {$ref: '#/components/responses/Error401'}
-        '403': {$ref: '#/components/responses/Error403'}
-        '500': {$ref: '#/components/responses/Error500'}
     post:
-      operationId: createScript
-      tags: [Scripts]
-      summary: "Import a script or save a copy of a recording"
-      x-omu-permission: scripts:write
+      operationId: createGuide
+      tags: [Guides]
+      summary: "Save a reviewed SKILL.md for use as chat guidance"
+      x-omu-permission: guides:write
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/CreateScript'}
+            schema: {$ref: '#/components/schemas/GuideMarkdown'}
       responses:
         '201':
-          description: "The script was created."
+          description: "Saved version 1"
           headers:
             Location: {$ref: '#/components/headers/Location'}
             ETag: {$ref: '#/components/headers/ETag'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ScriptResource'}
+              schema: {$ref: '#/components/schemas/Guide'}
         '400': {$ref: '#/components/responses/Error400'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
-        '404': {$ref: '#/components/responses/Error404'}
-        '410': {$ref: '#/components/responses/Error410'}
-        '413': {$ref: '#/components/responses/Error413'}
-        '415': {$ref: '#/components/responses/Error415'}
         '422': {$ref: '#/components/responses/Error422'}
-        '500': {$ref: '#/components/responses/Error500'}
-  /api/scripts/{scriptId}:
-    get:
-      operationId: getScript
-      tags: [Scripts]
-      summary: "Get script metadata"
-      x-omu-permission: scripts:read
-      parameters:
-      - name: scriptId
-        in: path
-        description: "Target resource identifier."
-        required: true
-        schema: {type: string, format: uuid}
-      responses:
-        '200':
-          description: "Query succeeded."
-          headers:
-            ETag: {$ref: '#/components/headers/ETag'}
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/ScriptResource'}
-        '401': {$ref: '#/components/responses/Error401'}
-        '403': {$ref: '#/components/responses/Error403'}
-        '404': {$ref: '#/components/responses/Error404'}
-        '500': {$ref: '#/components/responses/Error500'}
-    patch:
-      operationId: updateScript
-      tags: [Scripts]
-      summary: "Update the title, content, or archive status"
-      x-omu-permission: scripts:write
-      parameters:
-      - name: scriptId
-        in: path
-        description: "Target resource identifier."
-        required: true
-        schema: {type: string, format: uuid}
-      - name: If-Match
-        in: header
-        description: "Provide the strong ETag previously returned for this resource."
-        required: true
-        schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
+  /api/guides/learn:
+    post:
+      operationId: learnGuideDraft
+      tags: [Guides]
+      summary: "Use the selected model to distill a demonstration into an unsaved SKILL.md draft"
+      description: "Also requires runs:submit. No device operations are dispatched."
+      x-omu-permission: guides:write
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: '#/components/schemas/PatchScript'}
+            schema:
+              type: object
+              required: [goal, recording]
+              properties:
+                goal: {type: string, minLength: 1, maxLength: 500}
+                language: {type: string, enum: [en, zh-CN]}
+                modelProfile: {type: string, minLength: 1}
+                recording: {$ref: '#/components/schemas/Demonstration'}
+              additionalProperties: false
       responses:
         '200':
-          description: "The script was updated."
-          headers:
-            ETag: {$ref: '#/components/headers/ETag'}
+          description: "Draft only. Review and save separately."
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/ScriptResource'}
+              schema: {$ref: '#/components/schemas/GuideMarkdown'}
         '400': {$ref: '#/components/responses/Error400'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
-        '404': {$ref: '#/components/responses/Error404'}
         '409': {$ref: '#/components/responses/Error409'}
-        '412': {$ref: '#/components/responses/Error412'}
         '413': {$ref: '#/components/responses/Error413'}
-        '415': {$ref: '#/components/responses/Error415'}
         '422': {$ref: '#/components/responses/Error422'}
-        '428': {$ref: '#/components/responses/Error428'}
-        '500': {$ref: '#/components/responses/Error500'}
-    delete:
-      operationId: deleteScript
-      tags: [Scripts]
-      summary: "Delete a user script"
-      x-omu-permission: scripts:write
-      parameters:
-      - name: scriptId
-        in: path
-        description: "Target resource identifier."
-        required: true
-        schema: {type: string, format: uuid}
-      - name: If-Match
-        in: header
-        description: "Provide the strong ETag previously returned for this resource."
-        required: true
-        schema: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
-      responses:
-        '204': {description: "The script was deleted."}
-        '401': {$ref: '#/components/responses/Error401'}
-        '403': {$ref: '#/components/responses/Error403'}
-        '404': {$ref: '#/components/responses/Error404'}
-        '409': {$ref: '#/components/responses/Error409'}
-        '412': {$ref: '#/components/responses/Error412'}
-        '428': {$ref: '#/components/responses/Error428'}
-        '500': {$ref: '#/components/responses/Error500'}
-  /api/scripts/{scriptId}/content:
+        '429': {$ref: '#/components/responses/Error429'}
+        '502': {description: "The model did not return a usable draft."}
+        '504': {description: "Learning timed out."}
+  /api/guides/{guideId}:
     get:
-      operationId: downloadScript
-      tags: [Scripts]
-      summary: "Download script content"
-      x-omu-permission: scripts:read
+      operationId: getGuide
+      tags: [Guides]
+      summary: "Read a saved SKILL.md and revision"
+      x-omu-permission: guides:read
       parameters:
-      - name: scriptId
-        in: path
-        description: "Target resource identifier."
-        required: true
-        schema: {type: string, format: uuid}
+      - {name: guideId, in: path, required: true, schema: {type: string, format: uuid}}
       responses:
         '200':
-          description: "Query succeeded."
+          description: "Current guide"
           headers:
             ETag: {$ref: '#/components/headers/ETag'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Script'}
+              schema: {$ref: '#/components/schemas/Guide'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
-        '500': {$ref: '#/components/responses/Error500'}
+    put:
+      operationId: updateGuide
+      tags: [Guides]
+      summary: "Replace a reviewed guide and increment its revision"
+      x-omu-permission: guides:write
+      parameters:
+      - {name: guideId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GuideMarkdown'}
+      responses:
+        '200':
+          description: "Saved guide"
+          headers:
+            ETag: {$ref: '#/components/headers/ETag'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Guide'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '412': {$ref: '#/components/responses/Error412'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '428': {$ref: '#/components/responses/Error428'}
+    delete:
+      operationId: deleteGuide
+      tags: [Guides]
+      summary: "Remove a saved guide from discovery"
+      x-omu-permission: guides:write
+      parameters:
+      - {name: guideId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: If-Match, in: header, required: true, schema: {type: string}}
+      responses:
+        '204': {description: "Deleted"}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '412': {$ref: '#/components/responses/Error412'}
+        '428': {$ref: '#/components/responses/Error428'}
   /api/conversations:
     get:
       operationId: listConversations
@@ -1022,7 +1086,7 @@ paths:
     get:
       operationId: downloadConversationRecording
       tags: [Conversations]
-      summary: "Download the confirmed script through a specified turn"
+      summary: "Read confirmed demonstration steps through a specified turn for skill learning"
       x-omu-permission: artifacts:read
       parameters:
       - name: conversationId
@@ -1039,7 +1103,7 @@ paths:
           description: "Query succeeded."
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/Script'}
+              schema: {$ref: '#/components/schemas/Demonstration'}
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
@@ -1133,7 +1197,7 @@ components:
       enum: [android, harmony, ios]
     Kind:
       type: string
-      enum: [capture, diagnose, step, script, chat, agent]
+      enum: [capture, diagnose, step, chat, agent]
     RunStatus:
       type: string
       enum: [queued, starting, running, cancelling, succeeded, needs_review, failed, cancelled]
@@ -1194,6 +1258,7 @@ components:
         protocolVersion: {type: integer, minimum: 1}
         desktopManaged: {type: boolean}
         antiIdle: {type: boolean}
+        deviceMonitor: {type: boolean}
         kinds:
           type: array
           items: {$ref: '#/components/schemas/Kind'}
@@ -1235,6 +1300,7 @@ components:
           enum: [usb, network, emulator, unknown]
         busy: {type: boolean}
         needsReview: {type: boolean}
+        screenState: {$ref: '#/components/schemas/ScreenState'}
         lastSeenAt: {type: string, format: date-time}
         errorCode: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
       additionalProperties: false
@@ -1285,57 +1351,6 @@ components:
       oneOf:
       - required: [id]
       - required: [label]
-    Reading:
-      type: object
-      properties:
-        checked: {type: boolean}
-        value: {type: string}
-        label: {type: string}
-      additionalProperties: false
-    ScreenGuard:
-      type: object
-      required: [width, height, rotation, anchors]
-      properties:
-        width: {type: integer, minimum: 1}
-        height: {type: integer, minimum: 1}
-        rotation: {type: number}
-        editor:
-          type: object
-          required: [id, role, x, y, width, height]
-          properties:
-            id: {type: string}
-            role: {type: string}
-            x: {type: number}
-            y: {type: number}
-            width: {type: number}
-            height: {type: number}
-          additionalProperties: false
-        anchors:
-          type: array
-          items: {$ref: '#/components/schemas/Selector'}
-          maxItems: 3
-      additionalProperties: false
-    ImageAnchor:
-      type: object
-      required: [rgb, dx, dy]
-      properties:
-        rgb: {type: string, minLength: 1700, maxLength: 1700, pattern: '^[A-Za-z0-9+/]+$'}
-        dx: {type: integer, minimum: 0, maximum: 24}
-        dy: {type: integer, minimum: 0, maximum: 16}
-        match: {type: string, const: contour}
-        row:
-          type: object
-          required: [rgb, offsetX]
-          properties:
-            rgb: {type: string, minLength: 1700, maxLength: 1700, pattern: '^[A-Za-z0-9+/]+$'}
-            offsetX:
-              oneOf:
-              - {type: integer, minimum: -455, maximum: -25}
-              - {type: integer, minimum: 25, maximum: 455}
-          additionalProperties: false
-      additionalProperties: false
-      not:
-        required: [match, row]
     NativeStep:
       oneOf:
       - type: object
@@ -1449,436 +1464,6 @@ components:
         required: [action]
         properties:
           action: {type: string, enum: [goHome, dismissKeyboard]}
-        additionalProperties: false
-    PhoneOperationText:
-      type: string
-      description: Single line of text. The runtime also enforces the limit of 200 UTF-16 code units for skill arguments.
-      minLength: 1
-      maxLength: 200
-      pattern: '^(?=.*\S)[^\p{Cc}\p{Cs}\u2028\u2029\uE000-\uE05D]+$'
-    PhoneOperationStep:
-      type: object
-      required: [action]
-      properties:
-        action: {type: string}
-        inApp: {type: string, pattern: '^[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$'}
-        platforms:
-          type: array
-          items: {$ref: '#/components/schemas/Platform'}
-          minItems: 1
-      oneOf:
-      - properties:
-          action: {enum: [recentApps, dismissPopup, skipAd]}
-      - required: [label]
-        properties:
-          action: {enum: [openListItem, expandSection, collapseSection, openPicker, chooseOption, waitForText]}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-      - required: [label, direction]
-        properties:
-          action: {const: findInList}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          direction: {type: string, enum: [up, down]}
-      - required: [label, direction]
-        properties:
-          action: {const: swipeRow}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          direction: {type: string, enum: [left, right]}
-      - required: [edge]
-        properties:
-          action: {const: scrollToEdge}
-          edge: {type: string, enum: [top, bottom]}
-      - required: [label, checked]
-        properties:
-          action: {const: setChecked}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          checked: {type: boolean}
-      - required: [labels]
-        properties:
-          action: {const: selectMultiple}
-          labels:
-            $ref: '#/components/schemas/PhoneOperationText'
-            description: Two to eight pipe-separated labels, unique after trimming whitespace.
-            pattern: '^(?!\s*(?:\||$))[^|]+(?:\|(?!\s*(?:\||$))[^|]+){1,7}$'
-            not:
-              pattern: '^(?=.{1,200}$)(?:[^|]*\|)*\s*([^\s|](?:[^|]*[^\s|])?)\s*\|(?:[^|]*\|)*\s*\1\s*(?:\||$)'
-      - required: [label, option]
-        properties:
-          action: {const: pickOption}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          option: {$ref: '#/components/schemas/PhoneOperationText'}
-      - required: [label, percent]
-        properties:
-          action: {const: setSlider}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          percent: {type: integer, minimum: 0, maximum: 100}
-      - required: [label, text]
-        properties:
-          action: {const: fillField}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          text: {$ref: '#/components/schemas/PhoneOperationText'}
-      - required: [appName]
-        properties:
-          action: {const: switchByName}
-          appName: {$ref: '#/components/schemas/PhoneOperationText'}
-      - required: [appName, label]
-        properties:
-          action: {const: handoffText}
-          appName: {$ref: '#/components/schemas/PhoneOperationText'}
-          label: {$ref: '#/components/schemas/PhoneOperationText'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-      unevaluatedProperties: false
-    ScriptStep:
-      oneOf:
-      - {$ref: '#/components/schemas/PhoneOperationStep'}
-      - type: object
-        required: [action, commandName]
-        properties:
-          action: {type: string, const: editMenu}
-          commandName: {type: string, enum: [selectAll, copy, cut, paste]}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action]
-        properties:
-          action: {type: string, const: tap}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          id: {type: string, minLength: 1}
-          label: {type: string, minLength: 1}
-          role: {type: string, minLength: 1}
-          within: {type: string, minLength: 1}
-          cardX: {type: number, minimum: 0, maximum: 1}
-          cardY: {type: number, minimum: 0, maximum: 1}
-          target: {type: string, minLength: 1}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        dependentRequired:
-          within: [id, role]
-          cardX: [within, cardY]
-          cardY: [within, cardX]
-        additionalProperties: false
-        oneOf:
-        - required: [id]
-        - required: [label]
-        - required: [target]
-      - type: object
-        required: [action, x, y]
-        properties:
-          action: {type: string, enum: [tap, longPress, doubleTap, placeCursor]}
-          x: {type: number, minimum: 0, maximum: 1}
-          y: {type: number, minimum: 0, maximum: 1}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, fromX, fromY, toX, toY]
-        if:
-          properties: {action: {const: drag}}
-        then:
-          not: {required: [durationMs]}
-        properties:
-          action: {type: string, enum: [swipe, drag]}
-          fromX: {type: number, minimum: 0, maximum: 1}
-          fromY: {type: number, minimum: 0, maximum: 1}
-          toX: {type: number, minimum: 0, maximum: 1}
-          toY: {type: number, minimum: 0, maximum: 1}
-          durationMs: {type: integer, minimum: 1, maximum: 10000}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, text]
-        properties:
-          action: {type: string, const: input}
-          text: {type: string}
-          replace: {type: boolean}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          id: {type: string, minLength: 1}
-          label: {type: string, minLength: 1}
-          role: {type: string, minLength: 1}
-          target: {type: string, minLength: 1}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-        not:
-          required: [id, label]
-      - type: object
-        required: [action, app]
-        properties:
-          action:
-            type: string
-            enum: [launchApp, launch, switchApp]
-          app: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          ability: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          module: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action]
-        properties:
-          action: {type: string, const: back}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          id: {type: string, minLength: 1}
-          label: {type: string, minLength: 1}
-          role: {type: string, minLength: 1}
-          target: {type: string, minLength: 1}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-        not:
-          required: [id, label]
-      - type: object
-        required: [action]
-        properties:
-          action: {type: string, const: waitFor}
-          state:
-            type: string
-            enum: [visible, hidden]
-          timeoutMs: {type: integer, minimum: 1, maximum: 60000}
-          observation: {type: string, pattern: '^[a-f0-9]{64}$'}
-          id: {type: string, minLength: 1}
-          label: {type: string, minLength: 1}
-          role: {type: string, minLength: 1}
-          within: {type: string, minLength: 1}
-          cardX: {type: number, minimum: 0, maximum: 1}
-          cardY: {type: number, minimum: 0, maximum: 1}
-          target: {type: string, minLength: 1}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        dependentRequired:
-          within: [id, role]
-          cardX: [within, cardY]
-          cardY: [within, cardX]
-        additionalProperties: false
-        oneOf:
-        - required: [id]
-        - required: [label]
-        - required: [target]
-      - type: object
-        required: [action]
-        properties:
-          action: {type: string, const: check}
-          target: {type: string, minLength: 1}
-          id: {type: string, minLength: 1}
-          label: {type: string, minLength: 1}
-          role: {type: string, minLength: 1}
-          within: {type: string, minLength: 1}
-          cardX: {type: number, minimum: 0, maximum: 1}
-          cardY: {type: number, minimum: 0, maximum: 1}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          reading: {$ref: '#/components/schemas/Reading'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        dependentRequired:
-          within: [id, role]
-          cardX: [within, cardY]
-          cardY: [within, cardX]
-        additionalProperties: false
-        not:
-          required: [id, label]
-      - type: object
-        required: [action]
-        properties:
-          action: {type: string, const: pause}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          screen: {$ref: '#/components/schemas/ScreenGuard'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, text]
-        properties:
-          action:
-            type: string
-            enum: [tapScreenText, checkScreenText]
-          text: {type: string, minLength: 1, maxLength: 160}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, inApp, window, id]
-        properties:
-          action: {type: string, const: focusEditor}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          window: {type: string, minLength: 1}
-          id: {type: string, pattern: '^[0-9a-fA-F]{1,8}$'}
-          platforms: {type: array, items: {const: android}, minItems: 1}
-        additionalProperties: false
-      - type: object
-        required: [action, inApp, window, fieldId, inputType, cursor, text]
-        properties:
-          action: {type: string, const: inputFocused}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          window: {type: string, minLength: 1}
-          fieldId: {type: string, pattern: '^(?:-?\d+|0[xX][0-9a-fA-F]+)$'}
-          inputType: {type: integer, minimum: 1}
-          cursor: {type: integer, minimum: 0}
-          text: {type: string, minLength: 1, maxLength: 2000}
-          platforms: {type: array, items: {const: android}, minItems: 1}
-        additionalProperties: false
-      - type: object
-        required: [action, label, anchor]
-        properties:
-          action:
-            type: string
-            enum: [tapImage, checkImage]
-          label: {type: string, minLength: 1, maxLength: 100}
-          anchor: {$ref: '#/components/schemas/ImageAnchor'}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, name]
-        properties:
-          action: {type: string, const: route}
-          name:
-            type: string
-            enum: [settings.toBluetooth, bluetooth.toSettingsHome]
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action]
-        properties:
-          action: {type: string, enum: [goHome, dismissKeyboard]}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, item]
-        properties:
-          action: {type: string, const: pauseVideoCenter}
-          item: {type: string, pattern: '^[a-f0-9]{64}$'}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-      - type: object
-        required: [action, query, firstResult]
-        properties:
-          action: {type: string, const: verifiedSearch}
-          query: {type: string, minLength: 1, maxLength: 200}
-          firstResult: {type: boolean}
-          inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-          platforms:
-            type: array
-            items: {$ref: '#/components/schemas/Platform'}
-            minItems: 1
-        additionalProperties: false
-    Script:
-      type: object
-      required: [steps]
-      properties:
-        platform: {$ref: '#/components/schemas/Platform'}
-        targets:
-          type: object
-          additionalProperties:
-            type: object
-            properties:
-              android: {$ref: '#/components/schemas/Selector'}
-              harmony: {$ref: '#/components/schemas/Selector'}
-              ios: {$ref: '#/components/schemas/Selector'}
-            additionalProperties: false
-        steps:
-          type: array
-          items: {$ref: '#/components/schemas/ScriptStep'}
-          minItems: 1
-          maxItems: 1000
-      additionalProperties: false
-    ScriptDocumentInput:
-      oneOf:
-      - {$ref: '#/components/schemas/Script'}
-      - type: object
-        required: [schemaVersion, platform, steps]
-        properties:
-          schemaVersion: {type: integer, const: 2}
-          platform: {$ref: '#/components/schemas/Platform'}
-          steps:
-            type: array
-            minItems: 1
-            maxItems: 1000
-            items:
-              type: object
-              required: [inApp, command]
-              properties:
-                inApp: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
-                command:
-                  allOf:
-                  - {$ref: '#/components/schemas/ScriptStep'}
-                  - not:
-                      anyOf:
-                      - required: [inApp]
-                      - required: [screen]
-                      - required: [reading]
-                      - required: [target]
-                      - required: [platforms]
-                      - required: [observation]
-                      - properties: {action: {enum: [route, waitFor]}}
-                screen: {$ref: '#/components/schemas/ScreenGuard'}
-                reading: {$ref: '#/components/schemas/Reading'}
-              additionalProperties: false
         additionalProperties: false
     TaskDefinition:
       type: object
@@ -2033,101 +1618,6 @@ components:
       dependentRequired:
         conversationId: [conversationETag]
         conversationETag: [conversationId]
-    SkillId: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,63}$'}
-    SkillVersion: {type: integer, minimum: 1, maximum: 2147483647}
-    SkillParameterName:
-      type: string
-      pattern: '^[a-z][a-zA-Z0-9_]{0,31}$'
-      not: {enum: [constructor, prototype]}
-    SkillParameters:
-      type: object
-      minProperties: 1
-      maxProperties: 8
-      propertyNames: {$ref: '#/components/schemas/SkillParameterName'}
-      additionalProperties:
-        type: object
-        required: [type, maxLength]
-        properties:
-          type: {type: string, const: string}
-          maxLength: {type: integer, minimum: 1, maximum: 200}
-        additionalProperties: false
-    SkillArguments:
-      type: object
-      description: Supply exactly the declared parameter names. Values must be nonblank single-line text within the declared length.
-      minProperties: 1
-      maxProperties: 8
-      propertyNames: {$ref: '#/components/schemas/SkillParameterName'}
-      additionalProperties: {type: string, minLength: 1, maxLength: 200}
-    PortableSkill:
-      description: "Self-contained versioned skill supplied by an external caller. It is never installed on the service. Each step contains an action, without references to other skills. Whole-field string parameters can link typed values, visible labels, card text, OCR text and expected input values on check steps."
-      type: object
-      required: [schemaVersion, id, version, title, platforms, steps]
-      properties:
-        schemaVersion: {const: 1}
-        id: {$ref: '#/components/schemas/SkillId'}
-        version: {$ref: '#/components/schemas/SkillVersion'}
-        title: {type: string, minLength: 1, maxLength: 120}
-        description: {type: string, minLength: 1, maxLength: 240}
-        keywords: {type: array, minItems: 1, maxItems: 12, uniqueItems: true, items: {type: string, minLength: 1, maxLength: 48}}
-        platforms: {type: array, minItems: 1, uniqueItems: true, items: {$ref: '#/components/schemas/Platform'}}
-        parameters: {$ref: '#/components/schemas/SkillParameters'}
-        steps:
-          type: array
-          minItems: 1
-          maxItems: 1000
-          items:
-            type: object
-            required: [action]
-            properties:
-              action: {type: string, minLength: 1}
-    SkillPage:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items:
-            type: object
-            required: [id, version, title, platforms]
-            properties:
-              id: {$ref: '#/components/schemas/SkillId'}
-              version: {$ref: '#/components/schemas/SkillVersion'}
-              parameters: {$ref: '#/components/schemas/SkillParameters'}
-              title: {type: string, minLength: 1}
-              platforms:
-                type: array
-                items: {enum: [android, harmony, ios]}
-                uniqueItems: true
-                minItems: 1
-            additionalProperties: false
-        nextCursor: {type: string}
-      additionalProperties: false
-    ScriptInput:
-      type: object
-      properties:
-        script: {$ref: '#/components/schemas/ScriptDocumentInput'}
-        skill: {$ref: '#/components/schemas/PortableSkill'}
-        scriptId: {type: string, format: uuid}
-        skillId: {$ref: '#/components/schemas/SkillId'}
-        skillVersion: {$ref: '#/components/schemas/SkillVersion'}
-        skillArgs: {$ref: '#/components/schemas/SkillArguments'}
-        scriptETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
-        repeat: {type: integer, minimum: 1, maximum: 100, default: 1}
-      additionalProperties: false
-      oneOf:
-      - required: [script]
-      - required: [scriptId]
-      - required: [skillId, skillVersion]
-      - required: [skill]
-      dependentRequired:
-        scriptETag: [scriptId]
-        skillId: [skillVersion]
-        skillVersion: [skillId]
-      dependentSchemas:
-        skillArgs:
-          anyOf:
-          - required: [skillId, skillVersion]
-          - required: [skill]
     CollectedItem:
       type: object
       required: [title, details, reviews]
@@ -2136,6 +1626,58 @@ components:
         details: {type: array, items: {type: string}}
         reviews: {type: array, items: {type: string}}
       additionalProperties: false
+    DemonstrationStep:
+      type: object
+      required: [action]
+      properties:
+        action: {type: string, minLength: 1}
+    Demonstration:
+      type: object
+      required: [platform, steps]
+      properties:
+        platform: {$ref: '#/components/schemas/Platform'}
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items: {$ref: '#/components/schemas/DemonstrationStep'}
+      additionalProperties: false
+    GuideMarkdown:
+      type: object
+      required: [markdown]
+      properties:
+        markdown: {type: string, minLength: 1, maxLength: 16384, description: "UTF-8 SKILL.md up to 16 KiB, with YAML name and description."}
+      additionalProperties: false
+    GuideRef:
+      type: object
+      required: [id, version]
+      properties:
+        id: {type: string, format: uuid}
+        version: {type: integer, minimum: 1, maximum: 2147483647}
+      additionalProperties: false
+    GuideReceipt:
+      type: object
+      required: [id, version, name]
+      properties:
+        id: {type: string, format: uuid}
+        version: {type: integer, minimum: 1}
+        name: {type: string}
+    GuideSummary:
+      allOf:
+      - {$ref: '#/components/schemas/GuideReceipt'}
+      - type: object
+        required: [description, platforms, keywords]
+        properties:
+          description: {type: string}
+          platforms: {type: array, items: {$ref: '#/components/schemas/Platform'}}
+          keywords: {type: array, items: {type: string}}
+    Guide:
+      allOf:
+      - {$ref: '#/components/schemas/GuideSummary'}
+      - type: object
+        required: [markdown]
+        properties:
+          markdown: {type: string}
     ChatInput:
       type: object
       required: [message]
@@ -2147,6 +1689,7 @@ components:
           description: Describe the task in natural language. For ranked title searches, the model extracts a read-only plan and the service verifies results on the device.
         conversationId: {type: string, format: uuid}
         conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
+        guideRef: {$ref: '#/components/schemas/GuideRef'}
         modelProfile: {type: string, minLength: 1}
         useImages: {type: boolean, default: false}
         record: {type: boolean, default: true}
@@ -2279,34 +1822,6 @@ components:
         required: [deviceId, kind, input]
         properties:
           deviceId: {type: string, format: uuid}
-          kind: {type: string, const: script}
-          input: {$ref: '#/components/schemas/ScriptInput'}
-          onBusy:
-            type: string
-            enum: [reject, queue]
-            default: reject
-          startWithinMs: {type: integer, minimum: 1}
-          preview: {type: boolean, default: false}
-          timeoutMs: {type: integer, minimum: 1}
-        additionalProperties: false
-        allOf:
-        - if:
-            required: [onBusy]
-            properties:
-              onBusy: {type: string, const: queue}
-          then:
-            required: [startWithinMs]
-        - if:
-            required: [startWithinMs]
-          then:
-            properties:
-              onBusy: {const: queue}
-        dependentRequired:
-          startWithinMs: [onBusy]
-      - type: object
-        required: [deviceId, kind, input]
-        properties:
-          deviceId: {type: string, format: uuid}
           kind: {type: string, const: chat}
           input: {$ref: '#/components/schemas/ChatInput'}
           onBusy:
@@ -2366,7 +1881,7 @@ components:
         id: {type: string, format: uuid}
         kind:
           type: string
-          enum: [screenshot, layout, recording, report]
+          enum: [screenshot, layout, report]
         mediaType:
           type: string
           enum: [image/png, application/xml, application/json]
@@ -2375,7 +1890,6 @@ components:
         expiresAt: {type: string, format: date-time}
         observationId: {type: string, minLength: 1, maxLength: 200}
         observedAt: {type: string, format: date-time}
-        partial: {type: boolean}
       additionalProperties: false
     Control:
       type: object
@@ -2431,6 +1945,13 @@ components:
           type: array
           items: {type: object, description: "Evidence for verified pages and checkpoints."}
       additionalProperties: false
+    ScreenState:
+      type: object
+      required: [power, lock]
+      properties:
+        power: {enum: [awake, asleep, unknown]}
+        lock: {enum: [unlocked, swipe, authentication, unknown]}
+      additionalProperties: false
     CaptureResult:
       type: object
       required: [kind, observedAt, stable, width, height, rotation, controls, actionWidth, actionHeight, app]
@@ -2438,16 +1959,11 @@ components:
         kind: {type: string, const: capture}
         observedAt: {type: string, format: date-time}
         stable: {type: boolean}
+        visualFallback: {type: boolean, description: Android screenshot mode. No native selectors are available. Use verified coordinates.}
         blockedReason:
           type: string
           description: A readable frame can still be blocked for actions, e.g. DEVICE_LOCKED.
-        screenState:
-          type: object
-          required: [power, lock]
-          properties:
-            power: {enum: [awake, asleep, unknown]}
-            lock: {enum: [unlocked, swipe, authentication, unknown]}
-          additionalProperties: false
+        screenState: {$ref: '#/components/schemas/ScreenState'}
         availableSkills:
           type: array
           description: Device capabilities in this driver session. Each action still checks the current screen.
@@ -2484,6 +2000,7 @@ components:
         properties:
           kind: {type: string, const: diagnose}
           controllable: {type: boolean}
+          visualFallback: {type: boolean, description: The foreground window passed screenshot checks without a native hierarchy.}
           probes:
             type: array
             items:
@@ -2506,7 +2023,11 @@ components:
         properties:
           kind: {type: string, const: step}
           frame: {$ref: '#/components/schemas/CaptureResult'}
+          visualFallback: {type: boolean, description: The action used a screenshot observation. A newer frame reports its own mode.}
           captureError: {type: string}
+          skillStep: {$ref: '#/components/schemas/DemonstrationStep'}
+          skillLaunch: {$ref: '#/components/schemas/DemonstrationStep'}
+          skillList: {type: string}
           commentPanelClosed: {type: boolean}
           tapPoint:
             type: object
@@ -2524,14 +2045,6 @@ components:
           turn: {type: integer, minimum: 1}
         additionalProperties: false
       - type: object
-        required: [kind, rounds]
-        properties:
-          kind: {type: string, const: script}
-          rounds:
-            type: array
-            items: {$ref: '#/components/schemas/RoundReport'}
-        additionalProperties: false
-      - type: object
         required: [kind, conversationId, turn, modelCalls]
         properties:
           kind: {type: string, const: chat}
@@ -2541,8 +2054,17 @@ components:
           turn: {type: integer, minimum: 1}
           answer: {type: string}
           replyRequested: {type: boolean}
+          autoContinuable:
+            type: boolean
+            const: true
+            description: >-
+              Present only for a needs_review chat with reason TIME_BUDGET, replyRequested false
+              and a safe checkpoint. Stop automatic continuation if this flag is absent, the run
+              was canceled, cleanup failed or an action needs review. The desktop client rechecks the latest turn and
+              may submit up to two additional runs per user request. The service does not start them.
           modelCalls: {type: integer, minimum: 0}
           confirmedStepCount: {type: integer, minimum: 0}
+          guideRef: {$ref: '#/components/schemas/GuideReceipt'}
           items:
             type: array
             description: Verified items in collection order, present when a ranked collection is complete.
@@ -2672,57 +2194,6 @@ components:
         lastEventId: {type: integer, minimum: 1}
         nextAfter: {type: integer, minimum: 1}
       additionalProperties: false
-    ScriptResource:
-      type: object
-      required: [id, title, source, archived, stepCount, platforms, createdAt, updatedAt]
-      properties:
-        id: {type: string, format: uuid}
-        title: {type: string, minLength: 1}
-        source:
-          type: string
-          enum: [builtin, user]
-        archived: {type: boolean}
-        stepCount: {type: integer, minimum: 1}
-        platforms:
-          type: array
-          items: {$ref: '#/components/schemas/Platform'}
-          minItems: 1
-        createdAt: {type: string, format: date-time}
-        updatedAt: {type: string, format: date-time}
-      additionalProperties: false
-    CreateScript:
-      oneOf:
-      - type: object
-        required: [source, title, script]
-        properties:
-          source: {type: string, const: document}
-          title: {type: string, minLength: 1, maxLength: 100}
-          script: {$ref: '#/components/schemas/ScriptDocumentInput'}
-        additionalProperties: false
-      - type: object
-        required: [source, title, runId, artifactId]
-        properties:
-          source: {type: string, const: runRecording}
-          title: {type: string, minLength: 1, maxLength: 100}
-          runId: {type: string, format: uuid}
-          artifactId: {type: string, format: uuid}
-        additionalProperties: false
-      - type: object
-        required: [source, title, conversationId]
-        properties:
-          source: {type: string, const: conversationRecording}
-          title: {type: string, minLength: 1, maxLength: 100}
-          conversationId: {type: string, format: uuid}
-          throughTurn: {type: integer, minimum: 1}
-        additionalProperties: false
-    PatchScript:
-      type: object
-      properties:
-        title: {type: string, minLength: 1, maxLength: 100}
-        script: {$ref: '#/components/schemas/ScriptDocumentInput'}
-        archived: {type: boolean}
-      additionalProperties: false
-      minProperties: 1
     Conversation:
       type: object
       required: [id, deviceId, title, createdAt, updatedAt, lastTurn, messageCount, recordedStepCount]
@@ -2801,15 +2272,6 @@ components:
           items: {$ref: '#/components/schemas/RunSummary'}
         nextCursor: {type: string}
       additionalProperties: false
-    ScriptPage:
-      type: object
-      required: [items]
-      properties:
-        items:
-          type: array
-          items: {$ref: '#/components/schemas/ScriptResource'}
-        nextCursor: {type: string}
-      additionalProperties: false
     ConversationPage:
       type: object
       required: [items]
@@ -2833,6 +2295,7 @@ components:
               runId: {type: string, format: uuid}
               user: {type: string}
               assistant: {type: string}
+              guideRef: {$ref: '#/components/schemas/GuideReceipt'}
               replyRequested: {type: boolean}
               reason: {type: string}
               status:

@@ -175,7 +175,7 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
   const store = await fixture(t);
   const request = '打开城市指南，搜索鲜花，提取前两家店铺信息和评论';
   const checkpoint = message => ({
-    request: message, attempted: [], notes: [], review: true,
+    request: message, notes: [], review: true,
     goals: { ...new ConversationGoals(message, phone.platform).snapshot(),
       collectionApp: { name: '城市指南', app: 'example.guide' } },
   });
@@ -210,7 +210,7 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
     runs.event(run.runId, 'run.progress', { name: scenario === 'wrong action' ? 'tap' : 'back', status: 'DEVICE_LOCKED' });
     runs.event(run.runId, 'run.status', { status: 'needs_review', reason: 'DEVICE_LOCKED' });
     if (scenario === 'missing event') db.prepare('DELETE FROM service_events WHERE runId=? AND sequence=3').run(run.runId);
-    if (scenario === 'confirmed step') db.prepare("INSERT INTO service_confirmed_steps VALUES (?,1,'{}')").run(run.runId);
+    if (scenario === 'confirmed step') db.prepare("INSERT INTO api_conversation_steps VALUES (?,1,?,'{}')").run(run.id, run.turn);
     store.complete(run, 'needs_review', 'DEVICE_LOCKED');
     const resumed = store.previous(store.begin('继续', run.id));
     assert.deepEqual(resumed, { ...state, review: scenario !== 'ordinary lock' }, scenario);
@@ -251,4 +251,74 @@ test('only current-owner successful navigation anchors are reused and deletion r
   assert.deepEqual(matches({ ...owner, permissions: ['conversations:write'] }), []);
   store.remove(good.id);
   assert.deepEqual(matches(owner), []);
+});
+
+const wechat = 'com.tencent.mm';
+const imageStep = (label, byte) => ({
+  action: 'tapImage', inApp: wechat, label,
+  anchor: { rgb: Buffer.alloc(25 * 17 * 3, byte).toString('base64'), dx: 12, dy: 8 },
+});
+
+test('only a dedicated WeChat category label is portable, never recent searches, row context or manual taps', async t => {
+  const store = await fixture(t);
+  const run = store.begin('导航');
+  const category = imageStep('微信搜索视频分类', 1);
+  const landmark = imageStep('搜索', 2);
+  landmark.anchor.row = { offsetX: 25, rgb: imageStep('', 3).anchor.rgb };
+  for (const step of [category, landmark, imageStep('最近在搜匹配项', 4), imageStep('视频', 5), imageStep('历史词', 6),
+    { ...imageStep('搜索', 7), text: '私人输入' }, { ...category, inApp: 'other.app' }])
+    store.data.recordConversationStep({ ...run, step });
+  store.complete(run, 'succeeded');
+  const manual = store.begin(undefined, run.id);
+  store.data.recordConversationStep({ ...manual, step: imageStep('搜索', 8) });
+  store.complete(manual, 'succeeded');
+  const current = store.begin('新任务');
+  assert.deepEqual(store.data.navigationAnchors(owner, current.id, wechat), [{ label: '视频', anchor: category.anchor }]);
+  assert.deepEqual(store.data.navigationAnchors(owner, current.id, 'other.app'), []);
+});
+
+test('a timeout yields navigation anchors only after an adjacent, fully accounted safe continuation', async t => {
+  const store = await fixture(t);
+  new RunStore(store.data);
+  store.data.db.prepare('INSERT INTO service_devices (id,platform) VALUES (?,?)').run(phone.id, phone.platform);
+  const current = store.begin('新任务');
+  const matches = (grant = owner) => store.data.navigationAnchors(grant, current.id, wechat).map(c => c.label);
+  let tick = 0;
+  function finish(run, message, steps, status, reason, options = {}) {
+    for (const step of steps) store.data.recordConversationStep({ ...run, step });
+    store.complete(run, status, reason);
+    const request = { kind: 'chat', input: { message, record: options.record } };
+    const result = { kind: 'chat', conversationId: run.id, turn: run.turn,
+      confirmedStepCount: options.count ?? steps.length, autoContinuable: options.safe };
+    const started = new Date(++tick * 1000).toISOString(), ended = new Date(++tick * 1000).toISOString();
+    store.data.db.prepare(`INSERT INTO service_runs
+      (id,owner,deviceId,kind,status,reason,principal,request,job,createdAt,startedAt,finishedAt,conversationId,result)
+      VALUES (?,?,?,'chat',?,?,'{}',?,'{}',?,?,?,?,?)`).run(run.runId, owner.subject, phone.id,
+      status, reason ?? null, JSON.stringify(request), started, started, ended, run.id, JSON.stringify(result));
+  }
+  for (const scenario of ['missing safe receipt', 'missing run', 'recording off', 'missing step', 'manual turn',
+    'other device action', 'new task', 'unsafe before', 'unsafe after', 'failed continuation', 'safe']) {
+    const first = store.begin('查找视频');
+    const steps = [{ action: 'launchApp', app: wechat, inApp: 'launcher' },
+      imageStep('搜索', 1), imageStep('最近在搜匹配项', 2), imageStep('微信搜索视频分类', 3)];
+    if (scenario === 'unsafe before') steps.push({ action: 'input', text: '私人输入', inApp: wechat });
+    finish(first, '查找视频', steps, 'needs_review', 'TIME_BUDGET', {
+      safe: scenario === 'missing safe receipt' ? undefined : true,
+      count: scenario === 'missing step' ? 5 : undefined,
+      record: scenario === 'recording off' ? false : true,
+    });
+    assert.deepEqual(matches(), []);
+    if (scenario === 'missing run') store.data.db.prepare('DELETE FROM service_runs WHERE id=?').run(first.runId);
+    if (scenario === 'manual turn') store.complete(store.begin(undefined, first.id), 'succeeded');
+    if (scenario === 'other device action') finish(store.begin('其他任务'), '其他任务', [], 'succeeded');
+    const message = scenario === 'new task' ? '继续，改搜别的词' : '继续';
+    const last = store.begin(message, first.id);
+    finish(last, message, scenario === 'unsafe after' ? [imageStep('发送', 4)] :
+      [{ action: 'checkImage', inApp: wechat }], scenario === 'failed continuation' ? 'failed' : 'succeeded');
+    store.restart();
+    assert.deepEqual(matches(), scenario === 'safe' ? ['搜索', '视频'] : [], scenario);
+    assert.deepEqual(matches({ ...owner, permissions: ['conversations:write'] }), []);
+    store.remove(first.id);
+    assert.deepEqual(matches(), []);
+  }
 });

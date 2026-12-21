@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,6 @@ import { apiDocument, matchOperation } from '../../dist/api/contract.js';
 import { ApiData } from '../../dist/storage/api-data.js';
 import { createApiServer } from '../../dist/api/server.js';
 import { xmlControls } from '../../dist/perception/layout/native.js';
-import { platforms, record } from '../helpers/portable-recording.mjs';
 
 const app = 'example.settings';
 const target = { id: 'test-bridge', platform: 'android', model: 'Mock phone', connection: 'usb', state: 'device', available: true };
@@ -27,14 +26,6 @@ const ajv = new Ajv({ strict: false });
 require('ajv-formats').default(ajv);
 const schemaId = 'urn:open-mobile-use:test-contract';
 ajv.addSchema({ $id: schemaId, components: apiDocument.components });
-
-test('recordings with anonymous input and readback satisfy the public script contract', async () => {
-  const validate = ajv.compile({ $ref: schemaId + '#/components/schemas/Script' });
-  for (const platform of platforms) {
-    const script = JSON.parse(JSON.stringify(await record(platform)));
-    assert.ok(validate(script), JSON.stringify({ platform, errors: validate.errors }));
-  }
-});
 
 function checkJsonResponse(response, method, body) {
   const { operation } = matchOperation(new URL(response.url).pathname, method);
@@ -187,6 +178,43 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
   return { directory, get, request, device, drivers, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
 }
 
+test('device monitoring reads only authorized idle screens and does not wait for iOS or start sessions', async t => {
+  const { directory, get, request, device, drivers } = await setup(t);
+  const data = new ApiData(join(directory, 'api'));
+  const viewer = data.issueToken('viewer', ['devices:read'], [device.id]);
+  const other = data.issueToken('other', ['devices:read', 'devices:control'], [randomUUID()]);
+  data.close();
+  const ios = Promise.withResolvers();
+  let timedOut = false;
+  const deadline = setTimeout(() => { timedOut = true; ios.resolve([]); }, 3000);
+  const discover = drivers.discover;
+  drivers.discover = platform => platform === 'ios' ? ios.promise : discover(platform);
+  drivers.open = t.mock.fn();
+  const state = { power: 'awake', lock: 'swipe' };
+  drivers.screenState = t.mock.fn(async () => state);
+  const path = '/api/devices?monitor=true';
+  try {
+    assert.equal((await get('/api/capabilities')).deviceMonitor, true);
+    assert.equal((await get('/api/devices')).items[0].screenState, undefined);
+    assert.equal((await (await request(path, { token: viewer.token })).json()).items[0].screenState, undefined);
+    assert.deepEqual((await (await request(path, { token: other.token })).json()).items, []);
+    assert.equal(drivers.screenState.mock.callCount(), 0);
+    assert.deepEqual((await get(path)).items[0].screenState, state);
+    assert.equal(drivers.screenState.mock.calls[0].arguments[0].id, target.id);
+    drivers.screenState = async () => { throw Error('BRIDGE_TIMEOUT'); };
+    const [item] = (await get(path)).items;
+    assert.equal(item.screenState, undefined);
+    assert.equal(item.state, 'available');
+    assert.equal(drivers.open.mock.callCount(), 0);
+    assert.equal(timedOut, false);
+  } finally {
+    clearTimeout(deadline);
+    ios.resolve([]);
+  }
+  drivers.discover = async () => [];
+  assert.equal((await get(path + '&refresh=true')).items[0].state, 'offline');
+});
+
 test('anti-idle writes require control and cannot escape the authorized device scope', async t => {
   const { directory, get, request, device, drivers } = await setup(t);
   const path = '/api/anti-idle';
@@ -298,51 +326,24 @@ test('continue after manual navigation restores verified goals and reads the new
   assert.equal(recording.steps.at(-1).reading.checked, false);
 });
 
-test('skills use script permissions and snapshot validated steps before joining a device queue', async t => {
-  const { directory, request, get, submit, wait, accepted, device, actions, blockUntil } = await setup(t);
-  const folder = join(directory, 'api', 'skills');
-  assert.deepEqual((await get('/api/skills')).items, []);
-  assert.equal((await submit('script', { skillId: 'omu.app-drawer', skillVersion: 1 })).status, 404);
-  await mkdir(folder);
-  const input = { skillId: 'demo', skillVersion: 2 };
-  const summary = { id: 'demo', version: 2, title: 'Tap Settings', platforms: ['android'] };
-  const save = steps => writeFile(join(folder, 'demo@2.json'), JSON.stringify({ schemaVersion: 1, ...summary, steps }));
-  await save([action]);
-  const older = { ...summary, version: 1 };
-  await writeFile(join(folder, 'demo@1.json'), JSON.stringify({ schemaVersion: 1, ...older, steps: [action] }));
-  const page = await get('/api/skills?limit=1');
-  assert.deepEqual(page.items, [summary]);
-  const rest = await get('/api/skills?cursor=' + page.nextCursor);
-  assert.deepEqual(rest.items, [older]);
+test('retired scripts, manifests, token scopes and run kinds cannot reach a device', async t => {
+  const { request, submit, directory, actions } = await setup(t);
+  const id = randomUUID();
+  for (const path of ['/api/skills', '/api/scripts', '/api/scripts/' + id, '/api/scripts/' + id + '/content'])
+    assert.equal((await request(path)).status, 404);
+  assert.equal((await request('/api/scripts', { method: 'POST', body: { script: scope } })).status, 404);
+  assert.equal((await request('/api/runs?view=scripts')).status, 400);
+  for (const input of [{ script: scope }, { scriptId: id }, { skillId: 'demo', skillVersion: 1 }]) {
+    assert.equal((await submit('script', input)).status, 400);
+    assert.equal((await submit('step', { step: action, ...input })).status, 400);
+  }
   const data = new ApiData(join(directory, 'api'));
-  const { token } = data.issueToken('submit-only', ['runs:submit'], [device.id]);
-  data.close();
-  assert.equal((await request('/api/skills', { token })).status, 403);
-  assert.equal((await request('/api/runs', {
-    method: 'POST', token, headers: { 'Idempotency-Key': randomUUID() },
-    body: { deviceId: device.id, kind: 'script', input },
-  })).status, 403);
-  assert.equal((await submit('script', { ...input, skillVersion: 3 })).status, 404);
-  for (const invalid of [{ ...input, script: scope }, { skillId: 'demo' }, { skillVersion: 1, script: scope }]) {
-    assert.equal((await submit('script', invalid)).status, 400);
-  }
-  const gate = Promise.withResolvers();
-  blockUntil(gate.promise);
-  let first, queued;
   try {
-    first = await accepted('script', { script: scope });
-    queued = await accepted('script', input, randomUUID(), { onBusy: 'queue', startWithinMs: 10000 });
-    assert.equal(queued.title, 'demo@2');
-    await save([{ action: 'nonexistent' }]);
-  } finally {
-    gate.resolve();
-  }
-  assert.equal((await wait(first.id)).status, 'succeeded');
-  assert.equal((await wait(queued.id)).status, 'succeeded');
-  const invalid = await submit('script', input);
-  assert.equal(invalid.status, 422);
-  assert.equal((await invalid.json()).code, 'INVALID_SKILL');
-  assert.deepEqual(actions, ['tap', 'tap']);
+    for (const permission of ['scripts:read', 'scripts:write'])
+      assert.throws(() => data.issueToken('user', [permission], ['*']));
+    assert.equal(data.db.prepare("SELECT 1 FROM sqlite_master WHERE name IN ('api_scripts','service_confirmed_steps')").get(), undefined);
+  } finally { data.close(); }
+  assert.deepEqual(actions, []);
 });
 
 test('chat keeps earlier dialogue beyond 16 messages and 18 KB only for a long-context profile', async (t) => {
@@ -508,7 +509,7 @@ test('the planner can correct invented search terms before any search action is 
   assert.ok(model.plans.every(p => !JSON.stringify(p.messages).includes('咖啡店')));
 });
 
-test('HTTP drives the shared device, recording and script services without Desktop', async (t) => {
+test('HTTP drives the shared device, conversation and agent services without Desktop', async (t) => {
   const client = await setup(t);
   const { request, get, accepted, wait, image, device, actions } = client;
   const unauth = await request('/api/devices', { token: '' });
@@ -553,29 +554,11 @@ test('HTTP drives the shared device, recording and script services without Deskt
   const exported = await get(conversation + '/recording');
   assert.equal(exported.platform, 'android');
   assert.equal(exported.steps[0].action, 'check');
+  const demo = await wait((await accepted('step', { step: action, recordSkill: true })).id);
+  assert.equal(demo.result.skillStep.action, 'tap');
+  assert.deepEqual(demo.artifacts, []);
 
-  const recorded = chat.artifacts.find((item) => item.kind === 'recording');
-  const create = await request('/api/scripts', { method: 'POST', body: {
-    source: 'runRecording', title: 'Settings capture', runId: chat.id, artifactId: recorded.id,
-  } });
-  assert.equal(create.status, 201, await create.clone().text());
-  const scriptId = (await create.json()).id;
-  const scriptPath = '/api/scripts/' + scriptId;
-  const patch = await request(scriptPath, { method: 'PATCH', body: { title: 'My settings' },
-    headers: { 'If-Match': create.headers.get('etag') } });
-  assert.equal(patch.status, 200);
-  const stale = await request(scriptPath, { method: 'PATCH', body: { title: 'Outdated' },
-    headers: { 'If-Match': create.headers.get('etag') } });
-  assert.equal(stale.status, 412);
-  assert.deepEqual(await get(scriptPath + '/content'), exported);
-  const scriptRun = await wait((await accepted('script', { scriptId })).id);
-  assert.equal(scriptRun.status, 'succeeded');
-  assert.equal(scriptRun.title, 'My settings');
-  const scriptPage = await get('/api/scripts?limit=1');
-  assert.equal(scriptPage.items[0].id, scriptId);
-  const builtins = await get('/api/scripts?cursor=' + scriptPage.nextCursor);
-  assert.deepEqual(builtins.items.map(item => item.source), ['builtin', 'builtin']);
-  assert.equal((await request('/api/scripts?includeArchived=true&cursor=' + scriptPage.nextCursor)).status, 400);
+  assert.ok(chat.artifacts.every(item => item.kind !== 'recording'));
 
   const task = {
     schemaVersion: 1, id: 'test.settings', goal: 'Open settings', apps: [app],
@@ -584,13 +567,13 @@ test('HTTP drives the shared device, recording and script services without Deskt
   };
   const agent = await wait((await accepted('agent', { task })).id);
   assert.equal(agent.status, 'succeeded', agent.reason);
-  const scripts = '/api/runs?view=scripts&deviceId=' + device.id + '&limit=1';
-  const first = await get(scripts);
+  const workbench = '/api/runs?view=workbench&deviceId=' + device.id + '&limit=1';
+  const first = await get(workbench);
   assert.deepEqual(first.items.map(r => r.id), [agent.id]);
-  const second = await get(scripts + '&cursor=' + first.nextCursor);
-  assert.deepEqual(second.items.map(r => r.id), [scriptRun.id]);
+  const second = await get(workbench + '&cursor=' + first.nextCursor);
+  assert.deepEqual(second.items.map(r => r.id), [chat.id]);
   assert.equal(second.nextCursor, undefined);
-  assert.equal((await request(scripts + '&activeOnly=true&cursor=' + first.nextCursor)).status, 400);
+  assert.equal((await request(workbench + '&activeOnly=true&cursor=' + first.nextCursor)).status, 400);
   assert.deepEqual((await get('/api/runs?view=workbench&activeOnly=true')).items, []);
   const eventsUrl = '/api/runs/' + agent.id + '/events';
   const events = await get(eventsUrl);
@@ -608,13 +591,13 @@ test('HTTP rejects simultaneous writes, cancels queued runs and enforces device 
   blockUntil(promise);
   let active, queued;
   try {
-    active = await accepted('script', { script: scope });
+    active = await accepted('step', { step: action });
     const signal = AbortSignal.timeout(5000);
     while (!actions.length) await sleep(20, undefined, { signal });
-    const rejected = await submit('script', { script: scope });
+    const rejected = await submit('step', { step: action });
     assert.equal(rejected.status, 409);
     assert.equal((await rejected.json()).code, 'DEVICE_BUSY');
-    queued = await accepted('script', { script: scope }, randomUUID(), { onBusy: 'queue', startWithinMs: 3000 });
+    queued = await accepted('step', { step: action }, randomUUID(), { onBusy: 'queue', startWithinMs: 3000 });
     assert.equal((await request('/api/runs/' + queued.id + '/cancel', { method: 'POST' })).status, 200);
     assert.equal((await request('/api/runs/' + active.id + '/cancel', { method: 'POST' })).status, 202);
     assert.equal((await get('/api/runs/' + active.id)).status, 'cancelling');
@@ -691,7 +674,7 @@ test('local update checks the desktop principal, exact instance and idle queue b
   assert.equal((await stop(randomUUID(), token)).status, 403);
   const gate = Promise.withResolvers();
   blockUntil(gate.promise);
-  const run = await accepted('script', { script: scope });
+  const run = await accepted('step', { step: action });
   try { assert.equal((await stop(instance, token)).status, 409); }
   finally { gate.resolve(); }
   assert.equal((await wait(run.id)).status, 'succeeded');

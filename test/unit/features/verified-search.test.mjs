@@ -3,7 +3,6 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { harmonyView, xmlControls } from '../../../dist/perception/layout/native.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import {
   asksToSubmitQuery, confirmedSearchResult, executeVerifiedSearch, firstSearchResult,
   requestedSearch, searchBaseline, searchForm, searchResultHeader,
@@ -70,10 +69,7 @@ test('inline suggestions can follow real results but never serve as search evide
   }
 });
 
-test('verifiedSearch replay checks a static query twice without retyping or submitting twice', async () => {
-  const script = await compileScript({ platform: 'harmony', steps: [
-    { inApp: app, action: 'verifiedSearch', query: term, firstResult: false },
-  ] }, 'harmony');
+test('verifiedSearch checks a static query twice without retyping or submitting twice', async () => {
   for (const mode of ['tap', 'replaced', 'auto', 'auto-unverified']) {
     const actions = [];
     let reads = 0;
@@ -91,8 +87,9 @@ test('verifiedSearch replay checks a static query twice without retyping or subm
         if (step.kind === 'input' && ['auto-unverified', 'replaced'].includes(mode)) throw Error('INPUT_NOT_VERIFIED');
       },
     };
-    const result = await executeRound(device, 'harmony:fixture', { script }, new AbortController().signal);
-    assert.equal(result.status, 'succeeded', mode);
+    const result = await executeVerifiedSearch(device, 'harmony:fixture', await device.snapshot(),
+      { query: term, firstResult: false }, new AbortController().signal);
+    assert.equal(result.query, term, mode);
     assert.ok(reads >= 2);
     assert.deepEqual(actions, mode.startsWith('auto') ? ['input'] : ['input', 'tap']);
   }
@@ -161,7 +158,7 @@ function harmonyPage(query, title, listId = 'searchResults') {
   }, 0);
 }
 
-test('Harmony result lists use visible geometry and stable native titles on replay', async () => {
+test('Harmony result lists use visible geometry and stable native titles', async () => {
   let query = '旧词', title = '旧结果';
   const actions = [];
   const device = {
@@ -353,17 +350,14 @@ test('a finish without the requested search cannot mark the old query successful
   assert.deepEqual(d.actions, []);
 });
 
-test('search verifies the replacement and reads the refreshed first card, including on replay', async () => {
+test('search verifies the replacement and reads the refreshed first card', async () => {
   const d = phone();
   const { result, records } = await conversation(d, search);
   assert.equal(result.status, 'succeeded');
   assert.match(result.answer, /橘猫/);
   assert.match(result.answer, /左上角的橘猫打哈欠/);
   assert.deepEqual(d.actions, ['input', 'tap']);
-  const script = await compileScript({ platform: 'android', steps: records }, 'android');
-  const replay = phone();
-  assert.equal((await executeRound(replay, id, { script }, new AbortController().signal, () => {})).status, 'succeeded');
-  assert.deepEqual(replay.actions, ['input', 'tap']);
+  assert.deepEqual(records.map(r => r.action), ['verifiedSearch']);
 });
 
 test('when the field stays on the old word, search is not submitted and the conversation reports the actual value', async () => {
@@ -498,7 +492,7 @@ test('a retry can repair an initial unsuccessful replacement, with one submit', 
 });
 
 for (const [code, reads] of [['STALE_OBSERVATION', 5], ['OBSERVATION_TIMEOUT', 5], ['SENSITIVE_OR_BLOCKED_SCREEN', 1]]) {
-  test('persistent ' + code + ' on replay never resubmits a completed tap', async () => {
+  test('persistent ' + code + ' never resubmits a completed tap', async () => {
     const d = phone();
     const read = d.snapshot.bind(d);
     let resultReads = 0;
@@ -509,10 +503,8 @@ for (const [code, reads] of [['STALE_OBSERVATION', 5], ['OBSERVATION_TIMEOUT', 5
       }
       return read();
     };
-    const script = await compileScript({ schemaVersion: 2, platform: 'android', steps: [
-      { inApp: app, command: { action: 'verifiedSearch', query: '橘猫', firstResult: true } },
-    ] }, 'android');
-    const result = await executeRound(d, id, { script }, new AbortController().signal, () => {});
+    const result = await executeVerifiedSearch(d, id, await d.snapshot(),
+      { query: '橘猫', firstResult: true }, new AbortController().signal);
     assert.equal(result.reason, 'SEARCH_RESULTS_UNVERIFIED');
     assert.equal(resultReads, reads);
     assert.deepEqual(d.actions, ['input', 'tap']);

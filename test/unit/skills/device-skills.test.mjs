@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { availableSkills, deviceSkills } from '../../../dist/skills/registry.js';
-import { compileStep } from '../../../dist/automation/scripts/compiler.js';
+import { compileStep } from '../../../dist/execution/steps.js';
 import { executeStep } from '../../../dist/execution/executor.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 
 const view = { app: 'sample.app', window: 'main', width: 100, height: 200, rotation: 0, controls: [] };
 const signal = new AbortController().signal;
@@ -38,7 +37,7 @@ test('all platforms accept the same Home action, verify the foreground and rejec
   }
 });
 
-test('app switching is idempotent and keyboard dismissal uses the same guarded path in scripts', async () => {
+test('app switching is idempotent and keyboard dismissal checks the active screen', async () => {
   let app = 'app.initial';
   const actions = [];
   const device = {
@@ -47,14 +46,10 @@ test('app switching is idempotent and keyboard dismissal uses the same guarded p
     async dismissKeyboard() { actions.push('hide'); },
     back: assert.fail,
   };
-  const script = await compileScript({ steps: [
-    { action: 'switchApp', app: 'app.target' },
-    { action: 'switchApp', app: 'app.target' },
-    { action: 'dismissKeyboard', inApp: 'app.target' },
-  ] }, 'harmony');
-  const report = await executeRound(device, 'harmony:1', { script }, signal);
-  assert.equal(report.status, 'succeeded');
-  assert.deepEqual(report.steps.map(step => step.action), ['switchApp', 'switchApp', 'dismissKeyboard']);
+  const { step } = compileStep({ action: 'switchApp', app: 'app.target' }, 'harmony');
+  await executeStep(device, 'harmony:1', step);
+  await executeStep(device, 'harmony:1', step);
+  await executeStep(device, 'harmony:1', { kind: 'dismissKeyboard' });
   assert.deepEqual(actions, ['launch', 'hide']);
   device.snapshot = async () => ({ ...view, controls: [{ secret: true }] });
   await assert.rejects(executeStep(device, 'harmony:1', { kind: 'dismissKeyboard' }), /SENSITIVE_OR_BLOCKED_SCREEN/);

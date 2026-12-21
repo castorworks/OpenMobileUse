@@ -1,0 +1,125 @@
+.guides-icon {
+  border-radius: 3px 3px 1px 1px;
+}
+.guides-icon::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 45%;
+  border-left: 1.5px solid;
+}
+.workspace-head:has(#guide-actions:not([hidden])) {
+  flex-wrap: wrap;
+}
+#guide-actions,
+.guide-row .manage-actions {
+  justify-content: flex-end;
+}
+#guide-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: var(--space-3);
+}
+#guide-search {
+  min-height: 40px;
+  padding-inline: var(--space-4);
+  background: var(--surface-panel);
+}
+#guide-list {
+  min-height: 0;
+  overflow: auto;
+}
+.guide-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  margin-bottom: var(--space-3);
+  overflow-wrap: anywhere;
+}
+.guide-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.guide-meta h3 {
+  font-size: var(--type-subhead);
+}
+.guide-meta .muted {
+  margin-left: auto;
+}
+.guide-row p {
+  color: var(--text-secondary);
+}
+.guide-row summary {
+  width: fit-content;
+  color: var(--primary);
+  font-size: var(--type-control);
+  font-weight: 600;
+}
+.guide-row pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 0;
+  padding: var(--space-3);
+  background: var(--surface-panel);
+  border-radius: var(--radius-control);
+  font: var(--type-control)/1.6 var(--font-mono);
+}
+#guide-chip {
+  max-width: 100%;
+  margin-bottom: var(--space-2);
+  background: var(--primary-soft);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#guide-chip:hover {
+  background: var(--primary-container);
+}
+#rec-goal {
+  color: var(--primary);
+  overflow-wrap: anywhere;
+}
+#guide-feedback:empty,
+#guide-status:empty {
+  display: none;
+}
+#guide-feedback[data-tone='error'],
+#guide-status[data-tone='error'] {
+  color: var(--danger);
+}
+#guide-feedback[data-tone='success'],
+#guide-status[data-tone='success'] {
+  color: var(--success);
+}
+#guide-dialog:has(#guide-review:not([hidden])) {
+  width: min(750px, 88vw);
+}
+#guide-dialog textarea {
+  width: 100%;
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  resize: vertical;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-control);
+  background: var(--surface);
+}
+#guide-markdown {
+  height: min(49dvh, 500px);
+  font: var(--type-control)/1.6 var(--font-mono);
+}
+#guide-dialog .manage-actions,
+#guide-delete-dialog .manage-actions {
+  margin-top: var(--space-4);
+  justify-content: flex-end;
+}
+#guide-cancel {
+  margin-right: auto;
+}

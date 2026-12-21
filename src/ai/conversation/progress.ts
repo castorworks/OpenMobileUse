@@ -70,12 +70,14 @@ export class ConversationProgress {
     // Compare evidence already collected for the model or workbench. A preview
     // alone is never evidence for authorizing a gesture or verifying success.
     const image = frame ?? ocrImage ?? (Buffer.isBuffer(displayed) ? displayed : undefined);
-    const pixels = frame ? await swipePreview(frame) :
-      image ? await swipePreview(image).catch(() => undefined) : undefined;
     const native = swipeObservation(identity, view);
-    const text = JSON.stringify([...screenText.values()].map(line => line.text));
+    // During autoplay the native signature already includes all stable pixels.
+    // Video frames and their OCR subtitles cannot prove that the list moved.
+    const text = view.visualMotion ? '' : JSON.stringify([...screenText.values()].map(line => line.text));
     const samePage = this.previous && sameSwipeObservation(this.previous.native, native) &&
       this.previous.text === text;
+    const pixels = view.visualMotion && samePage ? this.previous?.pixels :
+      frame ? await swipePreview(frame) : image ? await swipePreview(image).catch(() => undefined) : undefined;
     if (!samePage || (pixels && swipePreviewChanged(this.previous?.pixels, pixels))) {
       this.unchanged = 0;
     } else if (this.pendingChange) {

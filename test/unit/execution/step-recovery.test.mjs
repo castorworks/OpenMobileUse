@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import { executeStep, guardObservation, observationId, screenAvailable } from '../../../dist/execution/steps.js';
 
-const identity = 'android:script-test';
+const identity = 'android:action-test';
 const app = 'example.editor';
 function control(id, overrides = {}) {
   return {
@@ -20,10 +19,6 @@ function control(id, overrides = {}) {
 }
 function view(controls, foreground = app) {
   return { app: foreground, window: 'main', rotation: 0, width: 200, height: 400, controls };
-}
-async function script(device, steps) {
-  const plan = await compileScript({ steps }, 'android');
-  return executeRound(device, identity, { script: plan }, new AbortController().signal);
 }
 
 test('system back on a video tolerates its ticking clock and checks the page before dispatch', async () => {
@@ -62,25 +57,27 @@ test('system back on a video tolerates its ticking clock and checks the page bef
   assert.equal(dispatches, 2);
 });
 
-test('a script waits for a named button to enable before executing it and the next step once', async () => {
+test('a disabled button cannot be tapped until a fresh observation shows it enabled', async () => {
   let reads = 0;
   const taps = [];
   const device = {
     async snapshot() {
-      return view([control('first', { enabled: ++reads > 1 }), control('next')]);
+      return view([control('first', { enabled: ++reads > 1 })]);
     },
     async perform(step, current, node) {
       assert.ok(node.enabled);
       taps.push(node.id);
     },
   };
-  const result = await script(device, ['first', 'next'].map((id) => ({ action: 'tap', id })));
-  assert.equal(result.status, 'succeeded');
-  assert.deepEqual(taps, ['first', 'next']);
+  const step = { kind: 'tap', selector: { id: 'first' } };
+  await assert.rejects(executeStep(device, identity, step), /ELEMENT_DISABLED/);
+  assert.deepEqual(taps, []);
+  assert.equal((await executeStep(device, identity, step)).status, 'succeeded');
+  assert.deepEqual(taps, ['first']);
 });
 
 for (const change of ['app', 'value']) {
-  test('a script cannot send a rejected input to a changed ' + change, async () => {
+  test('a stale observation cannot redirect a rejected input to a changed ' + change, async () => {
     let attempts = 0;
     const device = {
       async snapshot() {
@@ -97,35 +94,30 @@ for (const change of ['app', 'value']) {
         throw Error('INPUT_TARGET_CHANGED');
       },
     };
-    const result = await script(device, [
-      { action: 'input', id: 'query', text: 'X' },
-      { action: 'tap', id: 'next' },
-    ]);
-    assert.equal(result.status, 'failed');
-    assert.equal(result.failedStep, 1);
-    assert.equal(result.reason, 'STALE_OBSERVATION');
+    const step = { kind: 'input', selector: { id: 'query' }, text: 'X' };
+    const guard = guardObservation(identity, await device.snapshot(), step);
+    await assert.rejects(executeStep(device, identity, step, guard), /INPUT_TARGET_CHANGED/);
+    await assert.rejects(executeStep(device, identity, step, guard), /STALE_OBSERVATION/);
     assert.equal(attempts, 1);
-    assert.equal(result.steps.length, 1);
   });
 }
 
-test('a script keeps an unknown action outcome terminal even if its cause is a stale target', async () => {
+test('an unknown action outcome stays terminal even if its cause is a stale target', async () => {
   let attempts = 0;
-  const result = await script({
+  await assert.rejects(executeStep({
     snapshot: async () => view([control('button')]),
     async perform() {
       attempts++;
       throw Error('ACTION_OUTCOME_UNKNOWN: STALE_OBSERVATION');
     },
-  }, [{ action: 'tap', id: 'button' }]);
-  assert.equal(result.reason, 'ACTION_OUTCOME_UNKNOWN');
+  }, identity, { kind: 'tap', selector: { id: 'button' } }), /ACTION_OUTCOME_UNKNOWN: STALE_OBSERVATION/);
   assert.equal(attempts, 1);
 });
 
 test('launch waits for two consecutive matching foreground reads without launching again', async () => {
   const reads = [app, Error('FOREGROUND_APP_UNAVAILABLE'), app, app];
   let launches = 0;
-  const result = await script({
+  const result = await executeStep({
     snapshot: async () => view([]),
     async launch() {
       launches++;
@@ -137,7 +129,7 @@ test('launch waits for two consecutive matching foreground reads without launchi
       if (observed instanceof Error) throw observed;
       return observed;
     },
-  }, [{ action: 'launchApp', app }]);
+  }, identity, { kind: 'launch', app });
   assert.equal(result.status, 'succeeded');
   assert.equal(launches, 1);
   assert.equal(reads.length, 0);
@@ -146,12 +138,12 @@ test('launch waits for two consecutive matching foreground reads without launchi
 for (const state of ['visible', 'hidden']) {
   test('waitFor ' + state + ' polls past a duplicated control', async () => {
     let reads = 0;
-    const result = await script({
+    const result = await executeStep({
       async snapshot() {
         if (++reads === 1) return view([control('item'), control('item')]);
         return view(state === 'visible' ? [control('item')] : []);
       },
-    }, [{ action: 'waitFor', id: 'item', state, timeoutMs: 2000 }]);
+    }, identity, { kind: 'waitFor', selector: { id: 'item' }, state, timeoutMs: 2000 });
     assert.equal(result.status, 'succeeded');
     assert.equal(reads, 2);
   });
@@ -160,12 +152,12 @@ for (const state of ['visible', 'hidden']) {
 test('waitFor rejects an explicitly stale observation even after a transient snapshot error', async () => {
   const observation = observationId(identity, view([control('before')]));
   let reads = 0;
-  const result = await script({
+  await assert.rejects(executeStep({
     async snapshot() {
       if (++reads === 1) throw Error('FOREGROUND_WINDOW_AMBIGUOUS');
       return view([control('item')]);
     },
-  }, [{ action: 'waitFor', id: 'item', observation, timeoutMs: 2000 }]);
-  assert.equal(result.reason, 'STALE_OBSERVATION');
+  }, identity, { kind: 'waitFor', selector: { id: 'item' }, state: 'visible', timeoutMs: 2000 },
+  observation), /STALE_OBSERVATION/);
   assert.equal(reads, 2);
 });

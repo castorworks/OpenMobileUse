@@ -34,7 +34,14 @@ export interface View {
   app: string;
   window: string;
   windowIdentity?: string;
-  // Live evidence for one focused editor. Never a script selector.
+  // An Android screenshot with no native hierarchy. Its pixels are checked
+  // again before coordinates from this observation can authorize a gesture.
+  visualFallback?: { fingerprint: string };
+  // Display pixels reserved by Android, verified on both sides of the PNG.
+  visualStatusBarHeight?: number;
+  // Normalized bounds of an autoplay preview excluded from the stable pixels.
+  visualMotion?: { left: number; top: number; right: number; bottom: number };
+  // Live evidence for one focused editor, valid only for this observation.
   focusedEditorIdentity?: string;
   width: number;
   height: number;

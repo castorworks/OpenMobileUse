@@ -11,7 +11,7 @@ node scripts/task-eval.mjs --manifest examples/benchmarks/settings.json --dry-ru
 
 ## 真机运行
 
-用 `npm run build` 构建，按 [CLI 说明](cli.md)配置服务、模型和 `OMU_API_TOKEN`。令牌需要目标设备权限以及 `devices:read`、`runs:submit`、`runs:read`、`runs:cancel`、`conversations:write`。要评测技能发现，再授权 `scripts:read`。用 `node dist/cli.js devices --json` 刷新设备，解锁测试手机并停在桌面。评测期间请独占这台手机。
+用 `npm run build` 构建，按 [CLI 说明](cli.md)配置服务、模型和 `OMU_API_TOKEN`。令牌需要目标设备权限以及 `devices:read`、`runs:submit`、`runs:read`、`runs:cancel`、`conversations:write`。要评测技能发现，再授权 `guides:read`。用 `node dist/cli.js devices --json` 刷新设备，解锁测试手机并停在桌面。评测期间请独占这台手机。
 
 将 `DEVICE_UUID` 换成选定设备的 ID。以下命令**会实际操作这台手机**。样例先读取前台应用 ID，再打开系统设置并返回桌面，不要求修改设置。模型仍有可能误操作。请使用测试账号，先审阅自定义清单的所有指令，并在场观察。
 

@@ -54,7 +54,7 @@ function page(view: View) {
 }
 type Page = ReturnType<typeof page>;
 
-// Only suggest a list operation when replay can identify the same unique
+// Only suggest a list operation when the demonstration identifies a unique
 // scroll surface and, for the final tap, the exact row that was hit.
 export function recordingList(view: View, step: Step) {
   if (step.kind !== 'swipe' && !(step.kind === 'tap' && 'point' in step)) return;

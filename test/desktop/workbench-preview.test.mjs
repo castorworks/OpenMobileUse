@@ -157,7 +157,7 @@ test('Desktop skips the extra refresh only for the displayed, fresh and stable t
   const swipe = { ...frame, blockedReason: 'DEVICE_LOCKED', screenState: { power: 'awake', lock: 'swipe' } };
   assert.equal(check({ status: 'needs_review', reason: 'DEVICE_LOCKED', result: { frame: swipe } }, swipe), 0);
   assert.equal(check({ status: 'needs_review', result: { frame, replyRequested: true } }), 0);
-  assert.equal(check({ mode: 'script' }), 1);
+  assert.equal(check({ mode: 'agent' }), 1);
   assert.equal(check({ status: 'failed' }), 1);
   assert.equal(check({ result: { captureError: 'SCREENSHOT_UNAVAILABLE' } }), 1);
   assert.equal(check({ result: { frame: { ...frame, stable: false } } }), 1);

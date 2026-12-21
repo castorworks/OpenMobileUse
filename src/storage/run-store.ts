@@ -5,7 +5,7 @@ export interface RunData {
   db: DatabaseSync;
   transaction<T>(work: () => T): T;
 }
-export const kinds = ['capture', 'diagnose', 'step', 'script', 'chat', 'agent'] as const;
+export const kinds = ['capture', 'diagnose', 'step', 'chat', 'agent'] as const;
 export type RunKind = typeof kinds[number];
 export type RunStatus = 'queued' | 'starting' | 'running' | 'cancelling' |
   'succeeded' | 'needs_review' | 'failed' | 'cancelled';
@@ -35,16 +35,17 @@ export type RunRow = {
 };
 type EventType = 'run.status' | 'run.progress' | 'step.result' | 'message.completed' | 'artifact.available';
 type RunEvent = { sequence: number; type: EventType; at: string; data: Record<string, unknown> };
-export type ArtifactKind = 'screenshot' | 'layout' | 'recording' | 'report';
+export const artifactKinds = ['screenshot', 'layout', 'report'] as const;
+export type ArtifactKind = typeof artifactKinds[number];
 export type MediaType = 'image/png' | 'application/json' | 'application/xml';
 export type Artifact = {
   id: string; kind: ArtifactKind; mediaType: MediaType; url: string; createdAt: string;
-  expiresAt?: string; observationId?: string; observedAt?: string; partial?: boolean;
+  expiresAt?: string; observationId?: string; observedAt?: string;
 };
 
 export type RunFilter = HistoryFilter & {
   status?: string;
-  view?: 'scripts' | 'workbench';
+  view?: 'workbench';
   activeOnly?: boolean;
 };
 
@@ -53,9 +54,6 @@ function json<T>(value: string): T {
 }
 
 export class RunStore {
-  // Inline skill bodies and expanded parameter values never enter the
-  // persistent request/job columns. Only live jobs need their execution plan.
-  readonly inlineSkills = new Map<string, unknown>();
   readonly manualInputs = new Map<string, unknown>();
   private readonly manualReceipts = new Map<string, Record<string, unknown>>();
   private readonly db: DatabaseSync;
@@ -97,10 +95,6 @@ export class RunStore {
       CREATE TABLE IF NOT EXISTS service_events (
         runId TEXT NOT NULL REFERENCES service_runs(id), sequence INTEGER NOT NULL, type TEXT NOT NULL,
         at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (runId, sequence)
-      );
-      CREATE TABLE IF NOT EXISTS service_confirmed_steps (
-        runId TEXT NOT NULL REFERENCES service_runs(id), sequence INTEGER NOT NULL, body TEXT NOT NULL,
-        PRIMARY KEY (runId, sequence)
       );
       CREATE TABLE IF NOT EXISTS service_artifacts (
         runId TEXT NOT NULL REFERENCES service_runs(id), id TEXT NOT NULL, metadata TEXT NOT NULL,
@@ -145,16 +139,19 @@ export class RunStore {
   }
 
   getRunOwner(id: string): string | undefined {
-    const value = this.db.prepare('SELECT owner FROM service_runs WHERE id = ?').get(id)?.owner;
+    const value = this.db.prepare('SELECT owner FROM service_runs WHERE id = ? AND kind IN (SELECT value FROM json_each(?))')
+      .get(id, JSON.stringify(kinds))?.owner;
     return typeof value === 'string' ? value : undefined;
   }
 
   getRun(id: string) {
     const row = this.runRow(id);
+    if (!kinds.includes(row.kind)) throw new ServiceError(404, 'UNKNOWN_RUN');
     const result = row.result ? json<Record<string, unknown>>(row.result) : undefined;
     if (result) Object.assign(result, this.manualReceipts.get(id));
     const artifacts = this.db.prepare('SELECT metadata FROM service_artifacts WHERE runId = ? ORDER BY rowid')
-      .all(id).map((item) => json<Artifact>(String(item.metadata)));
+      .all(id).map((item) => json<Artifact>(String(item.metadata)))
+      .filter(item => artifactKinds.includes(item.kind));
     return {
       ...this.summary(row),
       result,
@@ -171,8 +168,8 @@ export class RunStore {
   listRuns(filter: RunFilter = {}) {
     const query = new HistoryQuery(filter, 'runs');
     if (filter.status) query.add('status=?', filter.status);
-    if (filter.view === 'scripts') query.add("kind IN ('script','agent')");
-    if (filter.view === 'workbench') query.add("kind IN ('script','agent','chat')");
+    if (filter.view === 'workbench') query.add("kind IN ('agent','chat')");
+    else query.add('kind IN (SELECT value FROM json_each(?))', JSON.stringify(kinds));
     if (filter.activeOnly) query.add(`status IN ${active}`);
     return this.db.prepare(`
       SELECT id,deviceId,kind,status,title,createdAt,startedAt,deadlineAt,finishedAt,cancelRequestedAt,
@@ -188,8 +185,9 @@ export class RunStore {
       throw new ServiceError(410, 'EVENT_CURSOR_EXPIRED');
     const page = this.db.prepare(`
       SELECT sequence,type,at,data FROM service_events WHERE runId = ? AND sequence > ?
+        AND (type != 'artifact.available' OR json_extract(data,'$.kind') IN (SELECT value FROM json_each(?)))
       ORDER BY sequence LIMIT ?
-    `).all(id, after, limit + 1);
+    `).all(id, after, JSON.stringify(artifactKinds), limit + 1);
     const items: RunEvent[] = page.slice(0, limit).map((item) => ({
       sequence: Number(item.sequence), type: item.type as EventType,
       at: String(item.at), data: json<Record<string, unknown>>(String(item.data)),
@@ -226,12 +224,19 @@ export class RunStore {
     });
   }
 
-  // The caller includes the recording and conversation in the same transaction.
+  // Finish the conversation in the same transaction as its run.
   finishInTransaction(id: string, result: RunResult, publish: (final: RunResult) => void) {
     const row = this.db.prepare('SELECT status,cancelRequestedAt FROM service_runs WHERE id=?').get(id);
     if (!row || terminal(row.status as RunStatus)) return false;
     if (row.cancelRequestedAt && result.status !== 'failed')
       result = { ...result, status: 'cancelled', reason: 'CANCELLED' };
+    // Closing the driver can fail or receive a cancellation after the chat
+    // has already prepared a timeout result. Keep the answer for review.
+    if (result.result?.autoContinuable && (row.cancelRequestedAt || result.status === 'cancelled' || result.cleanupError)) {
+      const chat = { ...result.result };
+      delete chat.autoContinuable;
+      result = { ...result, result: chat };
+    }
     // The authoring window owns the only draft. Never archive typed values
     // or sampled image patches with the run, even when the window disconnects.
     const { skillStep, skillList, skillLaunch, ...receipt } = result.result ?? {};
@@ -243,7 +248,6 @@ export class RunStore {
     if (!changed) return false;
     publish(result);
     this.event(id, 'run.status', { status: result.status, reason: result.reason });
-    this.inlineSkills.delete(id);
     this.manualInputs.delete(id);
     if (skillStep && result.status === 'succeeded') {
       this.manualReceipts.set(id, { skillStep, skillList, skillLaunch });

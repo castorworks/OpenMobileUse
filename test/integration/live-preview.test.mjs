@@ -68,7 +68,8 @@ async function service(t, platform = 'android') {
     else process.env.OMU_STATE_DIR = previous;
     await rm(directory, { recursive: true, force: true, maxRetries: 4 });
   });
-  return { data, api, client, id, target, drivers, started, stopped, path: '/api/devices/' + id + '/preview' };
+  const preferences = { clientConfig: () => ({ baseURL: server.url, token, stateDirectory: directory }) };
+  return { data, api, client, preferences, id, target, drivers, started, stopped, path: '/api/devices/' + id + '/preview' };
 }
 
 async function until(done) {
@@ -568,6 +569,25 @@ test('A capture and consecutive live steps reuse one Appium session with fresh d
   assert.deepEqual(events, ['open 1', 'close 1']);
 });
 
+test('an Android visual diagnosis keeps the same viewer ready for guarded taps', async t => {
+  const { id, phone, connect, run, events, owners } = await appiumPreview(t);
+  const stream = await connect();
+  const first = await stream.next();
+  phone.view.visualFallback = { fingerprint: 'image' };
+  const diagnostic = await run({ deviceId: id, kind: 'diagnose', input: {} });
+  assert.equal(diagnostic.result.visualFallback, true);
+  assert.deepEqual(owners(), [[diagnostic.id, 'session-1']]);
+  const tapped = await run(liveStep(id, first));
+  assert.equal(tapped.result.visualFallback, true);
+  assert.deepEqual(events, ['open 1']);
+  delete phone.view.visualFallback;
+  const normal = await run(liveStep(id, await stream.next(), swipe));
+  assert.equal(normal.result.visualFallback, undefined);
+  assert.deepEqual(phone.actions, ['tap', 'swipe']);
+  await stream.close();
+  await until(() => owners().length === 0);
+});
+
 test('A diagnostic releases the warm iPhone session before opening its own while video continues', async t => {
   const { id, connect, run, events, stopped, owners } = await appiumPreview(t, 'ios');
   const stream = await connect();
@@ -596,7 +616,7 @@ test('A failed idle close keeps the recovery descriptor and prevents a second Ap
   assert.deepEqual(events, ['open 1', 'close 1']);
 });
 
-test('A queued script cannot reopen Appium if the idle session fails to close while waiting for a lock', async t => {
+test('A queued step cannot reopen Appium if the idle session fails to close while waiting for a lock', async t => {
   const { withDevice } = await import('../../dist/devices/session.js');
   const { api, id, target, drivers, phone, connect, run, events, owners } = await appiumPreview(t);
   const stream = await connect();
@@ -608,17 +628,17 @@ test('A queued script cannot reopen Appium if the idle session fails to close wh
     return discover(platform);
   };
   const queued = await withDevice(target, randomUUID(), async () => {
-    const script = await api.submitRun({
-      deviceId: id, kind: 'script', onBusy: 'queue', startWithinMs: 5000, input: { script: { steps: [swipe] } },
+    const pending = await api.submitRun({
+      deviceId: id, kind: 'step', onBusy: 'queue', startWithinMs: 5000, input: { step: { action: 'goHome' } },
     });
     // Let the worker finish its initial checks and block on the external lock.
     await until(() => scanned);
-    assert.equal((await api.json('/api/runs/' + script.id)).status, 'queued');
+    assert.equal((await api.json('/api/runs/' + pending.id)).status, 'queued');
     phone.beforeClose = () => { throw Error('APPIUM_DISCONNECTED'); };
     await stream.close();
     await until(() => events.includes('close 1'));
     assert.equal((await api.json('/api/devices/' + id)).errorCode, 'DEVICE_SESSION_CLOSE_FAILED');
-    return script;
+    return pending;
   });
   const result = await api.waitRun(queued.id, { intervalMs: 10 });
   assert.equal(result.status, 'failed');
@@ -643,6 +663,7 @@ async function nativePreview(t, platform = 'android') {
     const emit = frame => next.resolve(frame);
     const stop = () => emit();
     const send = ({ phase, x, y }) => {
+      if (phase === 'down') phone.lastDown = performance.now();
       touches.push({ phase, x, y });
       if (phone.disconnected) throw Error('SOCKET_CLOSED');
       if (phase === 'up' || phase === 'cancel') return phone.pendingRelease;
@@ -651,7 +672,7 @@ async function nativePreview(t, platform = 'android') {
     started.push(source);
     signal.addEventListener('abort', stop, { once: true });
     try {
-      bind?.(send);
+      bind?.(send, phone.clipboard);
       for (let frame = images ? png : key; !signal.aborted; frame = await next.promise) {
         next = Promise.withResolvers();
         yield frame;
@@ -662,12 +683,13 @@ async function nativePreview(t, platform = 'android') {
       stopped.push(device);
     }
   };
-  async function connect(user = api, optIn = true, images = false) {
+  async function connect(user = api, optIn = true, images = false, clipboard = false) {
     const capabilities = [];
     const response = await user.request(path + (images ? '?images=true' : ''), {
-      headers: { Accept: previewMediaType, ...(optIn && { 'X-OMU-Touch': '1' }) },
+      headers: { Accept: previewMediaType, ...(optIn && { 'X-OMU-Touch': '1' }),
+        ...(clipboard && { 'X-OMU-Clipboard': '1' }) },
     });
-    const frames = readPreview(response, () => {}, ready => capabilities.push(ready));
+    const frames = readPreview(response, () => {}, (ready, clipboard) => capabilities.push(clipboard ? 'clipboard' : ready));
     assert.deepEqual((await frames.next()).value, images ? png : key);
     const source = started.at(-1);
     const reference = { ...displayed, id: response.headers.get('X-OMU-Preview') };
@@ -677,6 +699,9 @@ async function nativePreview(t, platform = 'android') {
       event(phase, fields = {}) {
         if (phase === 'down') gestureId = randomUUID();
         return { ...reference, gestureId, phase, sequence: ++sequence, x: tap.x, y: tap.y, ...fields };
+      },
+      clipboard(action, text) {
+        return { ...reference, sequence: ++sequence, action, ...(text !== undefined && { text }) };
       },
       async next(frame = delta) {
         source.emit(frame);
@@ -694,7 +719,320 @@ async function nativePreview(t, platform = 'android') {
   return { ...env, connect, post, touches };
 }
 
+async function clipboardPreview(t) {
+  const env = await nativePreview(t);
+  const { phone, api, path } = env;
+  env.drivers.screenState = async () => ({ lock: 'unlocked', power: 'awake' });
+  const commands = [];
+  phone.selection = '手机上的文字 📋';
+  phone.clipboard = async command => {
+    commands.push(command);
+    if (command.action === 'copy') return phone.selection;
+  };
+  const send = (body, user = api) => user.json(path + '/clipboard', { method: 'POST', body });
+  return { ...env, commands, send };
+}
+
+test('Android clipboard requires both permissions and shares the open viewer and touch sequence', async t => {
+  const { api, data, client, id, connect, post, phone, send, commands } = await clipboardPreview(t);
+  const permissions = [...controlScopes, 'devices:clipboard'];
+  const token = scopes => client(data.issueToken('viewer', scopes, [id]).token);
+  const controlOnly = token(controlScopes);
+  const restricted = await connect(controlOnly, true, false, true);
+  assert.deepEqual(restricted.capabilities, [true]);
+  await assert.rejects(send(restricted.clipboard('copy'), controlOnly), { status: 403 });
+  await restricted.close();
+  const viewer = token(permissions);
+  const stream = await connect(viewer);
+  assert.deepEqual(stream.capabilities, [true]); // Client opted in to touch notifications only.
+  const copy = stream.clipboard('copy');
+  for (const excluded of permissions) {
+    await assert.rejects(send(copy, token(permissions.filter(p => p !== excluded))), { status: 403 });
+  }
+  const stale = { code: 'STALE_OBSERVATION' };
+  await assert.rejects(send(copy, token(permissions)), stale);
+  await assert.rejects(send({ ...copy, frame: 2 }, viewer), stale);
+  assert.deepEqual(commands, []);
+  assert.deepEqual(await send(copy, viewer), { text: phone.selection });
+  await assert.rejects(send(copy, viewer), stale);
+  await assert.rejects(post(stream.event('down', { sequence: copy.sequence }), viewer), stale);
+  await post(stream.event('down'), viewer);
+  const release = stream.event('up');
+  await post(release, viewer);
+  const text = '  中文\n🙂\t ';
+  const paste = stream.clipboard('paste', text);
+  await assert.rejects(send({ ...paste, sequence: release.sequence }, viewer), stale);
+  assert.deepEqual(await send(paste, viewer), {});
+  await stream.next(png);
+  await assert.rejects(send(stream.clipboard('copy'), viewer), { status: 409 });
+  await stream.close();
+  await assert.rejects(send(stream.clipboard('copy'), viewer), stale);
+  assert.deepEqual(commands, [{ action: 'copy' }, { action: 'paste', text }]);
+  assert.deepEqual((await api.json('/api/runs')).items, []);
+  assert.deepEqual(await readdir(data.artifactDir), []);
+  assert.equal(phone.opened, 0);
+});
+
+test('Clipboard rejects malformed commands and oversized UTF-8 text before dispatch', async t => {
+  const { connect, send, commands } = await clipboardPreview(t);
+  const stream = await connect();
+  for (const body of [stream.clipboard('cut'), stream.clipboard('copy', 'extra'), stream.clipboard('paste'),
+    stream.clipboard('paste', 42), { ...stream.clipboard('copy'), sequence: 0 }]) {
+    await assert.rejects(send(body), { status: 400 });
+  }
+  const text = '中'.repeat(87376) + 'ab'; // 262130 UTF-8 bytes
+  await assert.rejects(send(stream.clipboard('paste', text + '!')), { code: 'CLIPBOARD_TOO_LARGE' });
+  assert.deepEqual(commands, []);
+  assert.deepEqual(await send(stream.clipboard('paste', text)), {});
+  assert.equal(commands.length, 1);
+  assert.equal(commands[0].text, text);
+  await stream.close();
+});
+
+test('Clipboard respects the lock screen, active gestures, runs and pending action review', async t => {
+  const { api, id, phone, drivers, connect, post, send, commands } = await clipboardPreview(t);
+  const stream = await connect();
+  drivers.screenState = async () => ({ lock: 'authentication', power: 'awake' });
+  await assert.rejects(send(stream.clipboard('copy')), { code: 'DEVICE_AUTH_REQUIRED' });
+  await assert.rejects(send(stream.clipboard('paste', 'locked')), { code: 'DEVICE_AUTH_REQUIRED' });
+  drivers.screenState = async () => ({ lock: 'unknown', power: 'awake' });
+  await assert.rejects(send(stream.clipboard('copy')), { code: 'CLIPBOARD_UNAVAILABLE' });
+  drivers.screenState = async () => ({ lock: 'unlocked', power: 'asleep' });
+  await assert.rejects(send(stream.clipboard('paste', 'asleep')), { code: 'DEVICE_LOCKED' });
+  assert.deepEqual(commands, []);
+  drivers.screenState = async () => ({ lock: 'unlocked', power: 'awake' });
+  const busy = { code: 'DEVICE_BUSY' };
+  const gate = Promise.withResolvers();
+  phone.selection = gate.promise;
+  const copying = send(stream.clipboard('copy'));
+  try {
+    await until(() => commands.length === 1);
+    await assert.rejects(post(stream.event('down')), busy);
+    await assert.rejects(send(stream.clipboard('paste', 'busy')), busy);
+    await assert.rejects(api.submitRun({ deviceId: id, kind: 'capture', input: {} }), busy);
+  } finally {
+    gate.resolve('done');
+    await copying;
+  }
+  await post(stream.event('down'));
+  await assert.rejects(send(stream.clipboard('copy')), busy);
+  phone.disconnected = true;
+  await assert.rejects(post(stream.event('up')), { code: 'ACTION_OUTCOME_UNKNOWN' });
+  await assert.rejects(send(stream.clipboard('paste', 'blocked')), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+  assert.deepEqual(commands, [{ action: 'copy' }]);
+  await stream.close();
+});
+
+test('Workbench transfers text only for the focused live stream and keeps ordinary transfers out of renderer messages', async t => {
+  const { api, id, phone, commands } = await clipboardPreview(t);
+  const sent = [], writes = [];
+  const bench = new Workbench(event => sent.push(event), { api, preferences: {} });
+  t.after(() => bench.shutdown());
+  bench.livePreview(id, 'selected', false);
+  await until(() => sent.length === 2);
+  assert.deepEqual(sent[0], { type: 'livePreview', device: id, streamId: 'selected', nativeTouch: true, clipboard: true, keyboard: true });
+  bench.live.ack('selected');
+  const text = 'From desktop\n第二行 👋';
+  let focused = true, reads = 0;
+  const host = {
+    isFocused: () => focused,
+    async readText() { reads++; return text; },
+    async writeText(value) { writes.push(value); },
+  };
+  const send = async (action, stream = 'selected') => bench.liveClipboard(id, stream, { ...displayed, action }, host);
+  await assert.rejects(send('paste', 'old'), /STALE_OBSERVATION/);
+  focused = false;
+  await assert.rejects(send('paste'));
+  assert.equal(reads, 0);
+  assert.deepEqual(commands, []);
+  focused = true;
+  assert.equal(await send('paste'), undefined);
+  assert.equal(reads, 1);
+  const gestureId = randomUUID();
+  for (const phase of ['down', 'up']) {
+    await bench.liveTouch(id, 'selected', { ...displayed, gestureId, phase, x: tap.x, y: tap.y });
+  }
+  assert.equal(await send('copy'), undefined);
+  assert.deepEqual(commands, [{ action: 'paste', text }, { action: 'copy' }]);
+  assert.deepEqual(writes, [phone.selection]);
+  const gate = Promise.withResolvers();
+  phone.selection = gate.promise;
+  const late = assert.rejects(send('copy'));
+  try {
+    await until(() => commands.length === 3);
+    focused = false;
+  } finally { gate.resolve('late reply'); }
+  await late;
+  assert.equal(writes.length, 1);
+  assert.equal(sent.length, 2);
+});
+
+test('Only a successful, still focused skill paste returns the exact dispatched text to the recorder', async t => {
+  const { api, id, phone, drivers, commands } = await clipboardPreview(t);
+  const sent = [], writes = [];
+  const bench = new Workbench(event => sent.push(event), { api, preferences: {} });
+  t.after(() => bench.shutdown());
+  const text = '  多行\n粘贴 👋 ';
+  let clipboard = text, reads = 0, focused = true, blurOnDispatch = false;
+  const transfer = phone.clipboard;
+  phone.clipboard = async command => {
+    clipboard = 'changed after dispatch';
+    if (blurOnDispatch) focused = false;
+    return transfer(command);
+  };
+  bench.livePreview(id, 'skill', false);
+  await until(() => sent.length === 2);
+  bench.live.ack('skill');
+  const host = {
+    isFocused: () => focused,
+    async readText() { reads++; return clipboard; },
+    async writeText(value) { writes.push(value); },
+  };
+  const send = (action, recordSkill = true) =>
+    bench.liveClipboard(id, 'skill', { ...displayed, action, recordSkill }, host);
+  assert.deepEqual(await send('paste'), { text });
+  assert.equal(reads, 1);
+  assert.deepEqual(commands, [{ action: 'paste', text }]);
+  assert.equal(await send('copy'), undefined);
+  assert.deepEqual(writes, [phone.selection]);
+  assert.equal(await send('paste', 'true'), undefined);
+  blurOnDispatch = true;
+  await assert.rejects(send('paste'), /CLIPBOARD_UNAVAILABLE/);
+  assert.equal(commands.length, 4);
+  focused = true;
+  drivers.screenState = async () => ({ lock: 'authentication', power: 'awake' });
+  await assert.rejects(send('paste'), /DEVICE_AUTH_REQUIRED/);
+  assert.equal(commands.length, 4);
+  assert.equal(sent.length, 2);
+  assert.deepEqual((await api.json('/api/runs')).items, []);
+});
+
+test('Direct keyboard commands share the live lock and reach the phone without a run or desktop clipboard access', async t => {
+  const { api, id, commands, drivers, path, connect } = await clipboardPreview(t);
+  const stream = await connect();
+  const post = body => api.json(path + '/keyboard', { method: 'POST', body });
+  for (const body of [stream.clipboard('copy'), stream.clipboard('type'), { ...stream.clipboard('key'), key: 'Power' },
+    { ...stream.clipboard('type', 'abc'), key: 'Enter' }]) {
+    await assert.rejects(post(body), { status: 400 });
+  }
+  await assert.rejects(post(stream.clipboard('type', 'a\nb')), { code: 'INVALID_INPUT_TEXT' });
+  await assert.rejects(post(stream.clipboard('type', '中'.repeat(101))), { code: 'INVALID_INPUT_TEXT' });
+  await stream.close();
+  const sent = [];
+  const bench = new Workbench(event => sent.push(event), { api, preferences: {} });
+  t.after(() => bench.shutdown());
+  bench.livePreview(id, 'typing', false);
+  await until(() => sent.length === 2);
+  bench.live.ack('typing');
+  const host = { isFocused: () => true };
+  const send = input => bench.liveKeyboard(id, 'typing', { ...displayed, ...input }, host);
+  await assert.rejects(send({ action: 'copy' }), /INVALID_PARAMETER/);
+  await send({ action: 'type', text: 'Abc' });
+  await send({ action: 'key', key: 'Backspace' });
+  await send({ action: 'type', text: '北京' });
+  drivers.screenState = async () => ({ lock: 'authentication', power: 'awake' });
+  await assert.rejects(send({ action: 'key', key: 'Enter' }), /DEVICE_AUTH_REQUIRED/);
+  assert.deepEqual(commands, [
+    { action: 'type', text: 'Abc' }, { action: 'key', key: 'Backspace' }, { action: 'type', text: '北京' },
+  ]);
+  assert.deepEqual((await api.json('/api/runs')).items, []);
+});
+
+test('Workbench awaits Electron clipboard operations and rechecks the target after each read', async t => {
+  const { api, id, commands } = await clipboardPreview(t);
+  const sent = [];
+  const bench = new Workbench(event => sent.push(event), { api, preferences: {} });
+  t.after(() => bench.shutdown());
+  bench.livePreview(id, 'selected', false);
+  await until(() => sent.length === 2);
+  bench.live.ack('selected');
+  let focused = true;
+  const host = {
+    isFocused: () => focused,
+    async readText() { throw Error('read denied'); },
+    async writeText() { throw Error('write denied'); },
+  };
+  const send = action => bench.liveClipboard(id, 'selected', { ...displayed, action }, host);
+  await assert.rejects(send('paste'), /CLIPBOARD_UNAVAILABLE/);
+  await assert.rejects(send('copy'), /CLIPBOARD_UNAVAILABLE/);
+  host.readText = async () => '';
+  await assert.rejects(send('paste'), /CLIPBOARD_EMPTY/);
+  host.readText = async () => '界'.repeat(90000);
+  await assert.rejects(send('paste'), /CLIPBOARD_TOO_LARGE/);
+
+  const unfocused = Promise.withResolvers();
+  host.readText = () => unfocused.promise;
+  const lostFocus = assert.rejects(send('paste'), /CLIPBOARD_UNAVAILABLE/);
+  focused = false;
+  unfocused.resolve('background window');
+  await lostFocus;
+
+  focused = true;
+  const reading = Promise.withResolvers();
+  host.readText = () => reading.promise;
+  const rejectedClick = bench.liveTouch(id, 'selected', {
+    ...displayed, gestureId: randomUUID(), phase: 'down', x: -1, y: 0.2,
+  });
+  const wrongField = assert.rejects(send('paste'), /STALE_OBSERVATION/);
+  await assert.rejects(rejectedClick, /INVALID_REQUEST/);
+  reading.resolve('wrong field');
+  await wrongField;
+
+  const disconnected = Promise.withResolvers();
+  host.readText = () => disconnected.promise;
+  const stale = assert.rejects(send('paste'), /STALE_OBSERVATION/);
+  await bench.live.stop();
+  disconnected.resolve('closed stream');
+  await stale;
+  assert.deepEqual(commands, [{ action: 'copy' }]);
+});
+
 for (const platform of ['android', 'harmony']) {
+  test('native skill input on ' + platform + ' never waits for context or generates a step run', async t => {
+    const { api, preferences, id, drivers, phone, touches } = await nativePreview(t, platform);
+    const sent = [];
+    const bench = new Workbench(event => sent.push(event), { preferences });
+    t.after(() => bench.shutdown());
+    bench.livePreview(id, 'skill', false);
+    await until(() => sent.length === 2);
+    bench.live.ack('skill');
+    const gesture = () => {
+      const gestureId = randomUUID();
+      return phase => bench.liveTouch(id, 'skill', {
+        ...displayed, gestureId, phase, x: tap.x, y: tap.y, recordSkill: phase === 'down',
+      });
+    };
+    let samples = 0;
+    const pending = Promise.withResolvers();
+    drivers.touchView = async () => { samples++; return pending.promise; };
+    try {
+      const first = gesture();
+      await first('down');
+      await until(() => samples === 1);
+      assert.deepEqual(await first('up'), {});
+      const latencies = [];
+      for (let i = 0; i < 15; i++) {
+        const touch = gesture();
+        const start = performance.now();
+        await Promise.all([touch('down'), touch('up')]);
+        latencies.push(phone.lastDown - start);
+      }
+      latencies.sort((a, b) => a - b);
+      t.diagnostic('Workbench to simulated touch socket over local HTTP, median ' + latencies[7].toFixed(1) + ' ms');
+      assert.equal(samples, 1);
+      assert.deepEqual(touches.map(item => item.phase), Array(16).fill(['down', 'up']).flat());
+    } finally { pending.resolve(phone.view); }
+    const next = gesture();
+    drivers.touchView = async () => { samples++; return phone.view; };
+    await next('down');
+    await until(() => samples === 2);
+    const result = await next('up');
+    assert.deepEqual(result.skillContext, { inApp: phone.view.app,
+      screen: { width: 1080, height: 1920, rotation: 0, anchors: [] } });
+    assert.equal(phone.opened, 0);
+    assert.deepEqual((await api.json('/api/runs')).items, []);
+  });
+
   test('Workbench streams native taps and moves and records each completed gesture once on ' + platform, async t => {
     const { api, id, phone, touches, stopped } = await nativePreview(t, platform);
     const sent = [];
@@ -743,8 +1081,8 @@ for (const platform of ['android', 'harmony']) {
     await touch('cancel');
     assert.equal(touches.at(-1).phase, 'cancel');
     const recording = await api.json(path + '/recording');
-    const { compileScript } = await import('../../dist/automation/runner.js');
-    await compileScript(recording, platform);
+    const { guideRequest } = await import('../../dist/guides/evidence.js');
+    assert.equal(guideRequest('Learn gestures', recording).recording.platform, platform);
     const { steps } = recording;
     const { durationMs } = steps[1];
     assert.ok(Number.isInteger(durationMs) && durationMs > 0 && durationMs <= 10000);

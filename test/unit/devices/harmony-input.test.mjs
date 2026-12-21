@@ -6,11 +6,10 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { screenControls } from '../../../dist/ai/conversation/perception.js';
 import { conversationTools } from '../../../dist/ai/conversation/tools.js';
-import { compileScript, executeRound } from '../../../dist/automation/runner.js';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
 import { pending, withDevice } from '../../../dist/devices/session.js';
 import { hasWrittenValue, resolveControl, screenAvailable } from '../../../dist/execution/step-model.js';
-import { searchForm } from '../../../dist/features/search/verified-search.js';
+import { executeVerifiedSearch, searchForm } from '../../../dist/features/search/verified-search.js';
 import { harmonyView, layoutTree } from '../../../dist/perception/layout/native.js';
 
 const previousDir = process.env.OMU_STATE_DIR;
@@ -277,10 +276,8 @@ test('an unrelated or renumbered field before clearing cannot receive even the f
   }
 });
 
-test('a recorded verified search can submit once after an ArkUI editor is renumbered', async () => {
+test('a verified search can submit once after an ArkUI editor is renumbered', async () => {
   const target = { platform: 'harmony', id: randomUUID() };
-  const steps = [{ action: 'verifiedSearch', query: '羊肉粉', firstResult: false, inApp: 'example.reviews' }];
-  const script = await compileScript({ platform: 'harmony', steps }, 'harmony');
   const commands = [];
   await withDevice(target, randomUUID(), async dispatch => {
     const phone = new Harmony(target.id, dispatch);
@@ -297,8 +294,9 @@ test('a recorded verified search can submit once after an ArkUI editor is renumb
     phone.screen.getLockState = async () => ({ power: 'awake', lock: 'unlocked' });
     phone.isLocked = async () => false;
     phone.shell = async (...args) => { commands.push(args); return 'No Error'; };
-    const result = await executeRound(phone, 'harmony:test', { script }, AbortSignal.timeout(5000));
-    assert.equal(result.status, 'succeeded', result.reason);
+    const result = await executeVerifiedSearch(phone, 'harmony:test', await phone.snapshot(),
+      { query: '羊肉粉', firstResult: false }, AbortSignal.timeout(5000));
+    assert.deepEqual(result, { query: '羊肉粉' });
   });
   assert.deepEqual(commands, [selectAll, deleteSelection, typeQueryChinese, ['uitest', 'uiInput', 'click', '1064', '186']]);
   assert.deepEqual(pending(target), []);

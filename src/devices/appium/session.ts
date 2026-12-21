@@ -1,5 +1,6 @@
 import { pointInView, type Step, type View } from '../../execution/step-model.js';
 import { motionPoints, type Motion } from '../gestures.js';
+import type { AndroidHierarchy } from '../android/visual.js';
 import { ActionRejected, type Dispatch } from '../session.js';
 import { appiumEndpoint, AppiumError, elementKey, lostElement, observed, request, type Locator } from './protocol.js';
 
@@ -13,6 +14,7 @@ export type DeviceProbes = {
 };
 
 export type WebDriverOptions = {
+  androidHierarchy?: AndroidHierarchy;
   endpoint?: string;
   systemPort?: number;
   wdaLocalPort?: number;
