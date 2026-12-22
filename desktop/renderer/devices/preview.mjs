@@ -100,7 +100,8 @@ export function createPreview(ui, { renderFrame, render, status }) {
       return result.frame;
     } catch (error) {
       markFrame(id, null);
-      state(id).diagnostic = { controllable: false };
+      // A moving image invalidates the preview without failing device diagnostics.
+      if (error.message !== 'STALE_OBSERVATION') state(id).diagnostic = { controllable: false };
       throw error;
     }
   }

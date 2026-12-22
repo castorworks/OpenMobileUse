@@ -67,6 +67,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
 
   function act(step) {
     const stream = current(), id = stream.device;
+    const format = stream.format;
     if (step.action === 'back' && ui.devices.find(item => item.id === id)?.platform === 'ios') {
       message(id, () => t('liveIosBack'), 'info');
       return;
@@ -88,6 +89,10 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
         }
       } catch (error) {
         if (review(id, s, error.message)) return;
+        if (error.message === 'STALE_OBSERVATION' && current() === stream && stream.format !== format) {
+          message(id, () => t('livePreviewChanged'), 'warning');
+          return;
+        }
         if (error.message === 'LIVE_CONTROL_UNAVAILABLE') stream.controlsUnavailable = true;
         applyBlockedStatus(s, error.message);
         throw error;

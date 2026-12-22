@@ -511,6 +511,39 @@ test('Lock state can be rechecked, stale gestures are not replayed and older ser
     assert.equal($('live-toggle').disabled, false);
   });
 
+test('Switching from Harmony screenshots to video keeps the display size and never replays a rejected swipe', async context => {
+  const { ui, $, canvas, click, frame, size, phases } = nativeDesktop(context);
+  ui.devices[0].platform = 'harmony';
+  const pending = Promise.withResolvers(), steps = [];
+  ui.api.liveAction = async (_, __, step) => {
+    steps.push(step);
+    return pending.promise;
+  };
+  await frame({ ...image, format: 'png' });
+  const original = { ...canvas.style };
+  const swipe = click({ clientX: 85 }, { clientX: 195 });
+  size.displayWidth = 300;
+  size.displayHeight = 600;
+  await frame(key);
+  await frame({ nativeTouch: true });
+  $('phone-tools').scrollTop = 60;
+  pending.reject(Error('STALE_OBSERVATION'));
+  await swipe;
+  assert.deepEqual(canvas.style, original);
+  assert.equal($('geometry').textContent, '300 × 600');
+  assert.equal($('notice').textContent, t('livePreviewChanged'));
+  assert.equal($('notice').dataset.tone, 'warning');
+  assert.equal($('phone-tools').scrollTop, 0);
+  $('phone-tools').scrollTop = 30;
+  createStatus(ui).renderNotice();
+  assert.equal($('phone-tools').scrollTop, 30);
+  assert.deepEqual(steps.map(step => step.action), ['swipe']);
+  assert.deepEqual(phases(), []);
+  await click();
+  assert.deepEqual(phases(), ['down', 'up']);
+  assert.equal($('notice').hidden, true);
+});
+
 test('An unknown live action outcome pauses for verification without retrying the gesture', async context => {
   let count = 0;
   const { click, frame, $, calls, ui } = desktop(context, {

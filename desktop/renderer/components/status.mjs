@@ -32,6 +32,7 @@ export function createStatus(ui) {
     const count = ui.selected ? s.pendingActions.length : 0;
     const pending = count ? withDetail(counted('pendingActions', count), t('reviewHint')) : '';
     const note = ui.selected ? describe(s.watchError) || resolveText(s.notice) || pending : '';
+    if (note && ($('notice').hidden || $('notice').textContent !== note)) $('phone-tools').scrollTop = 0;
     $('notice').hidden = !note;
     feedback('notice', note, (s.watchError ? 'warning' : s.notice ? s.noticeTone : count ? 'warning' : 'info') || 'info');
   }

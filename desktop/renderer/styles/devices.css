@@ -5,15 +5,26 @@
   background: var(--surface-panel);
   border-left: 1px solid var(--line);
 }
+.phone-panel > .workspace-head {
+  flex: 0 0 52px;
+}
+.phone-panel > .workspace-head > div {
+  min-width: 0;
+}
 .phone-panel > .workspace-head h2 {
-  font-size: var(--type-section);
+  font-size: clamp(16px, 1.6vw, var(--type-section));
+  white-space: nowrap;
 }
 .phone-panel > .workspace-head .muted {
   margin-top: 2px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
-.phone-panel #notice {
-  max-height: 76px;
-  overflow: auto;
+#diagnose {
+  max-width: 48%;
+  padding: 4px 10px;
+  white-space: normal;
 }
 .viewer {
   display: flex;
@@ -28,6 +39,7 @@
 }
 .viewbar,
 .viewfoot {
+  flex: none;
   min-height: 34px;
   padding: 5px var(--space-3);
   color: var(--text-muted);
@@ -197,21 +209,38 @@
   margin-left: auto;
   white-space: nowrap;
 }
+/* Keep the touch surface fixed while messages, recording options and
+   paused controls change. Only the tools below the viewer can scroll. */
+#phone-tools {
+  flex: 0 0 clamp(108px, 14dvh, 118px);
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 6px;
+  padding: 2px;
+  overflow: auto;
+  overflow-anchor: none;
+  overflow-wrap: anywhere;
+}
+#review-action {
+  white-space: normal;
+}
 .manual {
   display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-card);
-  border: 1px solid var(--line);
-  background: var(--surface);
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
 }
-.manual h2 {
-  font-size: var(--type-body);
+.manual select {
+  min-height: 32px;
+  padding-block: 5px;
 }
-.manual[data-live="true"] {
-  padding: 0 var(--space-1);
-  background: none;
-  border: 0;
+.manual .hint {
+  line-height: 1.45;
+}
+.manual > :is(.actions, .checkbox, .hint) {
+  grid-column: 1 / -1;
 }
 .manual[data-live="true"] > :not(#manual-hint, #manual-record-label) {
   display: none;
@@ -297,7 +326,7 @@
   margin: 0;
 }
 #notice {
-  padding: 8px 11px;
+  padding: 5px 10px;
   border-radius: var(--radius-control);
   background: var(--primary-soft);
   color: var(--on-primary-container);

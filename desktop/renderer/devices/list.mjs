@@ -73,6 +73,8 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
     if (ui.selected && !ui.devices.some((t) => t.id === ui.selected) && !state().active) ui.selected = '';
     const androidDevices = ui.devices.filter((t) => t.platform === 'android');
     if (!ui.androidPreparing) {
+      const unauthorized = androidDevices.filter(device => device.state === 'unauthorized');
+      const offline = androidDevices.filter(device => device.state === 'offline');
       if (ui.androidSetup?.supported && ui.androidSetup.missing.length) {
         setStatus('scan-status', () => t('androidComponentsMissing'));
       } else if (
@@ -85,10 +87,10 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
         !androidDevices.some((t) => t.id === previous.id)
       ) {
         setStatus('scan-status', () => t(previous.connection === 'usb' ? 'usbDeviceLost' : 'networkDeviceLost'));
-      } else if (androidDevices.some((t) => t.state === 'unauthorized')) {
-        setStatus('scan-status', () => t('androidAuthorize'));
-      } else if (androidDevices.some((t) => t.state === 'offline')) {
-        setStatus('scan-status', () => t('androidOffline'));
+      } else if (unauthorized.length) {
+        setStatus('scan-status', () => t('androidAuthorize', { devices: unauthorized.map(device => label(ui, device)) }));
+      } else if (offline.length) {
+        setStatus('scan-status', () => t('androidOffline', { devices: offline.map(device => label(ui, device)) }));
       } else {
         setStatus('scan-status', ui.devices.length ? '' : () => t('noDevices'));
       }

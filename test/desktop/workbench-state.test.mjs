@@ -30,6 +30,34 @@ test('sidebar samples reflect lock changes without authorizing gestures or clear
   assert.equal(preparation(s), undefined);
 });
 
+test('scan notices name affected Android devices while another phone is running', async t => {
+  const page = { documentElement: {}, querySelectorAll: () => [] };
+  t.after(() => translatePage('en', page));
+  const selected = { id: 'android:12345', model: 'VCE_AL00', platform: 'android', available: true, busy: true };
+  const offline = { id: 'android:pixel', model: 'Pixel_7a', platform: 'android', available: false, state: 'offline' };
+  const emulator = { ...offline, id: 'android:emulator-5554', model: 'sdk', connection: 'emulator' };
+  const unauthorized = { ...offline, id: 'android:67890', model: selected.model, state: 'unauthorized' };
+  const other = { ...offline, id: 'harmony:phone', model: 'BRA_AL00', platform: 'harmony' };
+  const note = {};
+  let devices = [selected, offline, emulator, unauthorized, other];
+  const ui = createSession({ async devices() { return { devices }; } }, id => id === 'scan-status' ? note : { dataset: {} });
+  ui.selected = selected.id;
+  const status = createStatus(ui);
+  const list = createDevices(ui, { status, render() {} });
+  await list.scan();
+  assert.equal(note.textContent, 'Unlock VCE_AL00 · 67890 and allow USB debugging.');
+  devices = [selected, offline, emulator, other];
+  await list.scan();
+  assert.match(note.textContent, /^Pixel_7a, Android emulator went offline\./);
+  translatePage('zh-CN', page);
+  status.translateStatus();
+  assert.match(note.textContent, /^Pixel_7a、Android 模拟器 已离线。/);
+  devices = [selected, other];
+  await list.scan();
+  assert.equal(note.textContent, '');
+  assert.equal(ui.selected, selected.id);
+});
+
 test('device polling serializes reads, drops stale results and stops while hidden', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = Object.assign(new EventTarget(), { defaultView: new EventTarget(), hidden: false });
@@ -116,6 +144,21 @@ function desktop(history, runDetails, action, api = {}) {
     load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
   };
 }
+
+test('a stale video refresh clears manual targets without reporting a failed device diagnostic', async () => {
+  const ui = desktop(undefined, undefined, undefined, {
+    async refresh() { throw Error('STALE_OBSERVATION'); },
+  });
+  ui.setDevice({ platform: 'android' });
+  ui.state().chat = { id: 'history', revision: 'etag',
+    turns: [{ status: 'needs_review', reason: 'STALE_OBSERVATION', replyRequested: true }] };
+  ui.show({ observationId: 'old', visualFallback: true });
+  await ui.button('refresh').onclick();
+  assert.equal(ui.state().frame, null);
+  assert.equal(ui.state().diagnostic.controllable, true);
+  assert.equal(ui.canAct(), false);
+  assert.equal(ui.button('chat-resume').disabled, false);
+});
 
 test('a moving carousel frame enables only manual system Back and only while current', async () => {
   const actions = [];
@@ -290,6 +333,7 @@ test('a paused chat can continue without a preview while manual controls still r
     observedAt: new Date(0).toISOString(), observationTtlMs: 1000,
   };
   for (const [reason, frame] of [
+    ['STALE_OBSERVATION', null],
     ['ACTION_NOT_AUTHORIZED', null], ['FINDINGS_INCOMPLETE', expired], ['TIME_BUDGET', null], ['DECISION_BUDGET', { stable: false }],
     ['FINDING_UNVERIFIED', expired], ['DUPLICATE_FINDING', expired],
     ['MODEL_REPLY_TRUNCATED', { ...expired, observationTtlMs: 0 }],

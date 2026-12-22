@@ -39,13 +39,14 @@ async function smoke() {
     modelFromEnv: false, imagesFromEnv: false, contextFromEnv: false, profilesFromEnv: false,
   };
   const modelProfiles = () => [{ id: 'default', allowsImages: service.allowImages }];
+  const solid = shade => nativeImage.createFromBitmap(
+    Buffer.alloc(size.width * size.height * 4, Buffer.from([shade, shade, shade, 255])), size);
   const frame = () => ({
-    image: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    image: solid(40).toDataURL(),
     observedAt: new Date().toISOString(), controls: [], observationId: 'token',
   });
   function sendPicture(shade, format = 'png') {
-    const pixels = Buffer.alloc(size.width * size.height * 4, Buffer.from([shade, shade, shade, 255]));
-    const picture = nativeImage.createFromBitmap(pixels, size);
+    const picture = solid(shade);
     window.webContents.send('omu:live-preview', {
       type: 'livePreview', device: 'phone', streamId: liveId, format,
       data: format === 'png' ? picture.toPNG() : picture.toJPEG(95),
@@ -259,6 +260,12 @@ async function smoke() {
     !$('live-toggle').disabled && $('refresh').hidden &&
     Math.abs($('live-screen').getContext('2d').getImageData(0, 0, 1, 1).data[0] - ${shade}) < 10
   `, () => captures > 0 && acknowledged.length === count);
+  const phoneBounds = () => evaluate(`
+    return [$('canvas'), $('live-screen').hidden ? $('screen') : $('live-screen')].map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [x, y, width, height];
+    });
+  `);
   const gesture = (button, fromX, fromY, toX = fromX, toY = fromY, ctrlKey = false) => evaluate(`
     const canvas = $('live-screen'), rect = canvas.getBoundingClientRect();
     const send = (type, x, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
@@ -290,6 +297,7 @@ async function smoke() {
   connection(undefined, true);
   await check("!$('service-warning').textContent");
   await checkPicture(40, 1);
+  const initialBounds = await phoneBounds();
   const firstLiveId = liveId;
   monitoredScreen = { power: 'awake', lock: 'swipe' };
   await check("$('devices').textContent.includes('Swipe to unlock')");
@@ -307,6 +315,7 @@ async function smoke() {
   await check("!$('awake-global').checked && !$('awake-global').disabled && $('awake-mode').value === 'off'");
   sendPicture(225, 'jpeg');
   await checkPicture(225, 2);
+  assert.deepEqual(await phoneBounds(), initialBounds);
   await check("$('foreground').textContent === 'MJPEG' && $('frame-time').textContent === 'Live'");
   assert.deepEqual(acknowledged, [firstLiveId, firstLiveId]);
   assert.equal(captures, 1);
@@ -315,6 +324,8 @@ async function smoke() {
   assert.equal(liveId, undefined);
   assert.equal(captures, 2);
   await check("$('manual-hint').textContent.includes('DEVICE_LOCKED') && $('back').disabled && !$('refresh').disabled");
+  await check("$('shot').naturalWidth && $('screen').style.width");
+  assert.deepEqual(await phoneBounds(), initialBounds);
   await check("$('prepare-device').hidden");
   await check("!$('scan').disabled");
   await evaluate("$('scan').click()");
@@ -326,9 +337,11 @@ async function smoke() {
   assert.ok(!calls.includes('action'));
   await evaluate("$('prepare-device').click()");
   await check("!$('back').disabled && $('prepare-device').hidden && $('notice').textContent.includes('phone is ready')");
+  assert.ok(await evaluate("return $('input').getBoundingClientRect().bottom <= $('phone-tools').getBoundingClientRect().bottom"));
   assert.equal(calls.filter(name => name === 'action').length, 1);
   await evaluate("$('live-toggle').click()");
   await checkPicture(40, 3);
+  assert.deepEqual(await phoneBounds(), initialBounds);
   assert.notEqual(liveId, firstLiveId);
   assert.equal(acknowledged.at(-1), liveId);
   const resumed = liveId;
@@ -387,16 +400,32 @@ async function smoke() {
   nativeTouch(true, true);
   sendVideo(false);
   await checkPicture(120, 5);
+  assert.deepEqual(await phoneBounds(), initialBounds);
   await check("$('foreground').textContent === 'H.264' && $('manual-hint').textContent.includes('hold or drag')");
   // Each phase must reach the main process before release, even when the
   // down response is still pending. The picture can change under the drag.
   await pointer('pointerdown', 0.2, 0.85);
   await check('true', () => touches.length === 1);
+  // A multi-line status and additional controls must not move the target mid-drag.
+  const overflow = await evaluate(`
+    const tools = $('phone-tools');
+    $('notice').hidden = $('manual-record-label').hidden = $('review-action').hidden = false;
+    $('notice').textContent = '操作目标或前台窗口已变化，请核对当前画面。(STALE_OBSERVATION)'.repeat(4);
+    $('review-action').textContent = 'Review the current screen before continuing';
+    return [tools.scrollHeight > tools.clientHeight, tools.scrollWidth > tools.clientWidth];
+  `);
+  assert.deepEqual(overflow, [true, false]);
+  assert.deepEqual(await phoneBounds(), initialBounds);
   await pointer('pointermove', 0.4, 0.6);
   await check('true', () => touches.length === 2);
   assert.deepEqual(touches.map(item => item.phase), ['down', 'move']);
+  await evaluate(`
+    $('notice').hidden = $('manual-record-label').hidden = $('review-action').hidden = true;
+    $('notice').textContent = $('review-action').textContent = '';
+  `);
   sendVideo(true);
   await checkPicture(190, 6);
+  assert.deepEqual(await phoneBounds(), initialBounds);
   firstDown.resolve();
   await pointer('pointerup', 0.75, 0.2);
   await check('true', () => touches.length === 3);

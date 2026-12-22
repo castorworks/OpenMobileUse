@@ -198,8 +198,6 @@
           </div>
           <button id="diagnose" class="outline" data-i18n="diagnostics">Connection diagnostics</button>
         </header>
-        <div id="notice" role="status" hidden></div>
-        <button id="review-action" class="outline" aria-describedby="notice" hidden></button>
         <section class="viewer">
           <div class="viewbar">
             <span id="frame-time" role="status">No capture yet</span>
@@ -226,37 +224,40 @@
             <span id="geometry"></span>
           </div>
         </section>
-        <section class="manual" id="manual-controls">
-          <div class="section-head">
-            <h2 data-i18n="manualControls">Manual controls</h2>
-            <button id="prepare-device" class="primary" aria-describedby="manual-hint" hidden></button>
-            <div id="gesture-modes" class="seg" aria-label="Screen interaction mode" data-i18n-aria-label="gestureModes">
-              <button id="select-mode" aria-pressed="true" data-i18n="selectPoint">Select</button>
-              <button id="swipe-mode" aria-pressed="false" data-i18n="swipe">Swipe</button>
+        <div id="phone-tools">
+          <div id="notice" role="status" hidden></div>
+          <button id="review-action" class="outline" aria-describedby="notice" hidden></button>
+          <section class="manual" id="manual-controls" aria-label="Manual controls" data-i18n-aria-label="manualControls">
+            <label class="sr-only" for="control" data-i18n="screenControls">Screen controls</label>
+            <select id="control">
+              <option value="">Choose a control or select a point</option>
+            </select>
+            <div class="section-head">
+              <button id="prepare-device" class="primary" aria-describedby="manual-hint" hidden></button>
+              <div id="gesture-modes" class="seg" aria-label="Screen interaction mode" data-i18n-aria-label="gestureModes">
+                <button id="select-mode" aria-pressed="true" data-i18n="selectPoint">Select</button>
+                <button id="swipe-mode" aria-pressed="false" data-i18n="swipe">Swipe</button>
+              </div>
             </div>
-          </div>
-          <label class="sr-only" for="control" data-i18n="screenControls">Screen controls</label>
-          <select id="control">
-            <option value="">Choose a control or select a point</option>
-          </select>
-          <div class="actions">
-            <button id="tap" class="outline" data-i18n="tapSelection">Tap selection</button>
-            <button id="back" class="outline" data-i18n="back">Back</button>
-            <div class="text-entry">
-              <input
-                id="text"
-                aria-label="Text to enter" data-i18n-aria-label="textLabel"
-                placeholder="Enter text" data-i18n-placeholder="enterText"
-                autocomplete="off"
-              /><button id="input" data-i18n="input">Enter</button>
+            <div class="actions">
+              <button id="tap" class="outline" data-i18n="tapSelection">Tap selection</button>
+              <button id="back" class="outline" data-i18n="back">Back</button>
+              <div class="text-entry">
+                <input
+                  id="text"
+                  aria-label="Text to enter" data-i18n-aria-label="textLabel"
+                  placeholder="Enter text" data-i18n-placeholder="enterText"
+                  autocomplete="off"
+                /><button id="input" data-i18n="input">Enter</button>
+              </div>
             </div>
-          </div>
-          <label id="manual-record-label" class="checkbox" hidden>
-            <input id="manual-record" type="checkbox" />
-            <span data-i18n="recordManual">Include manual actions in this recording</span>
-          </label>
-          <p id="manual-hint" class="hint"></p>
-        </section>
+            <label id="manual-record-label" class="checkbox" hidden>
+              <input id="manual-record" type="checkbox" />
+              <span data-i18n="recordManual">Include manual actions in this recording</span>
+            </label>
+            <p id="manual-hint" class="hint"></p>
+          </section>
+        </div>
       </aside>
     </div>
     <dialog id="chat-rename-dialog" aria-labelledby="chat-rename-title">
