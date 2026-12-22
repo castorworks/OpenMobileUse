@@ -1273,6 +1273,10 @@ components:
             properties:
               id: {type: string, minLength: 1}
               allowsImages: {type: boolean}
+              locatorProfile:
+                type: string
+                minLength: 1
+                description: ID of a separate locator that may receive chat screenshots or task action crops when image input is enabled.
             additionalProperties: false
         limits:
           type: object

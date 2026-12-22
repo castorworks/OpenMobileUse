@@ -7,12 +7,14 @@ import { conversationTimeLimitMs } from '../../ai/conversation/conversation.js';
 import { parseTask } from '../../automation/tasks/task.js';
 import { connectionError, diagnose, diagnosticView } from '../../devices/doctor.js';
 import type { Dispatch } from '../../devices/session.js';
-import { reason } from '../../execution/observation.js';
+import {
+  androidVisualCheck, readObservation, reason, reportObservationCheck, withObservationChecks, withObservationReporter,
+} from '../../execution/observation.js';
 import type { CommentVideo } from '../../features/video/comment-panel.js';
 import type { Target } from '../../devices/types.js';
 import { ArtifactStore } from '../../storage/artifact-store.js';
 import {
-  active, kinds, RunStore, ServiceError, terminal, type RunFilter, type RunResult as Result, type RunRow,
+  active, kinds, RunStore, ServiceError, terminal, type RunFilter, type RunRow,
 } from '../../storage/run-store.js';
 import { NativeServiceDrivers, type ServiceDrivers } from '../devices/drivers.js';
 import { DeviceRegistry } from '../devices/registry.js';
@@ -25,7 +27,7 @@ import { RunCaptures } from './capture.js';
 import {
   json, type Job, type ModelProfile, type RunLimits, type RunRequest, type RunServiceOptions, type ServicePrincipal,
 } from './contracts.js';
-import { RunExecution } from './execution.js';
+import { RunExecution, type ExecutionResult as Result } from './execution.js';
 import { failed, RunResults } from './results.js';
 import { RunSessions, type AcknowledgeInput } from './sessions.js';
 import { RunSubmission } from './submission.js';
@@ -182,13 +184,18 @@ export class RunService {
 
   capabilities() {
     const { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs } = this.limits;
+    const profileIds = new Set(this.profiles.map(profile => profile.id));
     return {
       ...serviceVersion,
       antiIdle: true,
       deviceMonitor: true,
       kinds: [...kinds],
       drivers: this.devices.statuses(),
-      modelProfiles: this.profiles.map(({ id, allowsImages }) => ({ id, allowsImages: allowsImages === true })),
+      modelProfiles: this.profiles.map(({ id, allowsImages, locatorProfile, localLocator }) => ({
+        id, allowsImages: allowsImages === true,
+        ...(allowsImages && locatorProfile === undefined && localLocator && { locatorProfile: localLocator.id }),
+        ...(locatorProfile && locatorProfile !== id && profileIds.has(locatorProfile) && { locatorProfile }),
+      })),
       limits: { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs },
     };
   }
@@ -329,7 +336,12 @@ export class RunService {
                 controller.abort(Error('RUN_TIMEOUT'));
               }, timeout);
               expiry.unref();
-              return this.openAndExecute({ ...row, deadlineAt: deadline }, request, job, principal, target, dispatch, signal);
+              const reported = new Set<string>();
+              return withObservationReporter((code, check) => {
+                if (reported.has(check)) return;
+                reported.add(check);
+                this.results.event(row.id, 'run.progress', { name: check, status: code });
+              }, () => this.openAndExecute({ ...row, deadlineAt: deadline }, request, job, principal, target, dispatch, signal));
             });
             break;
           } catch (error) {
@@ -350,7 +362,8 @@ export class RunService {
     // Preserve its timeout report even if the expiry timer fired during cleanup.
     const timedOutChat = request.kind === 'chat' && signal.aborted && reason(signal.reason) === 'RUN_TIMEOUT' &&
       result.reason === 'TIME_BUDGET' && result.status === 'needs_review';
-    if (signal.aborted && !timedOutChat && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
+    const previewTimeout = result.completedBeforePreview && signal.aborted && reason(signal.reason) === 'RUN_TIMEOUT';
+    if (signal.aborted && !timedOutChat && !previewTimeout && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
       result = { ...result, ...failed(signal, result.reason), cleanupError: result.cleanupError };
     }
     if (!terminal(this.store.head(row.id).status)) this.results.finish(row, result);
@@ -425,8 +438,17 @@ export class RunService {
       probes.push({ stage, ok: true });
       this.store.markRunning(row.id);
       stage = 'observation';
+      const device = target.platform === 'android' ? withObservationChecks(opened.device, {
+        report: (code, check) => {
+          // Direct video input bypasses observations. Fall back to guarded
+          // controls until a new capture can verify the device again.
+          if (code === 'OBSERVATION_INCOMPLETE') this.touches.screen(row.deviceId, 'NATIVE_TOUCH_UNAVAILABLE');
+          reportObservationCheck(code, check);
+        },
+      }) : opened.device;
       if (request.kind === 'diagnose') {
-        const view = await diagnosticView(opened.device);
+        const view = target.platform === 'android'
+          ? await readObservation(() => diagnosticView(device), signal) : await diagnosticView(device);
         probes.push({ stage, ok: true });
         // The first live tap must not wait for another cold Appium start.
         reusable = !!view.visualFallback;
@@ -440,7 +462,7 @@ export class RunService {
         // Keep a healthy transport ready for a new gesture, never retry this one.
         this.controls.check(request, principal, target);
         result = await this.execution.execute({
-          row, request, job, platform: target.platform, device: opened.device, signal,
+          row, request, job, platform: target.platform, device, signal,
         }, check, task);
         reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
         if (request.input.livePreview && result.status === 'succeeded')
@@ -454,7 +476,8 @@ export class RunService {
       if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
         this.touches.screen(row.deviceId, code);
       if (request.kind === 'diagnose' && !signal.aborted) {
-        probes.push({ stage, ok: false, error: code === 'DEVICE_ERROR' ? diagnose(error) : code });
+        const detail = androidVisualCheck(error);
+        probes.push({ stage, ok: false, error: code === 'DEVICE_ERROR' ? diagnose(error) : code, ...(detail && { detail }) });
         result = { status: 'succeeded', result: {
           kind: 'diagnose', controllable: false, probes, pendingActions: this.listPendingActions(row.deviceId),
         } };

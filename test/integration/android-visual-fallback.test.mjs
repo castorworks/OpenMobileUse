@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import sharp from 'sharp';
 import { WebDriver } from '../../dist/devices/appium/webdriver.js';
 import { AndroidAdapter } from '../../dist/devices/android/adapter.js';
 import { AndroidHierarchy } from '../../dist/devices/android/visual.js';
 import { executeStep } from '../../dist/execution/executor.js';
 import { guardObservation } from '../../dist/execution/guards.js';
-import { captureView } from '../../dist/perception/capture.js';
+import { withObservationChecks } from '../../dist/execution/observation.js';
+import { captureView, observationImage } from '../../dist/perception/capture.js';
 import { executeTextTarget } from '../../dist/perception/ocr/text.js';
 import { androidWorkbench } from '../helpers/http-workbench.mjs';
+import { RunExecution } from '../../dist/service/runs/execution.js';
 
 const app = 'example.chat', identity = 'android:fixture';
 const xml = '<hierarchy><node package="example.chat" class="Button" text="Search" bounds="[3,5][80,35]"/></hierarchy>';
@@ -23,6 +26,16 @@ async function picture(left = 30, cursor = false) {
     .composite([rect(left, 220, 145, 47), ...(cursor ? [rect(71, 78, 2, 32)] : [])]).png().toBuffer();
 }
 
+function appSurface(background, controlTop) {
+  const block = (left, top, width, height, color) => ({ left, top,
+    input: { create: { width, height, channels: 3, background: color } } });
+  return sharp({ create: { width: 540, height: 1155, channels: 3, background } }).composite([
+    block(0, 0, 540, 32, '#8b8b8b'),
+    block(0, 1129, 540, 26, '#363636'),
+    ...(controlTop === undefined ? [] : [block(30, controlTop, 200, 18, 'black')]),
+  ]).png().toBuffer();
+}
+
 async function fixture(t, packageName = app) {
   const transport = fetch, hierarchy = new AndroidHierarchy();
   const state = { source: missingRoot, sources: 0, image: await picture(), images: 0, commands: [],
@@ -35,9 +48,11 @@ async function fixture(t, packageName = app) {
         (state.lock === 'unlocked' ? 'false' : 'true') + '\nsecure=true';
       case 'dumpsys input_method': return state.keyboard;
       case 'dumpsys window': {
+        if (state.windowReadDelay) await sleep(state.windowReadDelay);
         const activity = state.window.startsWith('.') ? packageName + state.window : state.window;
         const title = 'Window{' + state.owner + ' u0 ' + packageName + '/' + activity + '}';
-        return (state.policy ?? '') + 'mCurrentFocus=' + title + '\nWindow #0 ' + title + ':\n  mAttrs={fl=HARDWARE_ACCELERATED}';
+        const flags = state.windowFlags ?? 'HARDWARE_ACCELERATED';
+        return (state.policy ?? '') + 'mCurrentFocus=' + title + '\nWindow #0 ' + title + ':\n  mAttrs={fl=' + flags + '}';
       }
       default: assert.fail('unexpected shell operation');
     }
@@ -127,19 +142,47 @@ test('a dismissed keyboard with a retained input view allows visual workbench co
   assert.equal(state.actions.length, 1);
 });
 
-test('autoplay leaves static search results usable but cannot authorize a tap on a moving cover', async t => {
-  const { phone, state, transport } = await fixture(t, 'com.tencent.mm');
-  state.window = '.plugin.webview.ui.tools.fts.MMFTSSOSHomeWebViewUI';
+async function playingFrames() {
   const block = (left, top, width, height, background) => ({
     left, top, input: { create: { width, height, channels: 3, background } },
   });
-  const frames = await Promise.all(['#264270', '#0a865b', '#a1207a'].map(color =>
+  return Promise.all(['#264270', '#0a865b', '#a1207a'].map(color =>
     sharp({ create: { width: 540, height: 1155, channels: 3, background: '#ededed' } }).composite([
       block(374, 72, 74, 44, '#07bc64'),
       block(11, 284, 253, 338, color), block(276, 284, 253, 338, '#092967'),
       block(11, 622, 253, 95, 'white'), block(276, 622, 253, 95, 'white'),
       block(24, 640, 170, 19, '#222222'), block(290, 640, 170, 19, '#222222'),
     ]).png().toBuffer()));
+}
+
+test('a first live swipe can learn autoplay, but a changing page or a moving target can never receive it', async t => {
+  const { phone, state } = await fixture(t, 'com.tencent.mm');
+  state.window = '.plugin.webview.ui.tools.fts.MMFTSSOSHomeWebViewUI';
+  const frames = await playingFrames(), other = await picture();
+  const swipe = { action: 'swipe', fromX: 0.55, fromY: 0.97, toX: 0.55, toY: 0.55 };
+  const livePreview = { id: 'test', frame: 1, width: 596, height: 1280 };
+  const execution = new RunExecution([], {}, {}, {}, { event() {} });
+  const attempt = async (step, changeAt) => {
+    state.owner += 'a';
+    let count = 0;
+    state.onScreenshot = () => { state.image = ++count === changeAt ? other : frames[count % frames.length]; };
+    return execution.execute({
+      row: { id: 'test', deviceId: 'fixture' }, request: { kind: 'step', input: { step, livePreview } },
+      job: {}, platform: 'android', device: phone, signal: AbortSignal.timeout(5000),
+    }, () => {});
+  };
+  assert.equal((await attempt(swipe)).status, 'succeeded');
+  assert.equal(state.images, 3);
+  assert.equal((await attempt(swipe, 2)).reason, 'STALE_OBSERVATION');
+  assert.equal((await attempt(swipe, 3)).reason, 'STALE_OBSERVATION');
+  assert.equal((await attempt({ ...swipe, fromX: 0.25, fromY: 0.4 })).reason, 'VISUAL_TARGET_UNCLEAR');
+  assert.equal(state.actions.length, 1);
+});
+
+test('autoplay leaves static search results usable but cannot authorize a tap on a moving cover', async t => {
+  const { phone, state, transport } = await fixture(t, 'com.tencent.mm');
+  state.window = '.plugin.webview.ui.tools.fts.MMFTSSOSHomeWebViewUI';
+  const frames = await playingFrames();
   state.onScreenshot = () => { state.image = frames[state.images % frames.length]; };
   const { wb, id } = await androidWorkbench(t, phone, transport);
   const { frame } = await wb.refresh(id);
@@ -382,17 +425,26 @@ test('an ordinary timeout or an unverified WeChat window never disables a new ac
 
 test('each side of a screenshot rechecks power, focus, keyguard and IME without duplicate policy queries', async t => {
   const { phone, state } = await fixture(t);
-  state.policy = 'KeyguardServiceDelegate\nshowing=false\nsecure=true\n' +
+  const unlockedPolicy = 'KeyguardServiceDelegate\nshowing=false\nsecure=true\n' +
     'KeyguardStateMonitor\nmIsShowing=false\nmInputRestricted=false\n';
+  state.policy = unlockedPolicy;
   assert.ok((await phone.snapshot()).visualFallback);
   const probes = ['dumpsys window', 'dumpsys input_method', 'dumpsys power'];
   assert.deepEqual(state.commands.sort(), [...probes, ...probes].sort());
   state.onScreenshot = () => { state.policy = state.policy.replace('mIsShowing=false', 'mIsShowing=true'); };
-  await assert.rejects(phone.snapshot(), /DEVICE_LOCKED/);
+  await assert.rejects(phone.snapshot(), { message: 'OBSERVATION_INCOMPLETE: ANDROID_VISUAL_LOCK_STATE_UNVERIFIED' });
+  state.policy = unlockedPolicy;
+  state.onScreenshot = () => {
+    state.policy = unlockedPolicy.replace('showing=false', 'showing=true').replace('mIsShowing=false', 'mIsShowing=true');
+  };
+  await assert.rejects(phone.snapshot(), { message: 'DEVICE_AUTH_REQUIRED: ANDROID_VISUAL_AUTH_REQUIRED' });
   state.policy = '';
-  state.onScreenshot = () => { state.keyboard = 'mInputShown=true'; };
-  await assert.rejects(phone.snapshot(), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  state.onScreenshot = () => { state.keyboard = 'mInputShown=false mInputStarted=true'; };
+  await assert.rejects(phone.snapshot(), { message: 'OBSERVATION_INCOMPLETE: ANDROID_VISUAL_EDITOR_INFO_MISSING' });
   assert.equal(state.commands.filter(cmd => cmd === 'dumpsys window policy').length, 2);
+  state.onScreenshot = undefined;
+  state.keyboard = 'mInputShown=false';
+  assert.ok((await phone.snapshot()).visualFallback);
 });
 
 test('only Android hierarchy errors can enter visual mode, and the next native read wins', async t => {
@@ -433,20 +485,85 @@ test('empty or malformed Android hierarchies require an actual screenshot', asyn
   assert.equal(state.images, 4);
 });
 
-test('screenshot mode fails closed on secure UI, blank or malformed images and bad dimensions', async t => {
+test('screenshot mode fails closed on secure UI, malformed images and bad dimensions', async t => {
   const { phone, state } = await fixture(t);
   state.lock = 'authentication';
   await assert.rejects(phone.snapshot(), /DEVICE_AUTH_REQUIRED/);
   state.lock = 'unlocked';
+  state.windowFlags = 'HARDWARE_ACCELERATED SECURE';
+  await assert.rejects(phone.snapshot(), { message: 'SENSITIVE_OR_BLOCKED_SCREEN: ANDROID_VISUAL_WINDOW_SECURE' });
+  state.windowFlags = undefined;
   state.keyboard = 'mInputShown=true\nmInputEditorInfo:\n  inputType=0x81\n  packageName=example.chat';
-  await assert.rejects(phone.snapshot(), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  await assert.rejects(phone.snapshot(), { message: 'SENSITIVE_OR_BLOCKED_SCREEN: ANDROID_VISUAL_EDITOR_PASSWORD' });
   assert.equal(state.images, 0);
   state.keyboard = 'mInputShown=false';
   state.image = Buffer.from('broken');
   await assert.rejects(phone.snapshot(), /INVALID_PNG/);
   state.image = await sharp({ create: { width: 150, height: 150, channels: 3, background: 'black' } }).png().toBuffer();
   await assert.rejects(phone.snapshot(), /SCREENSHOT_GEOMETRY_MISMATCH/);
-  state.image = await sharp({ create: { width: 540, height: 1155, channels: 3, background: 'black' } }).png().toBuffer();
-  await assert.rejects(phone.snapshot(), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  assert.deepEqual(state.actions, []);
+});
+
+test('a verified non-secure Android screen retries white and black loading frames until content appears', async t => {
+  const { phone, state } = await fixture(t, 'com.tencent.mm');
+  state.window = '.plugin.webview.ui.tools.fts.MMFTSSOSHomeWebViewUI';
+  const [white, black] = await Promise.all([appSurface('white'), appSurface('black')]);
+  const loaded = state.image;
+  const check = 'ANDROID_VISUAL_SCREENSHOT_BLANK';
+  for (const image of [white, black]) {
+    state.image = image;
+    await assert.rejects(phone.snapshot(), { message: 'OBSERVATION_INCOMPLETE: ' + check });
+  }
+  const frames = [white, black, loaded];
+  state.onScreenshot = () => { state.image = frames.shift() ?? loaded; };
+  const reports = [];
+  const checked = withObservationChecks(phone, {
+    signal: AbortSignal.timeout(5000), report: (code, name) => reports.push([code, name]),
+  });
+  const view = await checked.snapshot();
+  assert.ok(view.visualFallback);
+  assert.deepEqual(await observationImage(phone, view), loaded);
+  assert.deepEqual(reports, [['OBSERVATION_INCOMPLETE', check], ['OBSERVATION_INCOMPLETE', check]]);
+  assert.equal(state.images, 5);
+  assert.deepEqual(state.actions, []);
+});
+
+test('verified Android display bounds distinguish app edge content from system bars', async t => {
+  const { phone, state } = await fixture(t);
+  state.policy = [
+    'mUnrestricted=[0,0][1080,2310]',
+    'mStable=[0,64][1080,2258]',
+    'mContent=[0,64][1080,2258]',
+    'mStatusBar=Window{123 u0 StatusBar} isStatusBarKeyguard=false',
+    'mNavigationBar=Window{456 u0 NavigationBar0}',
+    '',
+  ].join('\n');
+  const blank = { message: 'OBSERVATION_INCOMPLETE: ANDROID_VISUAL_SCREENSHOT_BLANK' };
+  state.image = await appSurface('white');
+  await assert.rejects(phone.snapshot(), blank);
+  for (const y of [60, 1060]) {
+    state.image = await appSurface('white', y);
+    const view = await phone.snapshot();
+    assert.equal(view.visualStatusBarHeight, 64);
+    assert.deepEqual(await observationImage(phone, view), state.image);
+  }
+  state.policy = undefined;
+  await assert.rejects(phone.snapshot(), blank);
+});
+
+test('post-capture protection takes priority over a blank Android frame', async t => {
+  const { phone, state } = await fixture(t);
+  state.image = await appSurface('black');
+  state.onScreenshot = () => {
+    state.windowFlags = 'HARDWARE_ACCELERATED SECURE';
+    state.windowReadDelay = 100;
+  };
+  const reports = [];
+  const checked = withObservationChecks(phone, {
+    signal: AbortSignal.timeout(5000), report: (code, name) => reports.push([code, name]),
+  });
+  await assert.rejects(checked.snapshot(), { message: 'SENSITIVE_OR_BLOCKED_SCREEN: ANDROID_VISUAL_WINDOW_SECURE' });
+  assert.deepEqual(reports, [['SENSITIVE_OR_BLOCKED_SCREEN', 'ANDROID_VISUAL_WINDOW_SECURE']]);
+  assert.equal(state.images, 1);
   assert.deepEqual(state.actions, []);
 });

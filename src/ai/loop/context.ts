@@ -20,7 +20,8 @@ export function requestBytes(messages: Message[], tools: Tool[]) {
       continue;
     }
     const cost = visionCosts.get(message);
-    const [caption, image, extra] = message.content;
+    const [caption, image, extra] = message.content[0]?.type === 'image_url'
+      ? [...message.content].reverse() : message.content;
     if (!cost || caption?.type !== 'text' || image?.type !== 'image_url' || extra) return;
     vision += cost;
     input.push(imageMessage(caption.text, ''));
@@ -30,6 +31,22 @@ export function requestBytes(messages: Message[], tools: Tool[]) {
 
 // Charge for the image at model resolution, not the base64 transport encoding.
 // Tile cost is a host-side estimate. The endpoint controls actual tokenization.
+function imageCost(image: PromptImage) {
+  const tiles = Math.ceil(image.width / 512) * Math.ceil(image.height / 512);
+  return (128 + tiles * 256) * 3;
+}
+
+// Some dedicated grounders expect one user message with image first.
+export function imageOnly(image: PromptImage, limit = 32000) {
+  const message: Message = {
+    role: 'user',
+    content: [{ type: 'image_url', image_url: { url: image.url } }, { type: 'text', text: image.text }],
+  };
+  visionCosts.set(message, imageCost(image));
+  if ((requestBytes([message], []) ?? Infinity) > limit) throw Error('CONTEXT_BUDGET');
+  return [message];
+}
+
 function prompt(system: string, current: object, tools: Tool[], image?: PromptImage, goal?: object) {
   const first: Message = { role: 'system', content: system };
   const anchor: Message | undefined = goal && { role: 'user', content: JSON.stringify(goal) };
@@ -39,8 +56,7 @@ function prompt(system: string, current: object, tools: Tool[], image?: PromptIm
   let vision = 0;
   if (image) {
     messages.push(imageMessage(image.text, ''));
-    const tiles = Math.ceil(image.width / 512) * Math.ceil(image.height / 512);
-    vision = (128 + tiles * 256) * 3;
+    vision = imageCost(image);
   }
   return { prefix, anchor, last, vision, bytes: Buffer.byteLength(JSON.stringify([messages, tools])) + vision };
 }

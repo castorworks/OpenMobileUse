@@ -59,3 +59,24 @@ test('typed queries cannot create a gate, even when OCR repeats the value', () =
     assert.equal(accessGate(page(field, node('登录', 410)), ocr(value)), undefined);
   }
 });
+
+test('a bare credential heading on a verified article is not a verification form', () => {
+  const view = { ...page(), visualFallback: { fingerprint: 'article' }, visualEditorInactive: true };
+  const first = '本文介绍账号凭据的用途和保存方法。';
+  const second = '读者还可以比较不同应用提供的登录方式。';
+  for (const heading of ['验证码', '密码', 'PIN', 'Password']) {
+    assert.equal(accessGate(view, ocr(heading, first, second)), undefined, heading);
+    assert.equal(accessGate(view, ocr(heading)), 'verification', heading);
+    assert.equal(accessGate(view, ocr(heading, first)), 'verification', heading);
+    assert.equal(accessGate(view, ocr(heading, first, second, '下一步')), 'verification', heading);
+    for (const distant of ['确定', '123456', '••••', '60 秒后重试'])
+      assert.equal(accessGate(view, ocr(heading, first, second, ' ', distant)), 'verification', distant);
+    assert.equal(accessGate({ ...view, visualEditorInactive: undefined }, ocr(heading, first, second)), 'verification', heading);
+    assert.equal(accessGate({ ...view, visualEditorInactive: false }, ocr(heading, first, second)), 'verification', heading);
+  }
+  for (const prompt of ['请输入短信验证码', '支付密码', '请拖动滑块完成验证', '验证码', '密码']) {
+    const controls = prompt === '密码' || prompt === '验证码' ? ['手机验证'] : [];
+    assert.equal(accessGate(view, ocr(prompt, first, second, ...controls)), 'verification', prompt);
+  }
+  assert.equal(accessGate(view, ocr('密码', first, second, '请先登录')), 'login');
+});

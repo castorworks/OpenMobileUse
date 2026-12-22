@@ -81,6 +81,10 @@ export function turnStatusText(turn, hasFollowingTurn) {
 // Previous services always asked for manual unlocking. Only replace the
 // complete stock notice. Keep saved results and custom instructions intact.
 export function turnAnswer(turn) {
+  if (turn.status === 'needs_review' && turn.reason === 'STALE_OBSERVATION' &&
+      (turn.assistant === '多次读取后仍未取得稳定的手机画面。请确认手机已解锁并停在目标应用后回复。' ||
+        turn.assistant === 'The phone screen remained unstable after several attempts. Please unlock the phone, open the target app, and reply.'))
+    return t('screenChangedHelp');
   if (turn.status === 'needs_review' && turn.reason === 'DEVICE_LOCKED' &&
       (!turn.assistant || turn.assistant === '手机已锁屏。请在手机上解锁，然后回复「继续」。' ||
         turn.assistant === 'The phone is locked. Please unlock it and reply to continue.'))

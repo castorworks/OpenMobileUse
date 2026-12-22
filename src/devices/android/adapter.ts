@@ -1,4 +1,5 @@
 import { verifyForeground } from '../../execution/executor.js';
+import { observationSignal } from '../../execution/observation.js';
 import { isAppIdentifier, type LaunchStep } from '../../execution/step-model.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
 import { adbPath, run } from '../../host/toolchain.js';
@@ -43,7 +44,8 @@ export class AndroidAdapter {
   }
 
   shell(args: string[], timeout?: number) {
-    return run(this.adb, ['-s', this.session.id, 'shell', ...args], timeout);
+    return run(this.adb, ['-s', this.session.id, 'shell', ...args], timeout,
+      args[0] === 'dumpsys' ? observationSignal() : undefined);
   }
 
   async currentUser() {

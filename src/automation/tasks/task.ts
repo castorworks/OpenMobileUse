@@ -2,12 +2,13 @@ import type { Progress } from '../runner.js';
 import { executeStep } from '../../execution/executor.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { AgentTurn } from '../../ai/loop/turn.js';
+import { locatePoint, type LocatorOptions } from '../../ai/tools/locate.js';
 import { tool } from '../../ai/tools/definitions.js';
 import { observationTools, taskInstructions } from '../../ai/agent/prompts.js';
 import type { Decide, Tool } from '../../ai/loop/protocol.js';
 import { compileStep } from '../../execution/steps.js';
 import { object } from '../../shared/validation.js';
-import { isTargetUnavailable, isTransientObservation, readObservation, reason } from '../../execution/observation.js';
+import { isTargetUnavailable, isTransientObservation, readObservation, reason, withObservationChecks } from '../../execution/observation.js';
 import { screenshotSize } from '../../perception/capture.js';
 import {
   isAppIdentifier,
@@ -16,6 +17,7 @@ import {
   resolveControl,
   screenAvailable,
   type CommandStep,
+  type Point,
   type Selector,
   type StepDevice,
   type View,
@@ -175,7 +177,7 @@ async function crop(device: StepDevice, task: Task, v: View, selector: Selector,
     });
   if (data.length > 1_000_000) throw new Error('IMAGE_BUDGET');
   return {
-    url: 'data:image/png;base64,' + data.toString('base64'),
+    png: data,
     cropWidth: info.width,
     cropHeight: info.height,
     left,
@@ -194,6 +196,7 @@ export async function runTask(
   vision: boolean,
   signal: AbortSignal,
   progress?: Progress,
+  locatorOptions?: LocatorOptions,
 ) {
   const started = Date.now(),
     deadline = started + task.limits.ms;
@@ -202,6 +205,7 @@ export async function runTask(
     if (Date.now() >= deadline) throw new Error('TIME_BUDGET');
   };
   const turn = new AgentTurn(decide, deadline, time);
+  let locator = vision && locatorOptions?.locator ? locatorOptions : undefined;
   const actions: { observationId: string; tool: string; action?: string; outcome: string }[] = [],
     evidence: { name: string; observationId: string }[] = [];
   let lastAction = '',
@@ -222,9 +226,10 @@ export async function runTask(
     missing: task.checks.slice(evidence.length).map((c) => c.name),
   });
   const boundedSignal = AbortSignal.any([signal, AbortSignal.timeout(task.limits.ms)]);
+  const observations = withObservationChecks(device, { signal: boundedSignal });
   const read = async () => {
     time();
-    const v = await readObservation(() => device.snapshot(), boundedSignal);
+    const v = await readObservation(() => observations.snapshot(), boundedSignal);
     scope(task, v);
     time();
     return v;
@@ -260,8 +265,30 @@ export async function runTask(
         tools.push(
           tool(token, 'request_view', 'Request the selected control’s crop for the next decision. No tap occurs.', { action: regions }),
         );
+      // Ground only the approved crop, after request_view has been committed.
+      // Never send selectors, goal text or the whole screen to the locator.
+      // The suggestion goes with this image only and cannot dispatch a tap.
+      let suggestedPoint: Point | undefined;
+      const previous = actions.at(-1);
+      if (image && locator && previous?.tool === 'request_view' && previous.outcome === 'observed') {
+        const description = imageAction.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.-]+/g, ' ').trim();
+        try {
+          suggestedPoint = await locatePoint(turn, description, image.png, [], locator);
+        } catch (error) {
+          time();
+          const code = reason(error);
+          if (!code.startsWith('MODEL_') && code !== 'CONTEXT_BUDGET') throw error;
+          locator = undefined;
+        }
+        if (observationId(identity, await read()) !== token) {
+          image = undefined;
+          continue;
+        }
+      }
       if (image) {
-        const t = tool(token, 'tap_visual', 'Tap inside this action’s crop. x increases right and y down, each from 0 to 1.', {
+        const instruction = 'Tap inside this action’s crop. x increases right and y down, each from 0 to 1.' +
+          (suggestedPoint ? ' Verify suggestedPoint against the crop before using it.' : '');
+        const t = tool(token, 'tap_visual', instruction, {
           action: [imageAction],
         });
         for (const k of ['x', 'y']) {
@@ -289,10 +316,11 @@ export async function runTask(
         historyInput: obs,
         tools,
         image: image && {
-          url: image.url, width: image.cropWidth, height: image.cropHeight,
+          url: 'data:image/png;base64,' + image.png.toString('base64'), width: image.cropWidth, height: image.cropHeight,
           text: JSON.stringify({
             source: 'request_view', sourceCall, observationId: token, action: imageAction,
             coordinates: 'normalized in crop', width: image.cropWidth, height: image.cropHeight,
+            suggestedPoint,
           }),
         },
       });
@@ -315,7 +343,7 @@ export async function runTask(
           image = undefined;
           try {
             image = await readObservation(
-              () => crop(device, task, current, selector, identity),
+              () => crop(observations, task, current, selector, identity),
               boundedSignal,
             );
             imageToken = token;
@@ -344,7 +372,9 @@ export async function runTask(
           if (step.kind !== 'waitFor' && signature === lastDispatch) outcome = 'NO_PROGRESS';
           else {
             try {
-              await executeStep(device, identity, step, token, boundedSignal, (view) => {
+              // waitFor owns its shorter polling deadline. All other actions
+              // need the same checked read as planning, before dispatch only.
+              await executeStep(step.kind === 'waitFor' ? device : observations, identity, step, token, boundedSignal, (view) => {
                 scope(task, view);
                 if (view.app !== a.app) throw Error('STALE_OBSERVATION');
               });
@@ -381,7 +411,7 @@ export async function runTask(
         ? 'ACTION_OUTCOME_UNKNOWN'
         : signal.aborted
           ? 'CANCELLED'
-          : Date.now() >= deadline
+          : boundedSignal.aborted || Date.now() >= deadline
             ? 'TIME_BUDGET'
             : reason(e);
     const last = actions.at(-1);

@@ -175,8 +175,10 @@ export class WebDriver implements Device, StepDevice {
   private async readSnapshot(): Promise<View> {
     if (this.adapter instanceof AndroidAdapter) {
       return this.hierarchy.read(this.adapter, () => this.describeWindow(), async view => {
-        if (view.app !== await this.foregroundApp() || view.rotation !== await this.rotation() ||
-            view.window !== await this.session.mobile<string>('getCurrentActivity')) throw Error('STALE_OBSERVATION');
+        if (view.app !== await this.foregroundApp()) throw Error('STALE_OBSERVATION: ANDROID_VISUAL_APP_CHANGED');
+        if (view.rotation !== await this.rotation()) throw Error('STALE_OBSERVATION: ANDROID_VISUAL_ROTATION_CHANGED');
+        if (view.window !== await this.session.mobile<string>('getCurrentActivity'))
+          throw Error('STALE_OBSERVATION: ANDROID_VISUAL_ACTIVITY_CHANGED');
       });
     }
     const view = await this.describeWindow();

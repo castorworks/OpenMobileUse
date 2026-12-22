@@ -7,6 +7,7 @@ import type { screenControls, inspectFrame } from './perception.js';
 import { launchIdPattern } from '../../skills/application.js';
 import type { Control } from '../../devices/types.js';
 import type { RankedSearch } from './item-request.js';
+import type { LocationPolicy } from './locate.js';
 
 function textTool(
   token: string,
@@ -21,6 +22,30 @@ function textTool(
   t.function.parameters.properties[field] = { type: 'string', maxLength: max, pattern: pattern?.source };
   t.function.parameters.required.push(field);
   return t;
+}
+
+// Compose perception after the route has restricted actions. A scoped
+// lookup authorizes only its host-supplied description and the resulting
+// single-use ref, never raw coordinates, OCR text or an arbitrary tap.
+export function locationTools(token: string, actions: Tool[], scope: LocationPolicy,
+  canRequest: boolean, locatedRef?: string) {
+  if (!scope) return actions;
+  const tools = actions.slice();
+  if (canRequest) {
+    const lookup = textTool(token, 'locate',
+      'Find one control by function directly on the current screenshot. Returns a possible tap ref without clicking.',
+      'description', 100, {}, /\S/);
+    if (scope !== 'open')
+      lookup.function.parameters.properties.description = { type: 'string', enum: [scope.description] };
+    tools.push(lookup);
+  }
+  if (locatedRef) {
+    const tap = tools.find(t => t.function.name === 'tap');
+    const field = tap?.function.parameters.properties.target;
+    if (field?.type === 'string' && field.enum) field.enum.push(locatedRef);
+    else if (!tap) tools.push(tool(token, 'tap', 'Tap this observation’s located control.', { target: [locatedRef] }));
+  }
+  return tools;
 }
 
 type DecisionState = {
@@ -80,7 +105,7 @@ export function conversationTools(
         token,
         sendImage ? 'inspect_screen' : 'read_screen_text',
         sendImage
-          ? 'Request a screenshot for the next decision when controls are insufficient.'
+          ? 'Request a screenshot to read page content or understand the overall layout.'
           : 'Read labels drawn in the current app using local screenshot OCR.',
       ),
     );
@@ -107,10 +132,11 @@ export function conversationTools(
       tools.push(visual);
     }
   }
-  if (tappable.length || screenText.size || matched.size)
+  const navigationRefs = [...matched].filter(([, target]) => !target.located).map(([ref]) => ref);
+  if (tappable.length || screenText.size || navigationRefs.length)
     tools.push(
-      tool(token, 'tap', 'Tap a current control, matched navigation icon or OCR ref.', {
-        target: [...tappable, ...matched.keys(), ...screenText.keys()],
+      tool(token, 'tap', 'Tap a current control, located target, matched navigation icon or OCR ref.', {
+        target: [...tappable, ...navigationRefs, ...screenText.keys()],
       }),
     );
   if (fields.length)
@@ -177,6 +203,7 @@ export function rankedRecoveryTools(tools: Tool[], plan: RankedSearch, inApp: bo
       return true;
     }
     if (fn.name === 'swipe') {
+      if (!searched) return false;
       fields.direction = { type: 'string', enum: seekEarlier ? ['down'] : ['up', 'down'] };
       return true;
     }

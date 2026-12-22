@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { observationSignal } from '../../execution/observation.js';
 import { adbPath } from '../../host/toolchain.js';
 import type { View } from '../types.js';
 import { wechatSearchWindow } from './visual-motion.js';
@@ -27,7 +28,7 @@ export async function localVideoFrame(id: string, view: View) {
   if (!wechatSearchWindow(view) || !/^[\w-]+$/.test(id) || id.startsWith('emulator-') ||
       view.width * view.height * 4 + 16 > maximumBytes) return;
   const { stdout } = await exec(adbPath(), ['-s', id, 'exec-out', 'screencap'], {
-    encoding: 'buffer', maxBuffer: maximumBytes, windowsHide: true, timeout: 3500,
+    encoding: 'buffer', maxBuffer: maximumBytes, windowsHide: true, timeout: 3500, signal: observationSignal(),
   });
   return decodeAndroidFrame(stdout, view);
 }

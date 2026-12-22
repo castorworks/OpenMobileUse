@@ -3,6 +3,7 @@ import type { Target } from './types.js';
 import { Harmony } from './harmony/driver.js';
 import { WebDriver } from './appium/webdriver.js';
 import { pending, withDevice, type Dispatch } from './session.js';
+import { isTransientObservation, reason } from '../execution/observation.js';
 import { checkDeviceLock, screenAvailable, observationId, type StepDevice } from '../execution/step-model.js';
 import { diagnosticHint } from './diagnostic-hints.js';
 
@@ -19,7 +20,9 @@ export function openDevice(
 }
 export function diagnose(error: unknown) {
   const msg = String((error as Error)?.message || '');
-  if (msg === 'SENSITIVE_OR_BLOCKED_SCREEN' || msg === 'DEVICE_AUTH_REQUIRED') return msg;
+  const code = reason(error);
+  if (['SENSITIVE_OR_BLOCKED_SCREEN', 'DEVICE_AUTH_REQUIRED', 'DEVICE_LOCKED'].includes(code) ||
+      isTransientObservation(code)) return code;
   if (/^APPIUM_[A-Z_]+$/.test(msg)) return msg;
   if (/DEVICE_BUSY/.test(msg)) return 'DEVICE_BUSY';
   if (/port #?\d+ is occupied|EADDRINUSE|address already in use/i.test(msg)) return 'PORT_IN_USE';
@@ -27,7 +30,7 @@ export function diagnose(error: unknown) {
     return 'DEVICE_UNAVAILABLE';
   if (/unauthorized|not authorized|untrusted|not trusted|not paired|pairing/i.test(msg))
     return 'AUTHORIZATION_REQUIRED';
-  if (msg === 'DEVICE_LOCKED' || /\blocked\b|passcode|\bunlock/i.test(msg)) return 'DEVICE_LOCKED';
+  if (/\blocked\b|passcode|\bunlock/i.test(msg)) return 'DEVICE_LOCKED';
   if (/provision|signing|certificate|development team|code.?sign/i.test(msg))
     return 'WDA_SIGNING_FAILED';
   if (/xcodebuild|WebDriverAgent/i.test(msg)) return 'WDA_SESSION_FAILED';

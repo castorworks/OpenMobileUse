@@ -2,16 +2,17 @@ import { focusEditor } from '../../execution/focus-editor.js';
 import { validFocusedText } from '../../execution/field-safety.js';
 import { searchFailureMessage, searchReport } from './search-report.js';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { conversationTools, rankedRecoveryTools } from './tools.js';
+import { conversationTools, locationTools, rankedRecoveryTools } from './tools.js';
 import { decisionHint, replyHint } from './prompts.js';
 import { conversationContext, type ConversationGuide } from './context.js';
 import { AgentTurn, type Decision } from '../loop/turn.js';
 import { retryableModelError, retryDelay } from './retry.js';
 import { runConversationGraph } from './graph.js';
-import { channelTopics, topicCount } from './channel-topics.js';
+import { channelFeed, channelTopics, topicCount } from './channel-topics.js';
 import type { Decide } from '../loop/protocol.js';
 import { conversationLanguage, conversationText, type ConversationTextKey } from './i18n.js';
-import { screenControls, topControlAt, visualIcons, inspectFrame } from './perception.js';
+import { screenControls, topControlAt, normalizedCenter, inspectFrame, visualIcons } from './perception.js';
+import { locateTarget, ScreenLocator, type LocatorOptions } from './locate.js';
 import { ConversationProgress } from './progress.js';
 import { accessGate } from './access-gate.js';
 import { CollectionRoute, collectionHint, searchEntry } from './collection-route.js';
@@ -45,8 +46,8 @@ import {
   executeImageTarget,
   swipePreviewChanged,
 } from '../../perception/image/matching.js';
-import { reason } from '../../execution/observation.js';
-import { isTargetUnavailable, isTransientObservation, readObservation } from '../../execution/observation.js';
+import { reason, reportObservationCheck } from '../../execution/observation.js';
+import { isTargetUnavailable, isTransientObservation, readObservation, withObservationChecks } from '../../execution/observation.js';
 import {
   containsPoint,
   guardObservation,
@@ -109,7 +110,7 @@ export async function runConversation(
   useImages = false,
   preview?: (image?: Buffer) => Promise<Buffer | void>,
   recognizeText?: ScreenTextRecognizer,
-  options?: { guidance?: ConversationGuide; initialView?: View },
+  options?: LocatorOptions & { guidance?: ConversationGuide; initialView?: View },
   continuation?: Continuation,
   serviceDeadline?: number,
 ): Promise<ConversationResult> {
@@ -171,6 +172,7 @@ export async function runConversation(
   const needsTransition = !plan.progress && /^(?:(?:请|帮我|please\b)\s*)*(?:打开|进入|点开|(?:open|go to|enter)\s+).+/i.test(request.trim());
   const searchRequest = previous && plan.completedSearch ? undefined : requestedSearch(searchInstruction);
   const intent = new ActionIntent(ranked ? { searchQuery: ranked.query } : request);
+  if (platform === 'android') device = withObservationChecks(device, { signal: bounded });
   if (!intent.observeOnly) device = activeTaskDevice(device, platform, bounded, fresh => {
     available(fresh);
     activity?.(localizedText('screenRestored'));
@@ -231,6 +233,7 @@ export async function runConversation(
   let pendingSearchSubmit: { app: string; query: string } | undefined;
   let pendingLaunch: PendingLaunch | undefined;
   let imageIssue: string | undefined;
+  const locator = new ScreenLocator(loop, options);
   let captureIssue: string | undefined;
   let captureRetries = 0;
   let replyIssue: string | undefined;
@@ -239,10 +242,15 @@ export async function runConversation(
   let resumeNeedsReview = false;
   let previousMilestones = 0;
   let gate: ReturnType<typeof accessGate>;
-  function available(view: View, lines?: Parameters<typeof accessGate>[1]) {
+  function available(view: View, lines?: Parameters<typeof accessGate>[1], readback?: View) {
     screenAvailable(view);
-    gate = accessGate(view, lines);
-    if (gate) throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+    const checked = view.visualEditorInactive === true && lines && readback?.visualEditorInactive !== true
+      ? { ...view, visualEditorInactive: false } : view;
+    gate = accessGate(checked, lines);
+    if (gate) {
+      reportObservationCheck('SENSITIVE_OR_BLOCKED_SCREEN', gate === 'login' ? 'ACCESS_GATE_LOGIN' : 'ACCESS_GATE_VERIFICATION');
+      throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+    }
   }
   const recordedReadings = new Set<string>();
   const checkKey = (view: View, { selector, node }: ReturnType<ConversationGoals['switchChecks']>[number]) =>
@@ -403,20 +411,13 @@ export async function runConversation(
     checkpoint();
     await checkTaskLock(device, bounded);
 
-    const topics = useImages && channelQuery && !previous && !intent.observeOnly && topicCount(request, channelQuery);
-    if (topics && channelQuery) {
-      const result = await channelTopics({
-        device, identity, signal: bounded, loop, count: topics, query: channelQuery, checkTime, available,
-        recognize: recognizeText, preview, hasSpace, record, progress, initialView: options?.initialView,
-        anchors: () => continuation?.navigationAnchors?.('com.tencent.mm') ?? [],
-        checkpoint(inFlight, action) {
-          if (action) lastAction = action;
-          checkpoint(inFlight);
-        },
-      });
-      if (result.answer) return { status: 'succeeded', answer: result.answer, modelCalls: loop.modelCalls };
-      if (result.missingPrefix) return partial('FINDINGS_INCOMPLETE', '已翻页，但无法核实前几条视频的顺序或主题。');
-    }
+    // Wait for WeChat to come to the foreground when the task starts on
+    // the launcher. Never restart a partially collected list on resume.
+    const resumeFeed = previous?.lastAction === 'tap_visual' && context.at(-2)?.reason === 'STALE_OBSERVATION' &&
+      !notes.size && !previous.goals?.completed?.length;
+    let topics = useImages && channelQuery && (!previous || resumeFeed) && !intent.observeOnly
+      ? topicCount(request, channelQuery) : undefined;
+    let inTopicRoute = false;
 
     async function observeRound() {
       iteration++;
@@ -424,7 +425,8 @@ export async function runConversation(
       activity?.(localizedText(blocker ? 'findingAlternateRoute' : 'observingPhone'));
       let view: View;
       try {
-        view = single.readback?.view ?? await readObservation(() => device.snapshot(), bounded, screenTransitionDelays);
+        const initial = topics && !iteration ? options?.initialView : undefined;
+        view = initial ?? single.readback?.view ?? await readObservation(() => device.snapshot(), bounded, screenTransitionDelays);
       } catch (error) {
         if (swipeRequest && single.start && !single.report && !bounded.aborted &&
           (isTransientObservation(reason(error)) || reason(error) === 'DEVICE_UNAVAILABLE'))
@@ -441,6 +443,20 @@ export async function runConversation(
       }
       if (previous && !iteration) activity?.(localizedText('resumed'));
       goals.observeForeground(view.app);
+      if (direct?.kind === 'locate') {
+        if (!useImages || !options?.locator) throw Error('MODEL_PROFILE_UNAVAILABLE');
+        activity?.(localizedText('locateTarget'));
+        const frame = await inspectFrame(device, identity, view, bounded, {
+          inspectScreen: true, sendImage: false, recognizeText,
+        });
+        available(view, frame.screenText, frame.ocrView);
+        if (!frame.ocrImage) return partial('SCREEN_TEXT_UNAVAILABLE', localizedText('noVisualEvidence'));
+        const hit = await locateTarget(loop, direct.description, frame.ocrImage, view, visualIcons(view), options);
+        if (!hit) return partial('VISUAL_TARGET_UNCLEAR', localizedText('unclearTarget'));
+        guardObservation(identity, view, { kind: 'visualTap', point: hit }, available)(await observe(device, bounded));
+        const answer = localizedText('locatedPoint', { point: JSON.stringify(normalizedCenter(hit)) });
+        return { status: 'succeeded', answer, modelCalls: loop.modelCalls };
+      }
       if (direct) {
         const { kind, ...args } = direct;
         const step = recordStep(view, { action: kind, ...args });
@@ -468,6 +484,27 @@ export async function runConversation(
         screenAvailable(view);
       }
       await confirmLaunch(view);
+      if (topics && channelQuery && view.app === 'com.tencent.mm') {
+        const count = topics;
+        topics = undefined;
+        if (view.visualFallback && (!previous || channelFeed(view)) && !pendingInput && !pendingSearchSubmit &&
+            !goals.pendingEvidence && !proof.search && !notes.size) {
+          inTopicRoute = true;
+          const result = await channelTopics({
+            device, identity, signal: bounded, loop, count, query: channelQuery, checkTime, available,
+            recognize: recognizeText, preview, hasSpace, record, progress, initialView: view,
+            anchors: () => continuation?.navigationAnchors?.('com.tencent.mm') ?? [],
+            checkpoint(inFlight, action) {
+              if (action) lastAction = action;
+              checkpoint(inFlight);
+            },
+          });
+          if (result.answer) return { status: 'succeeded', answer: result.answer, modelCalls: loop.modelCalls };
+          if (result.missingPrefix) return partial('FINDINGS_INCOMPLETE', '已翻页，但无法核实前几条视频的顺序或主题。');
+          inTopicRoute = false;
+          return;
+        }
+      }
       const inCollectionApp = await plan.checkCollectionApp(view, device, bounded, proof);
       plan.observe(view, proof);
       const collectionSearch = inCollectionApp && collectionQuery && plan.allowAutomaticRows &&
@@ -603,8 +640,18 @@ export async function runConversation(
       if (form && searchRequest?.firstResult && !capabilities.structuredResults)
         return partial('SEARCH_LAYOUT_UNAVAILABLE', localizedText('searchLayoutUnavailable'));
       const visualFallback = !!view.visualFallback;
-      const recovering = !!ranked && (visualFallback || consultGuide || settling >= 2 || routeMisses >= 2 || tracker.repeating || route.orderUnverified);
       const sendImage = useImages && imageIssue === undefined;
+      const locationScope = !useImages || !capabilities.screenshot || (!sendImage && !options?.locator) ||
+        form || blockedForm || swipeRequest?.reportOnly ? undefined
+        : !ranked ? 'open' as const
+        : inCollectionApp && !plan.completedSearch && !goals.pendingEvidence && !proof.search
+          ? route.searchLocation(view) : undefined;
+      const needsRecovery = visualFallback || consultGuide || settling >= 2 || routeMisses >= 2 ||
+        tracker.repeating || route.orderUnverified;
+      const lookup = locator.begin(page, locationScope, needsRecovery && !consultGuide && !returningToList &&
+        !searchFailure && !tracker.repeating && routeMisses < 2);
+      const { enabled: canLocate, description: locate, scope: scoped } = lookup;
+      const recovering = !!ranked && (needsRecovery || !!locate);
       // A failed screenshot can fall back to fresh controls only if a tree exists.
       if (visualFallback) captureIssue = undefined;
       const useNativeView = captureIssue !== undefined;
@@ -620,7 +667,7 @@ export async function runConversation(
         pendingFocus.window === focused.window && parseInt(pendingFocus.id, 16) === Number(focused.fieldId);
       pendingFocus = undefined;
       const inspectScreen = capabilities.screenshot && (!ranked || recovering) &&
-        (visualFallback || (!justFocused && !tappable.length && !nativeControls.fields.length) || inspectTextInApp === view.app ||
+        (!!locate || visualFallback || (!justFocused && !tappable.length && !nativeControls.fields.length) || inspectTextInApp === view.app ||
           (recovering && useImages && !imageIssue));
       if (insertion && (insertion.app !== view.app || insertion.window !== view.window ||
           (focused && focused.identity !== insertion.identity) || lastAction !== 'input_focused')) insertion = undefined;
@@ -629,11 +676,11 @@ export async function runConversation(
       let captured;
       try {
         if (inspectScreen && !useNativeView)
-          activity?.(localizedText(sendImage && !preferText ? 'readingScreenshot' : 'recognizingScreenText'));
+          activity?.(localizedText(locate ? 'locateTarget' : sendImage && !preferText ? 'readingScreenshot' : 'recognizingScreenText'));
         captured = await inspectFrame(device, identity, view, bounded, {
-          inspectScreen, sendImage, preferText, visualPoint, captureIssue, imageIssue, recognizeText,
+          inspectScreen, sendImage: sendImage && !locate, preferText, visualPoint, captureIssue, imageIssue, recognizeText,
           insertedText: insertion?.text,
-          navigation: inspectScreen && !ranked && !collection && !swipeRequest && !tappable.length &&
+          navigation: inspectScreen && !ranked && !collection && !swipeRequest && !locate && !tappable.length &&
             !nativeControls.fields.length && !focused && !focusTarget ? continuation?.navigationAnchors?.(view.app) : undefined,
         });
         captureIssue = undefined;
@@ -660,8 +707,16 @@ export async function runConversation(
         return;
       }
       const { frame, modelFrame, textStatus, screenText, matched } = captured;
-      if (screenText.size) available(view, screenText);
-      if (visualFallback && !frame && !captured.readable && !matched.size)
+      if (screenText.size) available(view, screenText, captured.ocrView);
+      const location = locate && captured.ocrImage
+        ? await locator.resolve(lookup, captured.ocrImage, view, nativeControls.icons, bounded) : undefined;
+      if (location?.target) matched.set(location.ref, location.target);
+      const locationStatus = location?.status;
+      // A planner can reject images while a separate locator still accepts
+      // them. Keep the checked frame available for a read-only lookup.
+      const noEvidence = visualFallback && !frame && !captured.readable && !matched.size;
+      const lookupOnly = noEvidence && canLocate && !locate && !!captured.ocrImage;
+      if (noEvidence && !lookupOnly && (!locationStatus || !sendImage))
         return partial('SCREEN_TEXT_UNAVAILABLE', localizedText('noVisualEvidence'), true);
       const channelVerified = !!channelQuery && visualFallback &&
         await videoSearchMatches(view, captured.ocrImage, channelQuery, bounded, recognizeText);
@@ -674,7 +729,7 @@ export async function runConversation(
       // readable native labels should not inherit a slow OCR pass.
       inspectTextInApp = '';
       const { native, pixels, unchanged } = await tracker.observe(identity, view, captured, preview);
-      const icons = frame ? visualIcons(view) : new Map<Control, Point>();
+      const icons = nativeControls.icons;
       const centers = [...icons.values()];
       const missedIcon = visualMiss?.icon;
       const sameIcon = missedIcon && centers.some(p => p.x === missedIcon.x && p.y === missedIcon.y);
@@ -709,11 +764,11 @@ export async function runConversation(
         newLabelRefs: newLabelRefs.length ? newLabelRefs : undefined,
         observationId: token,
         textStatus,
-        visualIconCenters: centers.length
-          ? centers.map(p => ({ x: Number(p.x.toFixed(4)), y: Number(p.y.toFixed(4)) }))
-          : undefined,
+        locationStatus,
+        visualIconCenters: (frame || canLocate) && centers.length ? centers.map(normalizedCenter) : undefined,
         screenText: [
-          ...[...matched].map(([ref, { label, x, y }]) => ({ ref, text: label, x, y, source: 'matchedIcon' })),
+          ...[...matched].map(([ref, { label, x, y, located }]) =>
+            ({ ref, text: label, x, y, source: located ? 'located' : 'matchedIcon' })),
           ...[...screenText].map(([ref, line]) => ({ ref, ...line })),
         ],
       };
@@ -723,12 +778,19 @@ export async function runConversation(
         form: !!form || !!blockedForm, sendImage, inspectScreen, useNativeView, swipeSpent: !!single.start,
       };
       const offered = conversationTools(token, platform, nativeControls, captured, decision,
-        plan.findingTargets(view, targets), collection && !route.seekingStart ? { active: activeItem, needsReviews: collection.needsReviews } : undefined).filter(t => (inCollectionApp || t.function.name !== 'input_text') &&
+        plan.findingTargets(view, targets), collection && !route.seekingStart ? { active: activeItem, needsReviews: collection.needsReviews } : undefined).filter(t =>
+          (!noEvidence || ['inspect_screen', 'wait', 'ask_user'].includes(t.function.name)) &&
+          (inCollectionApp || t.function.name !== 'input_text') &&
           (!blockedForm || t.function.name !== 'verified_search') &&
           (!keyboardUnavailable || t.function.name !== 'dismiss_keyboard'));
+      const actions = ranked ? rankedRecoveryTools(offered, ranked, inCollectionApp,
+        !!plan.completedSearch, route.orderUnverified || route.seekingStart, nativeControls, searchEntry(view)) : offered;
+      const modelTools = locationTools(token, actions, locationScope,
+        canLocate && !locate && !useNativeView && !tryAlternative, location?.ref);
       const local = consultGuide || routeMisses >= 2 || tracker.repeating ? undefined :
         ranked && !plan.completedSearch && !goals.pendingEvidence
-        ? route.enter(ranked.app, inCollectionApp, view, nativeControls, offered, token)
+        ? route.enter(ranked.app, inCollectionApp, view, nativeControls, modelTools, token,
+          lookup.auto ? location?.ref : undefined)
         : automatic && collection && (!unchanged || route.seekingStart || routeJustAdvanced)
           ? route.next(plan, session, activeItem, view, platform, nativeControls, offered, token) : undefined;
       // Let transitions settle. If the native route cannot advance, give
@@ -739,8 +801,6 @@ export async function runConversation(
       }
       if (local) settling = 0;
       else routeMisses = 0;
-      const modelTools = ranked && !local ? rankedRecoveryTools(offered, ranked, inCollectionApp,
-        !!plan.completedSearch, route.orderUnverified || route.seekingStart, nativeControls, searchEntry(view)) : offered;
       const nextDecision = tracker.repeating
         ? 'Repeated navigation without a verified milestone. Choose a different route using current evidence.'
         : decisionHint({ ...decision, unchanged, blocker, visualPoint: !!visualPoint });
@@ -766,7 +826,7 @@ export async function runConversation(
             ? [collectionHint(collection, activeItem), nextDecision].filter(Boolean).join(' ') : nextDecision,
       };
       return { round: {
-        view, local, frame, observation, metadata, modelTools, modelFrame, token,
+        view, local, frame, observation, metadata, modelTools, modelFrame, token, scoped,
         collection, targets, lastInput, verifiedInput, tryAlternative, screenText, matched, useNativeView,
         form, offeredSearch, icons, focusTarget, focused, activeItem, player, captured, native, page, pixels, tappable, sendImage,
       } };
@@ -825,7 +885,7 @@ export async function runConversation(
       }
       // Share the normal finish read with any outstanding checks. Before
       // navigating away, retain proof of a completed intermediate result.
-      const mayLeave = !choice.rejected && !['wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'save_finding', 'save_item'].includes(name);
+      const mayLeave = !choice.rejected && !['wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'locate', 'save_finding', 'save_item'].includes(name);
       const launchTarget = goals.unconfirmedApp;
       const cited = targets.get(a.evidence);
       const awaitingSwitch = cited && goals.waitingForSwitch(view, cited.node);
@@ -915,8 +975,8 @@ export async function runConversation(
         }
         if (name === 'verified_search' && form && offeredSearch)
           dispatchKey = JSON.stringify(['input', view.app, form.input, offeredSearch.query]);
-        const requestedPoint = { x: a.x, y: a.y };
-        const hit = name === 'tap_visual' ? topControlAt(view, requestedPoint) : undefined;
+        const requestedPoint = known ?? { x: a.x, y: a.y };
+        const hit = name === 'tap_visual' || known?.located ? topControlAt(view, requestedPoint) : undefined;
         const icon = hit && icons.get(hit);
         const visualTarget = icon ?? requestedPoint;
         const queryEdit = goals.inputs.pendingSearch;
@@ -924,7 +984,13 @@ export async function runConversation(
         let queryView: View | undefined;
         let queryButton: Control | undefined;
         let checkTarget = available;
-        if (ranked && !plan.completedSearch && name === 'tap' && target) {
+        if (round.scoped && known?.located) {
+          const scope = round.scoped;
+          checkTarget = fresh => {
+            available(fresh);
+            if (fresh.app !== view.app || !scope.accepts(fresh, visualTarget)) throw Error('STALE_OBSERVATION');
+          };
+        } else if (ranked && !plan.completedSearch && name === 'tap' && target) {
           checkTarget = fresh => {
             available(fresh);
             const matches = matchingControls(fresh, target.selector);
@@ -968,7 +1034,8 @@ export async function runConversation(
           if (needsTransition && tracker.stillAtStart && !proof.launch && !previous)
             return partial('TASK_INCOMPLETE', localizedText('goalMissing'), true);
         }
-        if (name === 'inspect_screen') description = localizedText('inspect');
+        if (name === 'locate') description = localizedText('locateTarget');
+        else if (name === 'inspect_screen') description = localizedText('inspect');
         else if (name === 'save_finding' || name === 'save_item') description = localizedText('savingFinding');
         else if (name === 'pause_video_center') description = localizedText('pauseVideoCenter');
         else if (name === 'verified_search' && offeredSearch)
@@ -1035,7 +1102,7 @@ export async function runConversation(
               inspectScreen: true, sendImage: false, recognizeText,
             }) : undefined;
             const fresh = reread?.ocrView ?? await observe(device, bounded);
-            available(fresh, reread?.screenText);
+            available(fresh, reread?.screenText, reread && view);
             const saved = name === 'save_item'
               ? saveItem(plan, session, args, targets, view, fresh, activeItem, usesOCR ? screenText : undefined, reread?.screenText)
               : plan.saveFinding(view, target!.node, fresh);
@@ -1043,6 +1110,9 @@ export async function runConversation(
             issue = saved.issue;
             description = await recordFinding(fresh, saved, target?.node.labels[0] ?? visual?.text ?? activeItem ?? '',
               name === 'save_item') ?? description;
+          } else if (name === 'locate') {
+            locator.request(page, a.description.trim());
+            outcome = 'observed';
           } else if (name === 'read_screen_text' || name === 'inspect_screen') {
             inspectTextInApp = view.app;
             outcome = 'observed';
@@ -1089,9 +1159,9 @@ export async function runConversation(
             if (tap && signature === lastDispatch) outcome = 'NO_PROGRESS';
             else {
               const fresh = finishView ?? await observe(device, bounded);
-              const scope = icon ? { kind: 'visualTap' as const, point: icon } : { kind: 'check' as const };
+              const scope = icon || known?.located ? { kind: 'visualTap' as const, point: visualTarget } : { kind: 'check' as const };
               guardObservation(identity, view, scope, checkTarget)(fresh);
-              const livePoint = tap ? { ...(known ?? visualTarget), bounds: icon ? hit?.bounds : undefined } : undefined;
+              const livePoint = tap ? { ...visualTarget, bounds: icon ? hit?.bounds : undefined, fixed: known?.located } : undefined;
               await executeImageTarget(device, identity, fresh, anchor, tap, bounded, livePoint);
               if (!tap) for (const check of verifiedGoals?.checks ?? [])
                 await record(recordStep(fresh, { action: 'check', ...check.selector }, check.node));
@@ -1332,7 +1402,7 @@ export async function runConversation(
     return await runConversationGraph<Round, Selection, ConversationResult>({
       checkTime, observe: observeRound, decide: decideRound, act,
       retryResult(result) {
-        if (result.status !== 'needs_review' || !result.reason || direct || (single.start && !single.report) ||
+        if (inTopicRoute || result.status !== 'needs_review' || !result.reason || direct || (single.start && !single.report) ||
             (result.replyRequested && (result.reason === 'SCREEN_TEXT_UNAVAILABLE' || isTransientObservation(result.reason))) ||
             !recoverable(result.reason)) return;
         if (result.reason.startsWith('SEARCH_')) searchFailure = result.answer;
@@ -1340,7 +1410,8 @@ export async function runConversation(
       },
       retryError(error) {
         const code = reason(error);
-        if (direct || (single.start && !single.report) ||
+        // The video graph owns its own retries and the ordered prefix.
+        if (inTopicRoute || direct || (single.start && !single.report) ||
             !(isTransientObservation(code) || isTargetUnavailable(code) || retryableModelError(code))) return;
         return code;
       },

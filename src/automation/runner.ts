@@ -1,4 +1,5 @@
 import type { Decide } from '../ai/loop/protocol.js';
+import type { LocatorOptions } from '../ai/tools/locate.js';
 import { runAgent } from '../ai/agent/agent.js';
 import type { Device } from '../features/bluetooth/navigation.js';
 import { ActionExecutor } from '../execution/executor.js';
@@ -20,13 +21,14 @@ export async function executeRound(
     task?: Task;
     decide?: Decide;
     vision?: boolean;
+    locatorOptions?: LocatorOptions;
   },
   signal: AbortSignal,
   progress: Progress = () => {},
 ) {
   signal.throwIfAborted();
   if (plan.decide && plan.task)
-    return runTask(device, identity, plan.task, plan.decide, !!plan.vision, signal, progress);
+    return runTask(device, identity, plan.task, plan.decide, !!plan.vision, signal, progress, plan.locatorOptions);
   if (plan.decide)
     return runAgent(ActionExecutor.settings(device, signal), plan.decide, undefined, signal, progress);
   throw new Error('MISSING_TASK');

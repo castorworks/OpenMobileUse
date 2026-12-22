@@ -3,8 +3,28 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
 import { captureView } from '../../../dist/perception/capture.js';
-import { readObservation } from '../../../dist/execution/observation.js';
+import { readObservation, withObservationSignal } from '../../../dist/execution/observation.js';
+import { request } from '../../../dist/devices/appium/protocol.js';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
+
+test('cancelling an observation aborts its in-flight Appium read without affecting other reads or writes', async t => {
+  const signals = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    signals.push(signal);
+    if (signals.length === 1) await new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    return Response.json({ value: true });
+  });
+  const stop = new AbortController();
+  const endpoint = 'http://127.0.0.1:4723/session/test/';
+  const first = readObservation(() => request(endpoint + 'source', 'GET'), stop.signal);
+  const sibling = request(endpoint + 'screenshot', 'GET');
+  const write = withObservationSignal(stop.signal, () => request(endpoint + 'actions', 'POST', {}));
+  stop.abort(Error('CANCELLED'));
+  await assert.rejects(first, /CANCELLED/);
+  assert.deepEqual(await Promise.all([sibling, write]), [true, true]);
+  assert.deepEqual(signals.map(signal => signal.aborted), [true, false, false]);
+});
 
 test('Harmony discards truncated and incomplete layouts before exposing a fresh tree', async () => {
   const phone = new Harmony('phone', () => assert.fail('unexpected action'));

@@ -1,7 +1,7 @@
 import type { View } from '../../execution/step-model.js';
 
 type ScreenText = ReadonlyMap<string, { text: string; x: number; y: number }>;
-type Line = { text: string; y: number; field: boolean };
+type Line = { text: string; y: number; field: boolean; ocr?: string };
 
 // Compare complete UI prompts, never substrings in an article, a query or a review.
 const key = (text: string) => text.normalize('NFKC').toLowerCase()
@@ -18,6 +18,31 @@ const verifyTitle = /^(?:验证(?:手机号(?:码)?|手機號(?:碼)?|身份|邮
 const code = /^(?:(?:短信|手机|邮箱|动态)?验证码|(?:sms|email|verification|security|onetime)code|otp|onetimepassword)$/u;
 const requestCode = /^(?:(?:获取|发送|重新发送)(?:短信)?验证码|(?:send|resend|get)(?:verification)?code)$/u;
 const enterCode = /^(?:(?:请|請)?(?:输入|輸入)(?:\d位)?(?:(?:短信|手机|邮箱)?验证码|(?:支付|登录)?密码)|(?:please)?enter(?:the|your)?(?:\ddigit)?(?:(?:verification|security|onetime|sms|email)code|passcode|password|pin))$/u;
+const bareCredential = /^(?:验证码|密[码碼]|password|pin)$/u;
+const password = /^(?:(?:支付|登录)?密[码碼]|password|passcode|pin)$/u;
+const confirm = /^(?:确认|确认密码|确定|提交|继续|下一步|取消|验证|解锁|confirm|submit|continue|next|cancel|verify|unlock|ok)$/u;
+const entryInstruction = /^(?:(?:请|請)?(?:输入|輸入|填写).{0,16}(?:验证码|密[码碼]|pin)|(?:please)?(?:enter|type).{0,24}(?:code|password|pin))/u;
+const credentialValue = /^(?:\d{4,8}|[•●*]{3,})$|(?:验证码已发送|重新获取|重新发送|秒后重试|resendcode|codesentto)/u;
+
+// A bare word from OCR can be a heading. Require nearby prose and rule out
+// indications of a credential form before treating it as ordinary content.
+function articleHeading(heading: Line, lines: Line[]) {
+  if (!heading.ocr || !bareCredential.test(heading.text)) return false;
+  const body = new Set<string>();
+  let hasSentenceEnd = false;
+  for (const line of lines) {
+    if (line === heading) continue;
+    if ([code, password, login, account, confirm, verifyTitle, requestCode, entryInstruction, credentialValue]
+      .some(pattern => pattern.test(line.text)))
+      return false;
+    if (!line.ocr || line.y <= heading.y || line.y - heading.y > 0.35) continue;
+    if ((line.ocr.match(/\p{Script=Han}/gu)?.length ?? 0) < 12 && (line.ocr.match(/\p{L}{2,}/gu)?.length ?? 0) < 6)
+      continue;
+    body.add(line.text);
+    if (/[。！？.!?]\s*$/u.test(line.ocr)) hasSentenceEnd = true;
+  }
+  return hasSentenceEnd && body.size >= 2;
+}
 
 export function accessGate(view: View, screenText?: ScreenText): 'login' | 'verification' | undefined {
   const lines: Line[] = [];
@@ -32,19 +57,18 @@ export function accessGate(view: View, screenText?: ScreenText): 'login' | 'veri
   for (const line of screenText?.values() ?? []) {
     const x = line.x * view.width, y = line.y * view.height;
     if (fields.some(({ bounds: b }) => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height)) continue;
-    lines.push({ text: key(line.text), y: line.y, field: false });
+    lines.push({ text: key(line.text), y: line.y, field: false, ocr: line.text });
   }
 
   const nearby = (line: Line, pattern: RegExp) => lines.some(item =>
     !item.field && Math.abs(item.y - line.y) <= 0.35 && pattern.test(item.text));
   for (const line of lines) {
     if (challenge.test(line.text) || enterCode.test(line.text)) return 'verification';
-    // Screenshot-only observations cannot mark an OCR label as an editor.
-    if (view.visualFallback && /^(?:(?:支付|登录)?密[码碼]|password|passcode|pin)$/u.test(line.text))
-      return 'verification';
-    if (code.test(line.text) && (view.visualFallback || line.field || nearby(line, verifyTitle) || nearby(line, requestCode)))
+    if (code.test(line.text) && (line.field || nearby(line, verifyTitle) || nearby(line, requestCode)))
       return 'verification';
     if (requestCode.test(line.text) && nearby(line, verifyTitle)) return 'verification';
+    if (view.visualFallback && (password.test(line.text) || code.test(line.text)) &&
+      (view.visualEditorInactive !== true || fields.length || !articleHeading(line, lines))) return 'verification';
   }
 
   // A navigation button or a promotion offering sign-in is not a wall.

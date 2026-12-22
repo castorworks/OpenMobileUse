@@ -144,6 +144,56 @@ iOS 的 `back` 需要指定页面上的导航或取消按钮，鸿蒙与 Android
 node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙是否开启' --json
 ```
 
+### 按描述定位图形按钮
+
+开启识图后，对话与自动导航共用 `locate`。服务把当前截图和目标描述交给定位模型，定位请求不带对话历史、技能正文或操作工具。候选编号仅对本次观察有效。定位本身不会操作手机，点击前服务会重新匹配图像并检查窗口。
+
+例如，要求搜索并按原顺序读取前几条结果时，服务优先使用明确的原生搜索入口。若顶部工具栏只有无标签图标，服务可以自动定位全局搜索入口。搜索词和结果页核实前不会滑动推荐列表。对于双列列表，服务从卡片标题控件或与卡片摘要一致的标题文字中读取结果，按卡片顶边从上到下、同高从左到右排序，再次读屏确认。
+
+使用工作台保存的主模型、单模型环境变量或自动发现的 Ollama 时，服务优先用已安装的本地 UI-Venus 定位。未安装时由已授权的对话模型处理。设置 `OMU_MODEL_PROFILES` 后只使用显式配置。要单独指定视觉模型，在主配置的 `locatorProfile` 中填入另一个模型的配置 ID。以下示例使用两个兼容 Chat Completions 的服务。请换成实际地址和模型名，重启服务，使用 `chat --model-profile main --vision`。工作台中可选择同一个配置并开启对话截图。
+
+```json
+[
+  {"id":"main","baseURL":"http://127.0.0.1:8000/v1","model":"chat-model","allowsImages":true,"locatorProfile":"icons"},
+  {"id":"icons","baseURL":"http://127.0.0.1:18347/v1","model":"UI-Venus-1.5-2B","allowsImages":true,"locatorFormat":"point-1000"}
+]
+```
+
+两个配置都须允许接收截图。单独配置定位模型后，对话模型仍可按需查看画面。关闭识图时不会调用定位模型。定位模型需要支持图片输入和纯文本 JSON 回复，无需支持工具调用。
+
+- 上例在定位模型上设了 `locatorFormat: "point-1000"`。模型接收一条图片在前、描述在后的消息，返回相对整张截图的整数坐标，如 `[870,90]`。原点在左上角，两个值都须大于 0 且小于 1000。找不到时返回 `[-1,-1]`。
+- 省略 `locatorFormat` 时，请求还会提供可用的图标中心。模型返回候选编号 `{"ref":"i2"}`、0 到 1 之间的相对坐标 `{"x":0.87,"y":0.09}` 或 `null`。服务不会根据数值猜测坐标单位。
+
+#### 安装和复测本机 UI-Venus
+
+在主机用户目录下的 `.cache/openmobileuse/UI-Venus-1.5-2B-Q4_K_M` 放置以下文件。也可在启动服务时用 `OMU_UI_VENUS_DIR` 指定这个目录，设为空字符串可关闭自动发现。推理程序会在本机运行，只使用可信的发行包。
+
+```text
+UI-Venus-1.5-2B.Q4_K_M.gguf
+UI-Venus-1.5-2B.mmproj-Q8_0.gguf
+llama/llama-server.exe  (Windows)
+llama/llama-server      (macOS)
+```
+
+把对应系统的 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 多模态发行包及其依赖一起解压到 `llama` 下。从 [UI-Venus-1.5-2B 的社区量化仓库](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main) 获取两个 GGUF 文件。重启服务后，允许识图的默认配置会在 `/api/capabilities` 返回 `locatorProfile` 为 `UI-Venus-1.5-2B`。第一次定位时服务在随机本机端口启动推理进程，空闲 5 分钟或服务关闭后终止。运行故障时不会把这次定位请求转发给其他模型。
+
+开启识图后，可单独发送 `/locate 顶部的搜索放大镜` 检查当前页面的候选坐标。这条只读命令仅使用服务托管的本机模型，不调用主模型，不点击。坐标以左上角为原点，范围为 0 到 1。要用模拟页面复测，在源码根目录执行 `npm run build` 后运行 `node scripts/locator-eval.mjs --local`。
+
+#### 独立运行定位服务
+
+可用支持多模态的 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 运行 [UI-Venus-1.5-2B](https://huggingface.co/inclusionAI/UI-Venus-1.5-2B)。从[社区 GGUF 仓库](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main) 下载下方命令中的两个文件。确保 `llama-server` 在 PATH 中，进入权重目录启动只监听本机的服务。
+
+```sh
+llama-server --offline --no-webui --host 127.0.0.1 --port 18347 --temp 0 --parallel 1 --timeout 60 --ctx-size 4096 --alias UI-Venus-1.5-2B -m UI-Venus-1.5-2B.Q4_K_M.gguf --mmproj UI-Venus-1.5-2B.mmproj-Q8_0.gguf
+```
+
+在另一个终端进入源码根目录运行以下命令。脚本用模拟页面和预设的规划步骤调用真实定位模型，检查最终模拟点击是否落在目标内，以及目标缺失时是否跳过点击。它不会连接手机。可省略最后的 PNG 路径。红圈标记实际派发的模拟点击，已有文件不会被覆盖。
+
+```sh
+npm run build
+node scripts/locator-eval.mjs http://127.0.0.1:18347/v1 UI-Venus-1.5-2B locator-eval.png
+```
+
 ## Agent 自主导航
 
 `agent` 按任务文件让模型逐步操作手机。主机只执行任务允许的动作，并根据新的观察独立核对检查点。用 `--repeat` 指定运行 1 至 100 轮，用 `--output <目录>` 保存 JSON 报告。
@@ -173,7 +223,7 @@ node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-searc
 
 任务 JSON 包含 `schemaVersion: 1`、`id`、`goal`、允许的前台 `apps`、命名的 `actions`、有序 `checkpoints`，以及可选的 `limits.turns`（默认 20，最多 100）、`limits.ms`（默认 120000，最多 600000）。每个动作指定所在 App 和一项允许的设备操作。检查点指定所需动作 `afterAction`、目标 App、控件及所需状态。
 
-模型只看到当前 App、允许的动作名称和检查点。需要看图才能定位的控件（例如包含图像的画布），在动作中声明 `visual: true`，并用 `id` 或 `label` 唯一定位该控件。启用 `--vision` 后，模型可以请求查看该控件区域的截图（`request_view`），在截图内选择点击位置（`tap_visual`），由主机换算成设备坐标执行。截图只在内存中保留。
+对于需要看图才能定位的控件（例如画布），在动作中声明 `visual: true`，并用 `id` 或 `label` 唯一指定控件。启用 `--vision` 后，模型可以用 `request_view` 请求该控件区域的截图。若配置了独立定位模型，服务只将这块截图和从动作名称提取的描述交给它。建议坐标只在当前观察中有效。主模型核对截图后可用 `tap_visual` 选择区域内的点击位置，主机会将其换算成设备坐标。
 
 ## 诊断与恢复
 

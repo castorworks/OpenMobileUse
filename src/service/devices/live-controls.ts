@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import type { Target, View } from '../../devices/types.js';
+import { observationFailure, reportObservationCheck } from '../../execution/observation.js';
 import { object } from '../../shared/validation.js';
 import { ServiceError } from '../../storage/run-store.js';
 import type { RunRequest, ServicePrincipal } from '../runs/contracts.js';
 import type { BindPreviewTouch, ClipboardCommand, ClipboardSender, PreviewFrame, PreviewTouch, TouchSender } from './live-preview.js';
 
 type ControlReference = { id: string; sequence: number; frame: number; width: number; height: number };
+
+function stalePreview(check: string): never {
+  reportObservationCheck('STALE_OBSERVATION', check);
+  throw new ServiceError(409, 'STALE_OBSERVATION');
+}
 export type ClipboardInput = ControlReference & ClipboardCommand;
 export type TouchInput = ControlReference & PreviewTouch & {
   gestureId: string;
@@ -78,7 +84,7 @@ export class LiveControls {
     const viewer = this.viewers.get(input.id)!;
     if (!viewer.touch || viewer.format !== 'h264') throw new ServiceError(409, 'NATIVE_TOUCH_UNAVAILABLE');
     if (!Number.isSafeInteger(input.sequence) || input.sequence <= viewer.sequence)
-      throw new ServiceError(409, 'STALE_OBSERVATION');
+      stalePreview('LIVE_TOUCH_SEQUENCE');
     viewer.sequence = input.sequence;
     return viewer.touch;
   }
@@ -107,23 +113,26 @@ export class LiveControls {
     const frame = reference.frame as number;
     if (!viewer || viewer.deviceId !== request.deviceId || viewer.target.id !== target.id ||
         viewer.target.platform !== target.platform || viewer.principal.subject !== principal.subject ||
-        viewer.principal.tokenId !== principal.tokenId || frame < 1 || frame < viewer.since || frame > viewer.frame)
-      throw new ServiceError(409, 'STALE_OBSERVATION');
+        viewer.principal.tokenId !== principal.tokenId) stalePreview('LIVE_STREAM_CHANGED');
+    if (frame < 1 || frame > viewer.frame) stalePreview('LIVE_FRAME_UNAVAILABLE');
+    if (frame < viewer.since) stalePreview('LIVE_FORMAT_CHANGED');
     // Admission allows a little decoder/network lag. The last frame remains
     // valid until superseded, even if no motion has occurred for minutes.
-    if (!createdAt && frame !== viewer.frame &&
-        (viewer.frame - frame >= 64 || performance.now() - viewer.sent[(frame + 1) % 64] > 1000))
-      throw new ServiceError(409, 'STALE_OBSERVATION');
+    if (!createdAt && frame !== viewer.frame) {
+      if (viewer.frame - frame >= 64) stalePreview('LIVE_FRAME_SUPERSEDED');
+      if (performance.now() - viewer.sent[(frame + 1) % 64] > 1000) stalePreview('LIVE_FRAME_EXPIRED');
+    }
     // Session startup can take time. Never replay a delayed gesture after it.
     if (createdAt && Date.now() - Date.parse(createdAt) > 10_000)
-      throw new ServiceError(409, 'STALE_OBSERVATION');
+      stalePreview('LIVE_GESTURE_DEADLINE');
   }
 }
 
 // Compare aspect ratios, not pixel counts. Video encoders scale and round
 // the short edge; iPhone actions use points while MJPEG uses pixels.
 export function checkLiveGeometry(reference: unknown, view: View) {
-  if (!object(reference)) throw Error('STALE_OBSERVATION');
+  if (!object(reference)) throw observationFailure('STALE_OBSERVATION', 'LIVE_GEOMETRY_MISSING');
   const scale = Number(reference.width) * view.height / (Number(reference.height) * view.width);
-  if (!Number.isFinite(scale) || Math.abs(scale - 1) > 0.025) throw Error('STALE_OBSERVATION');
+  if (!Number.isFinite(scale) || Math.abs(scale - 1) > 0.025)
+    throw observationFailure('STALE_OBSERVATION', 'LIVE_ASPECT_RATIO_CHANGED');
 }

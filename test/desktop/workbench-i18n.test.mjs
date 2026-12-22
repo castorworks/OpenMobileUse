@@ -4,6 +4,7 @@ import test from 'node:test';
 import { translatePage, t, counted, describe, nice } from '../../desktop/renderer/i18n/index.mjs';
 import { turnAnswer, turnStatusText } from '../../desktop/renderer/chat/timeline.mjs';
 import { awaitingReply } from '../../desktop/renderer/chat/continuation.mjs';
+import { createServiceEditor } from '../../desktop/renderer/settings/service.mjs';
 
 test('The workbench translates its markup, accessible labels and messages when the language changes', async () => {
   const html = await readFile(new URL('../../desktop/index.html', import.meta.url), 'utf8');
@@ -46,6 +47,44 @@ test('The workbench translates its markup, accessible labels and messages when t
     for (const code of ['GUIDE_TOO_LARGE', 'GUIDE_INVALID_RESPONSE', 'MODEL_NETWORK_ERROR', 'MODEL_HTTP_429', 'CONTEXT_BUDGET'])
       assert.match(describe(code), language === 'en' ? /[a-z]/ : /\p{Script=Han}/u);
     assert.equal(draft.textContent, '原始内容 / Original content');
+  }
+});
+
+test('screenshot settings name both recipients for the selected profile in either language', () => {
+  const fields = new Map();
+  const $ = id => {
+    if (!fields.has(id)) fields.set(id, { value: '', checked: false, dataset: {} });
+    return fields.get(id);
+  };
+  $('connection-mode').value = 'custom';
+  $('endpoint').value = 'https://service.invalid';
+  const model = { mode: 'custom', endpoint: $('endpoint').value, modelProfiles: [
+    { id: 'main', allowsImages: true, locatorProfile: 'phone-icons' },
+    { id: 'phone-icons', allowsImages: true },
+    { id: 'text-only', allowsImages: false },
+  ] };
+  createServiceEditor({ $, model });
+  const hint = $('images-hint');
+  for (const language of ['zh-CN', 'en']) {
+    translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
+    const select = value => {
+      $('model-id').value = value;
+      $('model-id').onchange();
+    };
+    $('use-images').checked = false;
+    select('');
+    assert.match(hint.textContent, language === 'zh-CN' ? /手机截图.*main.*定位模型.*phone-icons/ : /screenshots.*main.*locator.*phone-icons/);
+    select('phone-icons');
+    assert.equal(hint.textContent, t('imagesAllowed'));
+    select('text-only');
+    assert.equal(hint.textContent, t('imagesDenied'));
+    $('use-images').checked = true;
+    $('use-images').onchange();
+    assert.equal(hint.textContent, t('chooseImageProfile'));
+    assert.equal(hint.dataset.tone, 'warning');
+    select('main');
+    assert.equal(hint.textContent, t('imagesWithLocator', { model: 'main', locator: 'phone-icons' }));
+    assert.equal(hint.dataset.tone, '');
   }
 });
 
@@ -117,6 +156,7 @@ test('collection and budget pauses keep their reason even for older turns marked
     translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
     for (const [reason, zh, en] of [
       ['FINDINGS_INCOMPLETE', '采集未完成', 'Collection incomplete'],
+      ['STALE_OBSERVATION', '画面已变化', 'Screen changed'],
       ['DEVICE_LOCKED', '因锁屏暂停', 'Paused at the lock screen'],
       ['TIME_BUDGET', '本轮时间已用完', 'Time limit reached'],
       ['DECISION_BUDGET', '本轮已达决策上限', 'Decision limit reached'],
@@ -147,6 +187,18 @@ test('old stock lock prompts explain conditional preparation without replacing s
     const turn = { assistant: old, status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true };
     assert.equal(turnAnswer(turn), t('lockPauseHelp'));
     assert.equal(turnAnswer({ ...turn, reason: 'DEVICE_AUTH_REQUIRED' }), old);
+    const partial = 'Item 1\n' + old;
+    assert.equal(turnAnswer({ ...turn, assistant: partial }), partial);
+  }
+});
+
+test('a stale video prompt in history offers a fresh check while preserving custom replies', () => {
+  for (const language of ['zh-CN', 'en']) {
+    translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
+    const old = language === 'zh-CN' ? '多次读取后仍未取得稳定的手机画面。请确认手机已解锁并停在目标应用后回复。'
+      : 'The phone screen remained unstable after several attempts. Please unlock the phone, open the target app, and reply.';
+    const turn = { assistant: old, status: 'needs_review', reason: 'STALE_OBSERVATION', replyRequested: true };
+    assert.equal(turnAnswer(turn), t('screenChangedHelp'));
     const partial = 'Item 1\n' + old;
     assert.equal(turnAnswer({ ...turn, assistant: partial }), partial);
   }

@@ -3,7 +3,7 @@ import type { Platform, StepDevice, View } from '../devices/types.js';
 import { bluetoothDefinition } from '../features/bluetooth/task.js';
 import { appLookup, launchIdPattern } from '../skills/application.js';
 import { checkDeviceLock, guardObservation, screenAvailable } from './guards.js';
-import { isTargetUnavailable, isTransientObservation, readObservation, reason } from './observation.js';
+import { isTargetUnavailable, isTransientObservation, observationFailure, readObservation, reason } from './observation.js';
 import { containsPoint, hasWrittenValue, resolveControl, visibleCenter } from './selectors.js';
 import { checkOrdinaryField, sensitiveText } from './field-safety.js';
 
@@ -18,7 +18,8 @@ function sourceField(view: View) {
   // Reject newlines and WebDriver special keys, including Return and Enter.
   if (!text?.trim() || text.length > 200 || /[\p{Cc}\p{Cs}\u2028\u2029\uE000-\uE05D]/u.test(text))
     throw Error('INVALID_INPUT_TEXT');
-  if (/^[•●*]{3,}$/.test(text) || sensitiveText.test(text)) throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+  if (/^[•●*]{3,}$/.test(text) || sensitiveText.test(text))
+    throw observationFailure('SENSITIVE_OR_BLOCKED_SCREEN', 'HANDOFF_SENSITIVE_VALUE');
   return { field, text };
 }
 
@@ -101,11 +102,12 @@ export async function executeAppAction(step: AppAction, view: View, device: Step
     const owner = sourceField(fresh);
     if (fresh.focusedEditorIdentity !== view.focusedEditorIdentity || fresh.windowIdentity !== view.windowIdentity ||
         owner.field.id !== source.field.id || owner.field.role !== source.field.role || owner.text !== source.text ||
-        !hasWrittenValue(view, fresh, source.field, undefined, source.text)) throw Error('STALE_OBSERVATION');
+        !hasWrittenValue(view, fresh, source.field, undefined, source.text))
+      throw observationFailure('STALE_OBSERVATION', 'HANDOFF_SOURCE_FIELD_CHANGED');
   }
   await checkDeviceLock(device);
   const current = await readObservation(() => device.foregroundApp(), signal);
-  if (source && current !== view.app) throw Error('STALE_OBSERVATION');
+  if (source && current !== view.app) throw observationFailure('STALE_OBSERVATION', 'HANDOFF_SOURCE_APP_CHANGED');
 
   try {
     const target = current === expected ? current :

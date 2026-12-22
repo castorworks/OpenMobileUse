@@ -18,13 +18,13 @@ export function topControlAt(view: View, point: Point) {
   }
 }
 
-// Some toolbars expose touch bounds for their icons without a name or a replayable selector.
+// An opaque or repeated resource ID tells us nothing about the glyph.
 // Only a frontmost, fully visible, icon-sized button supplies a centre for pixel verification.
 export function visualIcons(view: View) {
   const icons = new Map<Control, Point>();
   const maxSide = Math.min(view.width, view.height) / 6;
   for (const node of view.controls) {
-    if (!isIconControl(node) || node.id || node.labels.length) continue;
+    if (!isIconControl(node) || node.labels.length) continue;
     const b = node.bounds;
     if (b.x < 0 || b.y < 0 || b.x + b.width > view.width || b.y + b.height > view.height) continue;
     const longest = Math.max(b.width, b.height);
@@ -35,6 +35,10 @@ export function visualIcons(view: View) {
     if (icons.size >= observationItemLimit) break;
   }
   return icons;
+}
+
+export function normalizedCenter(point: Point) {
+  return { x: Number(point.x.toFixed(4)), y: Number(point.y.toFixed(4)) };
 }
 
 // Dense trees often list layout wrappers before the toolbar and its controls.
@@ -63,6 +67,7 @@ function rankedControls(view: View, visualPoint: Point | undefined, request: str
 
 export function screenControls(view: View, visualPoint: Point | undefined, previousLabels: Set<string> | undefined, request: string, collecting = false) {
   const targets = new Map<string, { node: Control; selector: Selector }>();
+  const icons = visualIcons(view);
   const hidden = collecting ? coveredLabels(view) : undefined;
   const controls = [];
   for (const { node, atVisualTarget } of rankedControls(view, visualPoint, request)) {
@@ -72,10 +77,12 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
     const selector = (collecting ? itemSelector(view, node) : uniqueSelector(view, node)) ?? anonymousInput(view, node);
     if (!selector) continue;
     const ref = 'n' + (targets.size + 1);
+    const icon = icons.get(node);
     const summary = {
       ref,
       id: node.id.slice(0, 90),
       label: node.labels.join(' · ').slice(0, 140),
+      ...(icon && normalizedCenter(icon)),
       ...(collecting && node.labels.length && {
         x: Math.round(1000 * (node.bounds.x + node.bounds.width / 2) / view.width) / 1000,
         y: Math.round(1000 * (node.bounds.y + node.bounds.height / 2) / view.height) / 1000,
@@ -106,7 +113,7 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
   const tappable = refs(n => n.enabled && !!(n.id || n.labels.length));
   const fields = refs(n => n.enabled && n.editable);
   const navigation = refs(n => n.enabled && !!n.navigation);
-  return { targets, controls, newLabelRefs, tappable, fields, navigation };
+  return { targets, controls, newLabelRefs, tappable, fields, navigation, icons };
 }
 
 export async function inspectFrame(
@@ -117,7 +124,7 @@ export async function inspectFrame(
   },
 ) {
   const screenText = new Map<string, { text: string; x: number; y: number }>();
-  const matched = new Map<string, NavigationAnchor & Point>();
+  const matched = new Map<string, NavigationAnchor & Point & { located?: boolean }>();
   let textStatus = captureIssue ?? imageIssue;
   let frame: Buffer | undefined;
   let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;

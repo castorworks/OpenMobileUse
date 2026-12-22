@@ -55,7 +55,7 @@ function plainRead(request: string, clause: string, start: number, noun: string,
   const command = clause.slice(0, start).trim();
   if (!/^(?:把|将|提取|摘录|收集|采集|整理|记录|列出|获取|查看|查找|找到?|(?:extract|list|collect|show|find|record)(?:\s+the)?)?$/.test(command)) return false;
   const fields = noun.replace(entities, '');
-  return !fields.replace(/店铺名称|店铺名字|店名|名称|名字|信息|资料|详情|价格|人均|地址|评分|距离|营业时间|评论|评价|点评|评语|正文|以及|和|及|与|的|提取|收集|整理|列出|出来|[、\s]|\b(?:and|with|their|names?|information|details?|prices?|ratings?|addresses|comments?|reviews?)\b/g, '');
+  return !fields.replace(/店铺名称|店铺名字|店名|名称|名字|标题|信息|资料|详情|价格|人均|地址|评分|距离|营业时间|评论|评价|点评|评语|正文|以及|和|及|与|的|提取|收集|整理|列出|出来|[、\s]|\b(?:and|with|their|names?|titles?|information|details?|prices?|ratings?|addresses|comments?|reviews?)\b/g, '');
 }
 
 // Recognize explicit ranked collections even for an unfamiliar noun, e.g.

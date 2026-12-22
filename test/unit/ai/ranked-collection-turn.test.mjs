@@ -66,7 +66,7 @@ async function run(device, user, choices, options = {}) {
   let state;
   const decide = async (messages, tools, deadline, count) => {
     count();
-    const obs = JSON.parse(messages.at(-1).content);
+    const obs = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
     const ref = label => [...obs.controls, ...obs.screenText].find(n => (n.label || n.text) === label)?.ref;
     const action = choices[seen.length];
     seen.push(obs);
@@ -77,7 +77,7 @@ async function run(device, user, choices, options = {}) {
   };
   const result = await runConversation(device, 'test', options.platform ?? 'harmony', [{ user, collection: options.collection }], decide,
     AbortSignal.timeout(8000), async step => recorded.push(step), (_, status) => outcomes.push(status),
-    () => true, options.activity, false, undefined, options.ocr, undefined,
+    () => true, options.activity, options.images ?? false, undefined, options.ocr, options.vision,
     { previous: options.previous, save: s => { state = structuredClone(s); } }, options.deadline);
   return { result, recorded, state, outcomes, seen };
 }
@@ -329,6 +329,105 @@ test('a structured query is typed literally into the unique search form without 
   assert.deepEqual(result.items.map(i => i.title), title);
   assert.deepEqual(device.actions, ['search_bar', collection.query, 'search_button']);
   assert.equal(recorded.find(step => step.action === 'verifiedSearch').query, collection.query);
+});
+
+async function iconSearch() {
+  const device = regularList('harmony');
+  const { view, actions } = device;
+  const collection = { app: view.app, query: '枕头', limit: 2, format: 'text' };
+  const results = view.controls;
+  const icon = text('', '', 60, 'Image', 25, 32);
+  view.controls = [{ ...icon, role: 'Row', clickable: true }, { ...icon, clickable: false },
+    text('latest', '推荐', 130)];
+  const png = await sharp(Buffer.from('<svg width="420" height="860"><rect width="100%" height="100%" fill="white"/>' +
+    '<circle cx="39" cy="74" r="11" stroke="black" fill="none" stroke-width="4"/>' +
+    '<path d="M47 82 L57 92" stroke="black" stroke-width="4"/></svg>')).png().toBuffer();
+  device.screenshot = async () => png;
+  const field = { ...text('search_input', '', 10, 'TextArea'), editable: true, focused: true, value: '' };
+  device.perform = async (step, _before, target) => {
+    actions.push(step.kind === 'input' ? step.text : target?.id ?? step.kind);
+    if (step.kind === 'input') field.value = step.text;
+    else if (step.kind === 'tap' && step.point) {
+      assert.ok(step.point.x < .14 && step.point.y < .12);
+      view.controls = [field, text('submit', '搜索', 10, 'Text', 310, 80)];
+    } else if (target?.id === 'submit' && field.value === collection.query) view.controls = results;
+    else assert.fail('unexpected navigation');
+  };
+  const locator = async (messages, tools, _deadline, count) => {
+    count();
+    assert.deepEqual(tools, []);
+    assert.match(messages[0].content[1].text, /搜索/);
+    assert.doesNotMatch(messages[0].content[1].text, /枕头|推荐|inventory/);
+    return { role: 'assistant', content: '[98,88]', tool_calls: [] };
+  };
+  const options = { collection, images: true, ocr: async () => [], vision: { locator, locatorFormat: 'point-1000' } };
+  return { device, options };
+}
+
+test('a ranked task can locate an anonymous toolbar icon, verify the query and read the list without feed swipes', async () => {
+  const { device, options } = await iconSearch();
+  const { result, recorded, seen } = await run(device, '查找商品', [], options);
+  assert.equal(result.status, 'succeeded', JSON.stringify(result));
+  assert.equal(seen.length, 0);
+  assert.equal(result.modelCalls, 1);
+  assert.deepEqual(device.actions, ['tap', '枕头', 'submit']);
+  assert.deepEqual(result.items.map(item => item.title), title);
+  assert.deepEqual(recorded.slice(0, 2).map(step => step.action), ['tapImage', 'verifiedSearch']);
+});
+
+test('guide-driven ranked recovery can only request the scoped lookup and tap its current ref', async () => {
+  const { device, options } = await iconSearch();
+  options.vision.guidance = { name: 'guide', markdown: 'Check the toolbar.' };
+  const { result, seen } = await run(device, '查找商品', [
+    (_ref, obs, tools) => {
+      assert.ok(!tools.some(t => ['tap', 'tap_visual', 'swipe'].includes(t.function.name)));
+      const lookup = tools.find(t => t.function.name === 'locate');
+      const [description] = lookup.function.parameters.properties.description.enum;
+      assert.equal(validateCall(tools, 'locate', JSON.stringify({ observationId: obs.observationId,
+        description: '其他图标' })), 'INVALID_ARGUMENTS');
+      return ['locate', { description }];
+    },
+    (_ref, obs, tools) => {
+      const hit = obs.screenText.find(c => c.source === 'located');
+      const tap = tools.find(t => t.function.name === 'tap');
+      assert.deepEqual(tap.function.parameters.properties.target.enum, [hit.ref]);
+      return ['wait', {}];
+    },
+    (_ref, obs, tools) => {
+      assert.ok(!obs.screenText.some(c => c.source === 'located'));
+      assert.ok(!tools.some(t => ['tap', 'tap_visual', 'swipe'].includes(t.function.name)));
+      timeout();
+    },
+  ], options);
+  assert.equal(result.reason, 'TIME_BUDGET', JSON.stringify(result));
+  assert.equal(seen.length, 3);
+  assert.deepEqual(device.actions, []);
+});
+
+test('a conflicting native entry, disabled images or a locator miss never authorize tapping or scrolling the feed', async () => {
+  for (const mode of ['ambiguous', 'off', 'miss', 'stale']) {
+    const { device, options } = await iconSearch();
+    const lookup = options.vision.locator;
+    let calls = 0;
+    const conflict = () => device.view.controls.push(text('search', '搜索', 24), text('search_box', '搜索框', 70));
+    if (mode === 'ambiguous') conflict();
+    if (mode === 'off') options.images = false;
+    options.vision.locator = async (...args) => {
+      calls++;
+      const reply = await lookup(...args);
+      if (mode === 'stale') conflict();
+      return mode === 'miss' ? { ...reply, content: '[-1,-1]' } : reply;
+    };
+    const { result, recorded } = await run(device, '查找商品', [(_ref, obs, tools) => {
+      assert.ok(!tools.some(t => ['tap', 'tap_visual', 'locate', 'swipe'].includes(t.function.name)), mode);
+      if (mode === 'miss') assert.equal(obs.locationStatus, 'VISUAL_TARGET_UNCLEAR');
+      timeout();
+    }], options);
+    assert.equal(result.reason, 'TIME_BUDGET', JSON.stringify({ mode, result }));
+    assert.equal(calls, ['miss', 'stale'].includes(mode) ? 1 : 0);
+    assert.deepEqual(device.actions, []);
+    assert.deepEqual(recorded, []);
+  }
 });
 
 function homeSearch() {

@@ -63,7 +63,7 @@ async function startDaemon(t, scenario, environment = {}) {
     '--appium-url', 'http://127.0.0.1:1',
   ], {
     env: {
-      ...env, OMU_API_TOKEN: fixtureSecret, OMU_STATE_DIR: root,
+      ...env, OMU_API_TOKEN: fixtureSecret, OMU_STATE_DIR: root, OMU_UI_VENUS_DIR: join(root, 'no-locator'),
       ADB_PATH: join(root, 'missing-adb'), HDC_PATH: join(root, 'missing-hdc'), ...environment,
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
@@ -136,7 +136,11 @@ test('serve publishes its exact loopback listener, authenticates health by insta
 test('serve honors explicit model profiles and starts when the local probe is unavailable',
   { timeout: 20000 }, async (t) => {
     const configured = await startDaemon(t, 'local', {
-      OMU_MODEL_PROFILES: JSON.stringify([{ id: 'configured', model: 'pinned', baseURL: 'http://127.0.0.1:1/v1' }]),
+      OMU_MODEL_PROFILES: JSON.stringify([
+        { id: 'configured', model: 'pinned', baseURL: 'http://127.0.0.1:1/v1' },
+        { id: 'main', model: 'planner', baseURL: 'http://127.0.0.1:2', allowsImages: true, locatorProfile: 'icons' },
+        { id: 'icons', model: 'grounder', baseURL: 'http://127.0.0.1:3', allowsImages: true, locatorFormat: 'point-1000' },
+      ]),
     });
     const profiles = async (url) => {
       const response = await fetch(url + '/api/capabilities', {
@@ -144,7 +148,11 @@ test('serve honors explicit model profiles and starts when the local probe is un
       });
       return (await response.json()).modelProfiles;
     };
-    assert.deepEqual(await profiles(configured.url), [{ id: 'configured', allowsImages: false }]);
+    assert.deepEqual(await profiles(configured.url), [
+      { id: 'configured', allowsImages: false },
+      { id: 'main', allowsImages: true, locatorProfile: 'icons' },
+      { id: 'icons', allowsImages: true },
+    ]);
     assert.deepEqual(configured.probes, []);
     await configured.close();
 
@@ -153,6 +161,20 @@ test('serve honors explicit model profiles and starts when the local probe is un
     assert.deepEqual(offline.probes, [{ path: '/api/tags', scrubbed: true }]);
     await offline.close();
   });
+
+test('serve validates locator profile references before announcing a listener', { timeout: 20000 }, async t => {
+  await assert.rejects(startDaemon(t, 'local', {
+    OMU_MODEL_PROFILES: JSON.stringify([
+      { id: 'main', model: 'planner', baseURL: 'http://127.0.0.1:1', allowsImages: true, locatorProfile: 'missing' },
+    ]),
+  }), /MODEL_PROFILE_UNAVAILABLE/);
+  await assert.rejects(startDaemon(t, 'local', {
+    OMU_MODEL_PROFILES: JSON.stringify([
+      { id: 'main', model: 'planner', baseURL: 'http://127.0.0.1:1', allowsImages: true, locatorProfile: 'icons' },
+      { id: 'icons', model: 'grounder', baseURL: 'http://127.0.0.1:2', allowsImages: true, locatorFormat: 'pixels' },
+    ]),
+  }), /INVALID_MODEL_PROFILE/);
+});
 
 test('closing a listener preserves a connection announcement with a different instance ID', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'omu-connection-owner-'));

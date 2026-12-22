@@ -78,6 +78,10 @@ With manual recording enabled in chat, the workbench saves completed taps and st
 
 The service sends the task, foreground app, and a summary of visible controls to the configured model. The service host can recognize on-screen text locally and includes Simplified Chinese, Traditional Chinese, and English recognition data. On macOS, it uses Apple Vision when available. If you enable screenshots and select a model that supports image input, conversations can also locate text and icons in custom-drawn interfaces.
 
+With screenshots enabled, ask “Open the search box in my notes” or “Open the menu for the Design brief file.” Chat prefers a clearly matching control or text label. For an unlabeled icon, it can call `locate` on its own and describe the function and surrounding area. The location is valid for one observation. The service checks the screen again before tapping.
+
+A single-model service uses [local UI-Venus](cli.md#install-and-test-ui-venus-locally) when installed, otherwise the chat model. Hosts can also [configure a separate locator](cli.md#locating-graphical-buttons-by-description). Screenshot settings name potential image recipients. Send `/locate the magnifying glass at the top` to check a candidate point using the managed local model without tapping.
+
 Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
 
 For text entry, the service identifies an editable field and reads back its full value. A suggested search term can be a placeholder. A visible keyboard or text in a screenshot alone cannot identify the input target. If the only editor has no ID or label, is focused, and has a readable value, choose **Focused text field** in **Manual controls**.

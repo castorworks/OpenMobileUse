@@ -62,6 +62,7 @@ export type RunLimits = Required<NonNullable<RunServiceOptions['limits']>>;
 export type Job = {
   task?: unknown;
   modelProfile?: string;
+  locatorProfile?: string;
   conversation?: ConversationLink;
 };
 

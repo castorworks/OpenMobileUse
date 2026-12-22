@@ -35,6 +35,10 @@ function check(windowDump = windows, input = editor, state = awake, name = activ
   }, app, name, display);
 }
 
+function rejectsProbe(result, code, detail) {
+  return assert.rejects(result, { message: code + ': ANDROID_VISUAL_' + detail });
+}
+
 test('only matching system status bar and display insets identify an excluded strip', async () => {
   const evidence = [
     '    mStable=[0,102][1080,2310]',
@@ -59,31 +63,74 @@ test('only matching system status bar and display insets identify an excluded st
     assert.equal(await read(evidence, { ...display, ...geometry }), undefined);
 });
 
+test('the bottom app edge needs matching current and stable frames on the same display', async () => {
+  const evidence = [
+    'mUnrestricted=[0,0][1080,2310]',
+    'mStable=[0,102][1080,2262]',
+    'mContent=[0,102][1080,2262]',
+    'mStatusBar=Window{5cc3f05 u0 StatusBar} isStatusBarKeyguard=false',
+    'mNavigationBar=Window{876fed u0 NavigationBar0}',
+  ].join('\n');
+  const display = { width: 1080, height: 2310, rotation: 0 };
+  const read = proof => check(proof + '\n' + windows, 'mInputShown=false', awake, activity, display);
+  const verified = await read(evidence);
+  assert.equal(verified.statusBarHeight, 102);
+  assert.equal(verified.contentBottom, 2262);
+  const keyboard = await read(evidence.replace('mContent=[0,102][1080,2262]', 'mContent=[0,102][1080,1326]'));
+  assert.equal(keyboard.statusBarHeight, 102);
+  assert.equal(keyboard.contentBottom, undefined);
+  assert.equal((await read(evidence.replace('[1080,2310]', '[1079,2310]'))).contentBottom, undefined);
+  const overlay = await read(evidence.replaceAll('2262', '2310'));
+  assert.equal(overlay.statusBarHeight, 102);
+  assert.equal(overlay.contentBottom, undefined);
+});
+
 test('visual fallback matches the foreground window instance across short and full activity names', async () => {
   const identity = await check();
   assert.equal(identity, await check(windows, 'mInputShown=false', awake, app + activity));
   assert.notEqual(identity, await check(windows.replaceAll('abc', 'aaa')));
-  await assert.rejects(check(windows, editor, awake, '.Other'), /STALE_OBSERVATION/);
-  await assert.rejects(check(windows.replaceAll('example.chat/', 'example.other/')), /STALE_OBSERVATION/);
+  await rejectsProbe(check(windows, editor, awake, '.Other'), 'STALE_OBSERVATION', 'FOCUS_CHANGED');
+  await rejectsProbe(check(windows.replaceAll('example.chat/', 'example.other/')), 'STALE_OBSERVATION', 'FOCUS_CHANGED');
+});
+
+test('a hidden keyboard alone does not rule out a focused editor on a moving screen', async () => {
+  const inactive = async input => (await check(windows, input, awake, activity,
+    { width: 1080, height: 2310, rotation: 0 })).editorInactive;
+  const hidden = editor.replace('mInputShown=true', 'mInputShown=false');
+  assert.equal(await inactive(editor), false);
+  assert.equal(await inactive(hidden), false);
+  assert.equal(await inactive(hidden.replace('0x90001', '0x0')), true);
+  assert.equal(await inactive('mInputShown=false'), true);
+  assert.equal(await inactive(hidden + '\n  mCurrentTextBoxAttribute:\n    inputType=0x0\n    packageName=example.chat'), false);
 });
 
 test('visual fallback requires a known awake, unlocked device', async () => {
-  for (const state of [{ ...awake, power: 'asleep' }, { ...awake, lock: 'swipe' },
-    { ...awake, power: 'unknown' }, { ...awake, lock: 'unknown' }])
-    await assert.rejects(check(windows, editor, state), /DEVICE_LOCKED/);
-  await assert.rejects(check(windows, editor, { ...awake, lock: 'authentication' }), /DEVICE_AUTH_REQUIRED/);
+  for (const state of [{ ...awake, power: 'asleep' }, { power: 'unknown', lock: 'swipe' }])
+    await rejectsProbe(check(windows, editor, state), 'DEVICE_LOCKED', 'DEVICE_LOCKED');
+  for (const state of [null, { ...awake, power: 'unknown' }, { ...awake, lock: 'unknown' }])
+    await rejectsProbe(check(windows, editor, state), 'OBSERVATION_INCOMPLETE', 'LOCK_STATE_UNVERIFIED');
+  await rejectsProbe(check(windows, editor, { power: 'unknown', lock: 'authentication' }),
+    'DEVICE_AUTH_REQUIRED', 'AUTH_REQUIRED');
 });
 
-test('visual fallback rejects secure, missing and ambiguous foreground window information', async () => {
+test('visual fallback distinguishes incomplete inspection from a confirmed secure window', async () => {
   const old = windows.replace('mAttrs={', 'mAttrs=WM.LayoutParams{')
     .replace('LAYOUT_IN_SCREEN SPLIT_TOUCH HARDWARE_ACCELERATED', '#81810100');
   assert.equal(await check(old), await check());
-  for (const dump of ['', windows + '\n' + windows, windows.replace('mCurrentFocus=', 'mLastFocus='),
-    windows.replace('Window #10 Window{abc', 'Window #10 Window{abc1'),
-    windows.replace('fl=', 'pfl='), windows.replace('isVisible=true', 'isVisible=false'),
-    windows.replace('SPLIT_TOUCH', 'SECURE'), windows.replace('SPLIT_TOUCH', 'FLAG_SECURE'),
+  for (const [dump, detail] of [
+    ['', 'WINDOW_DUMP_UNAVAILABLE'],
+    [windows + '\n' + windows, 'FOCUS_AMBIGUOUS'],
+    [windows + '\nmCurrentFocus=Unknown', 'FOCUS_AMBIGUOUS'],
+    [windows.replace('mCurrentFocus=', 'mLastFocus='), 'FOCUS_UNAVAILABLE'],
+    [windows.replace('Window #10 Window{abc', 'Window #10 Window{abc1'), 'WINDOW_ENTRY_UNAVAILABLE'],
+    [windows.replace('fl=', 'pfl='), 'WINDOW_FLAGS_UNAVAILABLE'],
+    [windows.replace('SPLIT_TOUCH', '?'), 'WINDOW_FLAGS_UNRECOGNIZED'],
+    [windows.replace('isVisible=true', 'isVisible=false'), 'WINDOW_NOT_VISIBLE'],
+  ]) await rejectsProbe(check(dump), 'OBSERVATION_INCOMPLETE', detail);
+  assert.equal(await check(windows + '\nmCurrentFocus=null'), await check());
+  for (const dump of [windows.replace('SPLIT_TOUCH', 'SECURE'), windows.replace('SPLIT_TOUCH', 'FLAG_SECURE'),
     old.replace('#81810100', '#81812100'), old.replace('#81810100', '0x2000')])
-    await assert.rejects(check(dump), /SENSITIVE_OR_BLOCKED_SCREEN/);
+    await rejectsProbe(check(dump, ''), 'SENSITIVE_OR_BLOCKED_SCREEN', 'WINDOW_SECURE');
 });
 
 test('a retained input view is harmless only when the IME window is confirmed hidden and editors are safe', async () => {
@@ -99,24 +146,33 @@ test('a retained input view is harmless only when the IME window is confirmed hi
     '    packageName=example.chat',
   ].join('\r\n');
   assert.equal(await check(windows, hidden), await check());
-  for (const dump of [
-    hidden.replace('mInputShown=false', 'mInputShown=true'),
-    hidden.replace('mInputViewStarted=false', 'mInputViewStarted=true'),
-    hidden.replace('mDecorViewVisible=false', ''),
-    hidden.replace('mDecorViewVisible=false', 'mDecorViewVisible=true'),
-    hidden + '\nmDecorViewVisible=true',
-    hidden.replace('example.chat', 'other.app'),
-    hidden.replace('0x0', '0x81'),
-    hidden + '\n    hintText=验证码',
-  ]) await assert.rejects(check(windows, dump), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  for (const [dump, detail] of [
+    [hidden.replace('mInputShown=false', 'mInputShown=true'), 'EDITOR_STATE_UNVERIFIED'],
+    [hidden.replace('mInputViewStarted=false', 'mInputViewStarted=true'), 'EDITOR_STATE_UNVERIFIED'],
+    [hidden.replace('mDecorViewVisible=false', ''), 'EDITOR_STATE_UNVERIFIED'],
+    [hidden.replace('mDecorViewVisible=false', 'mDecorViewVisible=true'), 'EDITOR_STATE_UNVERIFIED'],
+    [hidden + '\nmDecorViewVisible=true', 'IME_STATE_UNVERIFIED'],
+    [hidden.replace('example.chat', 'other.app'), 'EDITOR_OWNER_UNVERIFIED'],
+  ]) await rejectsProbe(check(windows, dump), 'OBSERVATION_INCOMPLETE', detail);
+  await rejectsProbe(check(windows, hidden.replace('0x0', '0x81')), 'SENSITIVE_OR_BLOCKED_SCREEN', 'EDITOR_PASSWORD');
+  await rejectsProbe(check(windows, hidden + '\n    hintText=验证码'), 'SENSITIVE_OR_BLOCKED_SCREEN', 'EDITOR_SENSITIVE_LABEL');
 });
 
-test('visual fallback rejects ambiguous, sensitive or password editors, even with the keyboard hidden', async () => {
-  for (const dump of ['', 'mInputShown=true', 'mInputShown=false mInputStarted=true',
-    editor.replace('example.chat', 'other.app'), editor.replace('Search', '验证码'),
-    editor.replace('fieldName=null', 'fieldName=loginOTPInput'),
+test('visual fallback preserves password and sensitive editor evidence when other checks are incomplete', async () => {
+  for (const [dump, detail] of [
+    ['', 'IME_DUMP_UNAVAILABLE'],
+    ['mInputShown=true', 'EDITOR_INFO_MISSING'],
+    ['mInputShown=false mInputStarted=true', 'EDITOR_INFO_MISSING'],
+    [editor.replace('example.chat', 'other.app'), 'EDITOR_OWNER_UNVERIFIED'],
+    [editor.replace('0x90001', 'unknown'), 'EDITOR_TYPE_UNRECOGNIZED'],
+    [editor.replace('0x90001', '0x0'), 'EDITOR_STATE_UNVERIFIED'],
+  ]) await rejectsProbe(check(windows, dump), 'OBSERVATION_INCOMPLETE', detail);
+  for (const dump of [editor.replace('Search', '验证码'), editor.replace('fieldName=null', 'fieldName=loginOTPInput')])
+    await rejectsProbe(check(windows, dump), 'SENSITIVE_OR_BLOCKED_SCREEN', 'EDITOR_SENSITIVE_LABEL');
+  for (const dump of [
     editor.replace('0x90001', '0x12').replace('mInputShown=true', 'mInputShown=false'),
-    ...['0x81', '0x91', '0xe1', '0x80012', '0x0', 'unknown'].map(type => editor.replace('0x90001', type)),
-    editor + '\n  mCurrentTextBoxAttribute:\n    inputType=0x81\n    packageName=example.chat'])
-    await assert.rejects(check(windows, dump), /SENSITIVE_OR_BLOCKED_SCREEN/);
+    ...['0x81', '0x91', '0xe1', '0x80012'].map(type => editor.replace('0x90001', type)),
+    editor.replace('example.chat', 'other.app') + '\n  mCurrentTextBoxAttribute:\n    inputType=0x81\n    packageName=example.chat',
+    editor.replace('mInputShown=true', '').replace('0x90001', '0x81'),
+  ]) await rejectsProbe(check('', dump), 'SENSITIVE_OR_BLOCKED_SCREEN', 'EDITOR_PASSWORD');
 });

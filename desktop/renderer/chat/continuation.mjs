@@ -6,6 +6,7 @@ const paused = new Map([
   ['FINDINGS_INCOMPLETE', 'collectionIncomplete'],
   ['FINDING_UNVERIFIED', 'collectionIncomplete'],
   ['DUPLICATE_FINDING', 'collectionIncomplete'],
+  ['STALE_OBSERVATION', 'unstableScreen'],
   ['TIME_BUDGET', 'turnTimeLimit'],
   ['DECISION_BUDGET', 'turnDecisionLimit'],
   ['MODEL_REPLY_TRUNCATED', 'turnTruncated'],

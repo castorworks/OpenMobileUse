@@ -14,19 +14,25 @@ import type { AgentTurn } from '../loop/turn.js';
 import { tool } from '../tools/definitions.js';
 import type { accessGate } from './access-gate.js';
 import { amount } from './findings.js';
+import { videoChannelPrefix } from './goals.js';
 import { runVideoGraph } from './graph.js';
 import { retryableModelError } from './retry.js';
 
 // The ordinary planner owns compound requests, constraints and other output
 // formats. Never interpret a matching substring as approval for this route.
 export function topicCount(request: string, query: string) {
-  const match = /^(?:请|帮我)?(?:使用|用)?微信[，,\s]+搜索(?:微信)?视频号的\s*(.{1,40}?)\s*(?:内容)?[，,\s]+(?:获取|列出|整理)?前\s*([1-6一二两三四五六])\s*条(?:视频)?的?主题[。！!]?$/u.exec(request.trim());
-  if (match && match[1] === query && /^[\p{L}\p{N} ._+-]+$/u.test(query) && ActionIntent.allowsSearchPlan(request))
-    return amount(match[2]);
+  const match = /^(?:请|帮我)?((?:使用|用)?微信[，,\s]+)?(.{1,80}?)[，,\s]+(?:获取|列出|整理)?前\s*([1-6一二两三四五六])\s*条(?:视频)?的?主题(?:信息)?[。！!]?$/u.exec(request.trim());
+  if (!match || !/^[\p{L}\p{N} ._+-]{1,40}$/u.test(query)) return;
+  const [, app, search, count] = match;
+  const prefix = videoChannelPrefix.exec(search);
+  if (!app && !prefix?.[0].includes('微信')) return;
+  const term = prefix ? search.slice(prefix[0].length).trim()
+    : /^搜索(?:微信)?视频号的\s*(.+?)(?:内容)?$/u.exec(search)?.[1].trim();
+  if (term === query && ActionIntent.allowsSearchPlan(request)) return amount(count);
 }
 
 type Options = {
-  initialView?: View;
+  initialView: View;
   device: StepDevice; identity: string; signal: AbortSignal; loop: AgentTurn;
   count: number; query: string; checkTime(): void;
   available(view: View, text?: Parameters<typeof accessGate>[1]): void;
@@ -72,13 +78,21 @@ async function summarize(loop: AgentTurn, rows: VideoRow[], count: number, query
 type Frame = { view: View; png: Buffer };
 const swipe = { kind: 'swipe' as const, from: { x: .5, y: .8 }, to: { x: .5, y: .44 }, duration: 700 };
 
+// Only the foreground Channels feed can be left without targeting pixels.
+// Other Finder activities include editors, live streams and detail pages.
+export function channelFeed(view: View) {
+  return view.app === 'com.tencent.mm' && !!view.visualFallback && !!view.windowIdentity &&
+    /^(?:com\.tencent\.mm)?\.plugin\.finder\.ui\.FinderHomeAffinityUI$/.test(view.window) &&
+    view.rotation === 0 && view.width < view.height && !view.controls.length && view.visualEditorInactive === true;
+}
+
 export async function channelTopics(options: Options) {
   const { device, identity, signal, count, query, loop, checkTime, progress, available,
     recognize = recognizeScreenText } = options;
   const executor = new ActionExecutor(device, identity, signal);
   const rows: VideoRow[] = [];
   let opened = false, scrolled = false, stale = 0, misses = 0;
-  let cached = options.initialView;
+  let cached: View | undefined = options.initialView;
   let page: { frame: Frame; visible: VideoRow[]; mark: { top: number; left: number; right: number } } | undefined;
   let answer: string | undefined;
 
@@ -92,14 +106,27 @@ export async function channelTopics(options: Options) {
     return { view, png };
   }
 
+  async function inspect({ view, png }: Frame) {
+    const lines = await wechatScreenLines(png, signal, recognize);
+    available(view, new Map(lines.map((line, i) => [String(i), line])));
+    checkTime();
+  }
+
+  function verifyFeed(before: View, fresh: View) {
+    available(fresh);
+    if (!channelFeed(before) || !channelFeed(fresh) || before.windowIdentity !== fresh.windowIdentity ||
+        before.window !== fresh.window || before.width !== fresh.width || before.height !== fresh.height ||
+        before.visualStatusBarHeight !== fresh.visualStatusBarHeight) throw Error('STALE_OBSERVATION');
+  }
+
   // A changed frame can be inspected again only before dispatch. Once a
   // command may have reached the phone no recovery path repeats it.
   async function act({ view, png }: Frame, step: typeof swipe | { kind: 'tap'; point: { x: number; y: number } } |
-    { kind: 'check' }, command: DemonstrationStep, description: string) {
-    const guard = guardObservation(identity, view, step, available);
+    { kind: 'check' } | { kind: 'back' }, command: DemonstrationStep, description: string) {
+    const guard = step.kind === 'back' ? (fresh: View) => verifyFeed(view, fresh)
+      : guardObservation(identity, view, step, available);
     async function inspectFrame() {
-      const lines = await wechatScreenLines(png, signal, recognize);
-      available(view, new Map(lines.map((line, i) => [String(i), line])));
+      await inspect({ view, png });
       await options.preview?.(png);
       checkTime();
     }
@@ -107,7 +134,7 @@ export async function channelTopics(options: Options) {
       try {
         guard(fresh);
       } catch (error) {
-        if (reason(error) === 'STALE_OBSERVATION' && stale++ < 3) cached = fresh;
+        if (step.kind !== 'back' && reason(error) === 'STALE_OBSERVATION' && stale++ < 3) cached = fresh;
         throw error;
       }
       checkTime();
@@ -145,6 +172,19 @@ export async function channelTopics(options: Options) {
     if (!done) return 'retry';
     if (kind === 'open') opened = true;
     return kind;
+  }
+
+  // The feed plays continuously. Check both images for access prompts and
+  // revalidate the window again at dispatch. Only system Back can ignore
+  // playback, and only once. Locate the search button from scratch afterward.
+  if (channelFeed(options.initialView)) {
+    const first = await capture();
+    if (first) {
+      const view = await inspectWhileReading(() => inspect(first), () => readObservation(() => device.snapshot(), signal));
+      verifyFeed(first.view, view);
+      await act({ view, png: await observationImage(device, view) }, { kind: 'back' }, { action: 'back' },
+        '从视频号播放页返回，准备使用微信全局搜索');
+    }
   }
 
   await runVideoGraph({

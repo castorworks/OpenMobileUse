@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Point, StepDevice, View } from '../../devices/types.js';
 import { containsPoint, isAppIdentifier, isScreenContainer, pointInView, uniqueSelector } from '../../execution/selectors.js';
+import { reason } from '../../execution/observation.js';
 import { imageFrame, imageTarget } from '../../perception/image/matching.js';
 import { readScreenText, type ScreenTextLine } from '../../perception/ocr/text.js';
 import { recordStep, type RecordedStep } from './step.js';
@@ -35,7 +36,7 @@ export async function describeTap(device: StepDevice, identity: string, view: Vi
     return recordStep(view, await visualTapTarget(png, point, targets));
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof Error && error.message === 'STALE_OBSERVATION') throw error;
+    if (reason(error) === 'STALE_OBSERVATION') throw error;
     return recordStep(view, { action: 'tap', ...point });
   }
 }

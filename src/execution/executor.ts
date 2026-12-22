@@ -3,7 +3,7 @@ import type { CommentCloseProof } from '../features/video/comment-panel.js';
 import type { Device } from '../features/bluetooth/navigation.js';
 import { deviceSkills } from '../skills/registry.js';
 import { editMenuTarget } from './edit-menu.js';
-import { isTransientObservation, reason } from './observation.js';
+import { isTransientObservation, observationFailure, reason } from './observation.js';
 import {
   checkVisualTarget, containsPoint, matchingControls, observationId, pointInView, resolveControl, visibleCenter,
   type CommandStep, type Point, type StepDevice, type View, type WaitStep,
@@ -71,7 +71,7 @@ export class ActionExecutor {
   private validate(view: View, expected?: Expected) {
     const id = observationId(this.identity, view);
     if (typeof expected === 'function') expected(view);
-    else if (expected && expected !== id) throw new Error('STALE_OBSERVATION');
+    else if (expected && expected !== id) throw observationFailure('STALE_OBSERVATION', 'ACTION_OBSERVATION_CHANGED');
     return id;
   }
 

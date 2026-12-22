@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -26,7 +26,8 @@ test('saving a local model restarts the managed service and refreshes screenshot
       // Exercise the real settings loader, but don't discover the host's phones or tools.
       serviceEnvironment: (secure, options) => serviceEnvironment(secure, {
         ...options,
-        environment: { OMU_STATE_DIR: root, PATH: root, ADB_PATH: 'missing-adb', HDC_PATH: 'missing-hdc' },
+        environment: { OMU_STATE_DIR: root, OMU_UI_VENUS_DIR: root, PATH: root,
+          ADB_PATH: 'missing-adb', HDC_PATH: 'missing-hdc' },
         configure: () => {},
       }),
       spawn(node, args, options) {
@@ -52,6 +53,11 @@ test('saving a local model restarts the managed service and refreshes screenshot
   });
 
   const endpoint = 'http://127.0.0.1:11434/v1';
+  // Discovery must not launch a process, even when vision is enabled.
+  await mkdir(join(root, 'llama'));
+  const server = process.platform === 'win32' ? 'llama-server.exe' : 'llama-server';
+  for (const file of [join('llama', server), 'UI-Venus-1.5-2B.Q4_K_M.gguf', 'UI-Venus-1.5-2B.mmproj-Q8_0.gguf'])
+    await writeFile(join(root, file), 'discovery fixture');
   await writeFile(join(root, 'desktop-settings.json'), JSON.stringify({ endpoint, model: 'before' }));
   await bench.preferences.load();
   await bench.ensureConnection();
@@ -73,7 +79,7 @@ test('saving a local model restarts the managed service and refreshes screenshot
   assert.equal(config.connectionStatus, 'online');
   assert.equal(config.useImages, true);
   assert.equal(bench.preferences.clientConfig().token, token);
-  assert.deepEqual(config.modelProfiles, [{ id: 'default', allowsImages: true }]);
+  assert.deepEqual(config.modelProfiles, [{ id: 'default', allowsImages: true, locatorProfile: 'UI-Venus-1.5-2B' }]);
   const capabilities = await bench.context().api.json('/api/capabilities');
   assert.deepEqual(capabilities.modelProfiles, config.modelProfiles);
   const saved = await bench.serviceSettings();

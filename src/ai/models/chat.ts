@@ -3,10 +3,24 @@ import { requestBytes } from '../loop/context.js';
 import { bindChatModel, type Completion, type LangChainConfig } from './langchain.js';
 import type { RequestTimeout } from './transport.js';
 
-export type ModelProfile = { id: string; allowsImages?: boolean; config: ReturnType<typeof modelConfig> | LangChainConfig };
+export type ModelProfile = {
+  id: string;
+  allowsImages?: boolean;
+  locatorProfile?: string;
+  locatorFormat?: 'point-1000';
+  // A host-managed sidecar is never selectable as a planner.
+  localLocator?: {
+    id: string;
+    allowsImages: true;
+    locatorFormat: 'point-1000';
+    createClient(signal: AbortSignal): Decide;
+  };
+  config: ReturnType<typeof modelConfig> | LangChainConfig;
+};
 
 const deepseek = 'https://api.deepseek.com';
 const maxReplyTokens = 1536;
+export const modelInputBytes = (contextTokens: number) => (contextTokens - maxReplyTokens) * 3;
 const recoveryReplyTokens = 2 * maxReplyTokens;
 const documentReplyTokens = 4096;
 type TextMode = boolean | 'document';
@@ -163,6 +177,6 @@ export function chatClient(
     return reply;
   };
   // Estimate text at three UTF-8 bytes per token. The provider applies its own tokenizer.
-  if (config.contextTokens) decide.contextBytes = (config.contextTokens - maxReplyTokens) * 3;
+  if (config.contextTokens) decide.contextBytes = modelInputBytes(config.contextTokens);
   return decide;
 }

@@ -14,6 +14,8 @@ type State = {
   lastInserted?: string;
   newLabelRefs?: string[];
   visualIconCenters?: unknown[];
+  screenText?: { source?: string }[];
+  locationStatus?: string;
   visualFallback?: boolean;
   visualMotion?: unknown;
   videoSearch?: { query: string; verified: boolean };
@@ -107,6 +109,18 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
   else if (state.searchTask)
     add('保持 searchTask 的原词。核对提交后的结果，勿把输入或联想当成结果。',
       'Keep the exact searchTask query. Verify submitted results. Typed text or suggestions alone are insufficient.');
+  if (names.has('locate')) {
+    add('要找单个按钮，已有明确匹配的控件或文字就用其 ref，否则直接调用 locate。它会自行查看当前截图，按功能描述即可。仅在已知时补充图形、所在行或区域，勿猜位置或传私人内容。定位不会点击。',
+      'For one button, use a clearly matching control or text ref if available. Otherwise call locate directly. It reads the screenshot itself. Give the function alone, adding the shape, row or section only when known. Never guess a position or include private content. Locating does not tap.');
+    if (names.has('inspect_screen'))
+      add('找单个入口无需先调用 inspect_screen。需要读整页、理解布局或定位失败后才用它。',
+        'Skip inspect_screen before locating one control. Use it for page content, layout or recovery after a failed lookup.');
+  }
+  if (names.has('tap') && state.screenText?.some(t => t.source === 'located'))
+    add('located 是本轮定位候选。核对目标与页面后可用 tap 点击其 ref，随后验证效果。候选描述不能证明操作成功。',
+      'A located ref is a candidate for this screen only. Check the page and intended target before using tap, then verify the effect. The description proves no result.');
+  if (state.locationStatus)
+    add('本轮定位没有可用目标。勿猜位置，检查画面或换路径。', 'No target was located. Inspect the screen or change route. Never guess.');
   if (names.has('tap_visual') || names.has('finish_visual')) {
     add('只定位本轮图中清晰稳定的特征中心。以完整截图左上角为原点，x 向右、y 向下，范围 0 到 1。',
       'Use a stable, distinctive detail visible in this image. Normalize its centre to the full screenshot, 0 to 1 from top left, x right, y down.');
@@ -117,8 +131,8 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
     add('列表已裁剪，勿推断缺失项不存在。', 'Lists may be shortened. Omission does not prove absence.');
   else {
     if (names.has('tap'))
-      add('优先选匹配的原生控件，其次是当前画面匹配的历史导航图标 matchedIcon 和识别文字。按所在区域区分同名项。目标缺失时先查看画面或换可见路径。',
-        'Prefer matching native controls, then matchedIcon navigation matches on the current screen and OCR. Disambiguate by section. If missing, inspect the screen or try another visible route.');
+      add('优先选匹配的原生控件，其次是当前画面匹配的历史导航图标 matchedIcon 和识别文字。按所在区域区分同名项。',
+        'Prefer matching native controls, then matchedIcon navigation matches on the current screen and OCR. Disambiguate by section.');
     if (names.has('open_app_by_name'))
       add('应用显示名用 open_app_by_name 精确查找。未匹配时查看图标，勿臆造包名。',
         'Use open_app_by_name for exact display names. If unresolved, look for a visible icon. Never invent an ID.');

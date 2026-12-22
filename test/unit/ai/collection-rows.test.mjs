@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { collectionRows } from '../../../dist/ai/conversation/collection-rows.js';
+import { CollectionRoute } from '../../../dist/ai/conversation/collection-route.js';
+import { CollectionSession } from '../../../dist/ai/conversation/collection-session.js';
+import { ConversationGoals } from '../../../dist/ai/conversation/goals.js';
 import { ItemCollection } from '../../../dist/ai/conversation/item-collection.js';
 import { harmonyView, xmlControls } from '../../../dist/perception/layout/native.js';
 
@@ -21,6 +24,101 @@ const row = (y, name, rating, count, price, distance) => stack(y, 600, [stack(y,
   label('热门榜第2名', 358, y + 222), label('¥6', 358, y + 368),
 ])])]);
 const labels = page => collectionRows(page).map(r => [r.title, ...r.details].map(c => c.labels[0]));
+
+function tile(x, y, h, title, summary = title) {
+  const caption = element('Text', x + 30, y + h - 184, 540, 80, title, [], { id: '' });
+  const footer = element('Row', x, y + h - 90, 584, 70, '', [
+    label('作者', x + 30, y + h - 72), label('32', x + 380, y + h - 72),
+  ]);
+  const body = element('Column', x, y, 584, h, '', [
+    element('Image', x, y, 584, h - 200), caption, footer,
+  ]);
+  const card = element('Stack', x, y, 584, h, summary + ', 作者, 2026-01-01, 32', [body], { clickable: 'true' });
+  return element('FlowItem', x, y, 584, h, '', [card]);
+}
+const grid = (...tiles) => screen(list(tiles));
+const gridRows = (page, anchor) => collectionRows(page, anchor, true);
+const gridNames = (page, anchor) => gridRows(page, anchor).map(r => r.title.labels[0]);
+
+test('title-only reading follows masonry card origins, even when the left caption is lower', () => {
+  const a = tile(16, 551, 1102, 'Intro to Java');
+  const b = tile(616, 551, 870, '线程入门');
+  const c = tile(616, 1438, 1060, '虚拟机');
+  const d = tile(16, 1670, 1018, '网络编程');
+  const page = grid(c, b, d, a);
+  const expected = ['Intro to Java', '线程入门', '虚拟机', '网络编程'];
+  assert.deepEqual(collectionRows(page), []);
+  assert.deepEqual(gridNames(page), expected);
+  const plan = ItemCollection.rankedTitles(4, true, false);
+  for (const { title, details } of gridRows(page)) {
+    assert.deepEqual(details, []);
+    const result = plan.save(page, title, [], [], grid(a, b, c, d));
+    assert.equal(result.outcome, 'observed');
+    assert.equal(result.checks[0].node.labels[0], title.labels[0]);
+  }
+  assert.deepEqual(plan.resultItems.map(item => item.title), expected);
+});
+
+test('grid reading cannot skip an unknown, ambiguous, hidden or unverified earlier card', () => {
+  const a = tile(16, 500, 800, '第一页');
+  const b = tile(616, 500, 830, '第二页');
+  const c = tile(16, 1340, 1000, '第三页');
+  const d = tile(616, 1360, 1000, '第四页');
+  const overlay = element('Stack', 616, 1146, 584, 90, '', [label('选择分类', 660, 1160)], { clickable: 'true' });
+  for (const page of [
+    grid(a, tile(616, 500, 830, '不一致', '不同卡片'), c, d),
+    grid(a, tile(616, 500, 830, '立即购买'), c, d),
+    grid(a, tile(616, 500, 830, '第一页'), c, d),
+    grid(a, b, tile(16, 1290, 800, '叠加'), d),
+    screen(list([a, b, c, d]), overlay),
+    screen(list([a, b]), list([c, d])),
+  ]) assert.deepEqual(gridNames(page), []);
+  const partial = element('FlowItem', 16, 387, 584, 144, '', [label('作者', 50, 425)]);
+  const tail = element('FlowItem', 16, 2360, 584, 328);
+  const scrolled = grid(partial, b, c, d, tail);
+  assert.deepEqual(gridNames(scrolled), []);
+  assert.deepEqual(gridNames(scrolled, '第二页'), ['第二页', '第三页', '第四页']);
+});
+
+test('named grid captions use card order for prefix checks and reject a reordered second read', () => {
+  const card = (x, h, name) => element('GridItem', x, 500, 584, h, '', [
+    element('Text', x + 24, 500 + h - 120, 500, 70, name, [], { id: 'item_title' }),
+  ]);
+  const page = grid(card(16, 1080, '长封面'), card(616, 800, '短封面'));
+  const changed = grid(card(16, 800, '短封面'), card(616, 1080, '长封面'));
+  const [left, right] = gridRows(page);
+  const plan = ItemCollection.rankedTitles(2, true, false);
+  assert.equal(plan.save(page, right.title, [], [], page).issue, 'item_order');
+  assert.equal(plan.save(page, left.title, [], [], changed).issue, 'item_stale');
+  assert.equal(plan.save(page, left.title, [], [], page).outcome, 'observed');
+  assert.equal(plan.save(page, right.title, [], [], changed).issue, 'item_stale');
+  assert.equal(plan.save(page, right.title, [], [], page).outcome, 'observed');
+  assert.deepEqual(plan.resultItems.map(item => item.title), ['长封面', '短封面']);
+});
+
+test('automatic collection verifies both reads and the saved overlap of anonymous grid titles', async () => {
+  const page = names => screen(label('编程', 100, 140), list(names.map((name, index) =>
+    tile(index % 2 ? 616 : 16, index < 2 ? 500 : 1500, 940, name))));
+  const plan = new ConversationGoals({ app, query: '编程', limit: 4 }, 'harmony');
+  const route = new CollectionRoute(), session = new CollectionSession();
+  const initial = page(['第一篇', '第二篇']);
+  const swapped = page(['第二篇', '第一篇']);
+  const gap = page(['第三篇', '第四篇']);
+  const overlap = page(['第二篇', '第三篇', '第四篇']);
+  const saved = [];
+  plan.observe(initial, { search: '编程', searchApp: app });
+  const read = (view, fresh = structuredClone(view)) =>
+    route.read(plan, session, view, async () => fresh, async title => saved.push(title));
+  await read(initial, swapped);
+  assert.deepEqual(saved, []);
+  await read(initial);
+  await read(gap);
+  assert.equal(route.orderUnverified, true);
+  assert.deepEqual(saved, ['第一篇', '第二篇']);
+  await read(overlap);
+  assert.equal(route.orderUnverified, false);
+  assert.deepEqual(plan.verifiedPrefix.map(item => item.title), ['第一篇', '第二篇', '第三篇', '第四篇']);
+});
 
 test('Harmony WaterFlow ignores an obscured recycled row and uses visible heading order and summary fields', () => {
   const a = ['东门粉面馆（南山店）', '4.1', '418条', '¥15/人', '994m'];

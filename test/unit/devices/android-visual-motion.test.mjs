@@ -13,8 +13,8 @@ function rect({ data, width }, x, y, w, h, color) {
     data.fill(Buffer.from(color), start, start + w * 3);
   }
 }
-function grid(top = 134, bottom = 296, active = 0, tint = 39) {
-  const frame = { data: Buffer.alloc(256 * 548 * 3, 237), width: 256, height: 548 };
+function grid(top = 134, bottom = 296, active = 0, tint = 39, height = 548) {
+  const frame = { data: Buffer.alloc(256 * height * 3, 237), width: 256, height };
   rect(frame, 0, 0, 256, 89, [255, 255, 255]);
   rect(frame, top === 96 ? 211 : 177, 35, 35, 19, [0, 190, 91]);
   for (const side of [0, 1]) {
@@ -43,6 +43,40 @@ test('one autoplaying search cover can change without changing the surrounding o
       assert.ok(left >= side / 2 && right <= (side + 1) / 2);
       assert.ok(y <= top / 548 && end >= bottom / 548 && end <= 1);
       assert.equal(visualSample(view, grid(top, bottom, side, 184), sample), sample);
+    }
+  }
+});
+
+test('the same two-column playing cover is recognized on a 16:9 Android display', () => {
+  const display = { ...view, height: 1920 };
+  const frame = (color) => grid(134, 296, 0, color, 455);
+  const playing = visualSample(display, frame(127), visualSample(display, frame(39)));
+  assert.ok(playing.motion);
+  assert.equal(visualSample(display, frame(184), playing), playing);
+  const changed = frame(184);
+  rect(changed, 139, 308, 10, 7, [95, 95, 95]);
+  assert.notEqual(visualSample(display, changed, playing).fingerprint, playing.fingerprint);
+});
+
+test('a pale neighboring cover with white margins still allows only the playing video to change', () => {
+  for (const side of [0, 1]) {
+    const x = side === 0 ? 131 : 5;
+    const frame = tint => {
+      const image = grid(96, 258, side, tint);
+      rect(image, x, 96, 120, 162, [248, 248, 248]);
+      rect(image, x + 11, 145, 98, 40, [170, 170, 170]);
+      return image;
+    };
+    const sample = visualSample(view, frame(125), visualSample(view, frame(40)));
+    assert.ok(sample.motion);
+    assert.equal(visualSample(view, frame(90), sample), sample);
+    const changed = frame(90);
+    rect(changed, x + 60, 156, 4, 4, [45, 45, 45]);
+    assert.equal(visualSample(view, changed, sample).motion, undefined);
+    for (const offset of [0, 60]) {
+      const a = frame(40), b = frame(125);
+      for (const image of [a, b]) rect(image, x + offset, 96, 60, 162, [248, 248, 248]);
+      assert.equal(visualSample(view, b, visualSample(view, a)).motion, undefined);
     }
   }
 });

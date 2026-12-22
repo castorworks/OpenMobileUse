@@ -39,7 +39,7 @@ export function wechatSearchWindow(view: View) {
 // The other column, gutters, captions and search controls remain protected.
 function videoCard(view: View, a: Raster, b: Raster, delta: Area): Area | undefined {
   const { width, height } = a;
-  if (!wechatSearchWindow(view) || width !== 256 || height < 460 || height > 600) return;
+  if (!wechatSearchWindow(view) || width !== 256 || height < Math.floor(width * 16 / 9) || height > 600) return;
   const left = delta.left < 128 ? 3 : 129, right = left + 124;
   if (delta.left < left || delta.right >= right || delta.top < height * 0.16 ||
       delta.bottom - delta.top > 166 || delta.right - delta.left < 3) return;
@@ -65,13 +65,21 @@ function videoCard(view: View, a: Raster, b: Raster, delta: Area): Area | undefi
   const clipped = top < height * 0.18 || bottom === height;
   // A 3:4 cover in a column occupying 47% of the display is ~160px tall.
   if (top < height * 0.16 || bottom - top > 167 || bottom - top < (clipped ? 70 : 153)) return;
+  const [activeLeft, activeRight, stillLeft, stillRight] = left === 3 ? [8, 121, 134, 247] : [134, 247, 8, 121];
   for (const { data } of [a, b]) {
     let anchors = 0;
     for (let y = top + 4; y < bottom - 4; y++) {
       const pixel = (x: number) => data[3 * (y * width + x)];
       const rails = [pixel(2), pixel(128), pixel(253)];
       if (Math.min(...rails) < 225 || Math.max(...rails) - Math.min(...rails) > 4) return;
-      if ([8, 121, 134, 247].every(x => pixel(x) < 222)) anchors++;
+      // Pale static covers can have white margins. Look up to 10% inward
+      // on each side of that cover only. Keep the moving edges fixed.
+      const edgeVisible = (edge: number, direction: 1 | -1) => {
+        for (let i = 0; i < 12; i++) if (pixel(edge + direction * i) < 222) return true;
+        return false;
+      };
+      if (pixel(activeLeft) < 222 && pixel(activeRight) < 222 &&
+          edgeVisible(stillLeft, 1) && edgeVisible(stillRight, -1)) anchors++;
     }
     if (anchors < (bottom - top) * 0.2) return;
   }

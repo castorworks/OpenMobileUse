@@ -63,7 +63,9 @@ export function createServiceEditor(ui) {
       else hint = 'chooseImageProfile';
     }
     const warning = $('images-hint');
-    warning.textContent = t(hint);
+    warning.textContent = hint === 'imagesAllowed' && selected.locatorProfile
+      ? t('imagesWithLocator', { model: selected.id, locator: selected.locatorProfile })
+      : t(hint);
     warning.dataset.tone = blocked ? 'warning' : '';
 
     $('save-key').hidden = !!dirty;

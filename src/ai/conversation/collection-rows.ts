@@ -4,14 +4,13 @@ import { containsPoint, screenAvailable } from '../../execution/step-model.js';
 import { layoutTree, type LayoutNode } from '../../perception/layout/native.js';
 import { coveredLabels, dynamicId, itemSelector } from './collection-session.js';
 import { normalized, sameCard } from './findings.js';
-import { clippedTitle, titleText } from './item-collection.js';
+import { byPosition, clippedTitle, titleId, titleText } from './item-collection.js';
 
 export type CollectionRow = { title: Control; details: Control[] };
 type Field = { node: Control; depth: number };
-type Row = { fields: Field[]; box?: Bounds };
+type Row = { fields: Field[]; box?: Bounds; summaries?: string[] };
 type RowGroup = { listings: CollectionRow[]; jobs: CollectionRow[]; unverified: Control[] };
 const text = (c: Control) => c.labels[0]?.trim().replace(/\s+/g, ' ') ?? '';
-const byPosition = (a: Control, b: Control) => a.bounds.y - b.bounds.y || a.bounds.x - b.bounds.x;
 const key = (b: Bounds, value: string) => JSON.stringify([b.x, b.y, b.width, b.height, value]);
 
 function visible(view: View, box: Bounds | undefined, b: Bounds) {
@@ -43,8 +42,13 @@ function nativeLists(root: LayoutNode, controls: Control[]) {
     if (list.kind !== 'list') return list.children.forEach(visit);
     const rows = list.children.map(row => {
       const fields: Field[] = [];
+      const summaries: string[] = [];
       function collect(node: LayoutNode, depth: number) {
         if (node.kind === 'list') return;
+        if (node.kind === 'other' && node.box && row.box && (node.text || node.description) &&
+            key(node.box, '') === key(row.box, '')) {
+          for (const label of [node.text, node.description]) if (label) summaries.push(normalized(label));
+        }
         if (node.kind === 'text' && node.box) {
           const value = (node.text || node.description).trim().replace(/\s+/g, ' ');
           const control = labels.get(key(node.box, value));
@@ -61,7 +65,7 @@ function nativeLists(root: LayoutNode, controls: Control[]) {
         }
       }
       collect(row, 0);
-      return { fields, box: row.box };
+      return { fields, box: row.box, summaries };
     });
     lists.push(rows);
     // A paging list can wrap the real results list in its current page.
@@ -87,11 +91,46 @@ function androidCards(controls: Control[]) {
   return [...rows.values()];
 }
 
+// A two-column feed may have no price or rating. Require a native title
+// identifier or a full-card accessibility summary beginning with the exact
+// caption. Author names, counters and text on covers are not title evidence.
+function gridTitles(view: View, rows: Row[], hidden: Set<Control>, lastTitle?: string): CollectionRow[] {
+  const cards = rows.filter((row): row is Row & { box: Bounds } => !!row.box)
+    .sort((a, b) => byPosition(a.box, b.box));
+  const previous: (Bounds | undefined)[] = [undefined, undefined];
+  const titles: CollectionRow[] = [];
+  const seen = new Set<string>();
+  const mid = view.width / 2;
+  for (const { box, fields, summaries } of cards) {
+    const column = box.x >= mid ? 1 : 0;
+    const prior = previous[column];
+    if (box.width < view.width / 3 || box.x < 0 || box.x + box.width > mid * (column + 1) ||
+        (prior && (prior.y + prior.height > box.y || prior.x !== box.x || prior.width !== box.width))) return [];
+    previous[column] = box;
+    const [title, other] = fields.map(f => f.node).filter(node => titleId(node) ||
+      summaries?.some(s => s.startsWith(normalized(text(node)) + ',')));
+    if (!title || !visible(view, box, title.bounds) || hidden.has(title)) {
+      // A prior card can scroll under the toolbar. Only a saved title
+      // linking the two pages can authorize collecting any further rows.
+      if (lastTitle && !titles.length && box.y < view.height / 4) continue;
+      if (box.y + box.height >= view.height) break;
+      return [];
+    }
+    const value = text(title);
+    if (other || !titleText(clippedTitle(value) ?? value) || metric(title) || isWriteTarget(title) ||
+        !itemSelector(view, title) || seen.has(normalized(value))) return [];
+    seen.add(normalized(value));
+    titles.push({ title, details: [] });
+  }
+  if (!previous[0] || !previous[1] || (titles.length < 2 && !(lastTitle && seen.has(normalized(lastTitle))))) return [];
+  return titles;
+}
+
 function candidates(view: View, rows: Row[], hidden: Set<Control>, lastTitle?: string) {
   const groups = new Map<string, RowGroup>();
   for (const { fields, box } of rows) {
     if (box && box.width < view.width / 2) continue;
-    fields.sort((a, b) => byPosition(a.node, b.node));
+    fields.sort((a, b) => byPosition(a.node.bounds, b.node.bounds));
     const first = fields[0];
     if (!first) continue;
     const { node: title, depth } = first;
@@ -134,7 +173,7 @@ function candidates(view: View, rows: Row[], hidden: Set<Control>, lastTitle?: s
   }
   return [...groups.values()].flatMap(({ listings, jobs, unverified }) => [listings, jobs].filter(group => {
     if (!group.length || new Set(group.map(r => normalized(text(r.title)))).size !== group.length) return false;
-    group.sort((a, b) => byPosition(a.title, b.title));
+    group.sort((a, b) => byPosition(a.title.bounds, b.title.bounds));
     // A clipped row or sticky toolbar may hide a summary while leaving
     // its native title readable. It can only link a previously verified page,
     // never introduce a new result or supply additional fields.
@@ -161,7 +200,7 @@ function candidates(view: View, rows: Row[], hidden: Set<Control>, lastTitle?: s
 
 // The caller verifies the search page and re-reads every proposed field.
 // Never infer a list from loose controls or choose between competing lists.
-export function collectionRows(view: View, lastTitle?: string): CollectionRow[] {
+export function collectionRows(view: View, lastTitle?: string, titlesOnly = false): CollectionRow[] {
   if (view.controls.some(c => c.editable && c.focused)) return [];
   let tree: LayoutNode | undefined;
   try { screenAvailable(view); tree = layoutTree(view); }
@@ -171,6 +210,9 @@ export function collectionRows(view: View, lastTitle?: string): CollectionRow[] 
   const lists = tree ? nativeLists(tree, controls) : [];
   if (!lists.length) lists.push(androidCards(controls));
   const hidden = coveredLabels(view);
-  const matches = lists.flatMap(rows => candidates(view, rows, hidden, lastTitle));
+  const matches = lists.flatMap(rows => {
+    const grid = titlesOnly && gridTitles(view, rows, hidden, lastTitle);
+    return grid && grid.length ? [grid] : candidates(view, rows, hidden, lastTitle);
+  });
   return matches.length === 1 ? matches[0] : [];
 }

@@ -1,6 +1,6 @@
 import { hasWrittenValue, matchingControls, type Control, type Selector, type View } from '../../execution/step-model.js';
 import { searchBaseline, searchField, searchForm, searchResultMarker, submitButtons } from '../../features/search/verified-search.js';
-import { videoChannelQuery } from './goals.js';
+import { conversationSearch } from './goals.js';
 
 type Edit = { before: View; field: Control; selector: Selector; text: string };
 type Unconfirmed = Edit & {
@@ -57,7 +57,7 @@ export class InputEvidence {
     // A plain "search for X" can use ordinary input/tap tools. Seeing X in
     // the edit box alone must not satisfy a request for search results.
     const editOnly = /(?:不要|不用|不|别|勿)(?:点击?|按)?(?:搜索?|提交)|\b(?:don't|do not|never)\s+(?:search|submit)\b/i.test(instruction);
-    const direct = !editOnly && !!text.trim() && (videoChannelQuery(instruction) === text ||
+    const direct = !editOnly && !!text.trim() && (conversationSearch(instruction)?.query === text ||
       instruction.split(text).slice(0, -1).some(prefix =>
         /(?:搜(?:索|一下)?|\bsearch(?:\s+for)?)\s*[「“『"']?\s*$/i.test(prefix)));
     if (written && !direct) return;

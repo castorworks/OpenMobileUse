@@ -420,6 +420,39 @@ test('Blocking a second gesture and disconnecting before dispatch leave the phon
   assert.equal((await api.json('/api/devices/' + id)).needsReview, false);
 });
 
+test('live gestures retry incomplete reads only and record a distinct reason for every rejected check', async t => {
+  const { api, data, id, phone, connect } = await interactive(t, 'android');
+  const stream = await connect();
+  const attempt = async (view, reason, check) => {
+    let reads = 0;
+    phone.snapshot = () => view(++reads);
+    const run = await api.submitRun(liveStep(id, await stream.next(), swipe));
+    const result = await api.waitRun(run.id, { intervalMs: 10 });
+    assert.equal(result.reason, reason);
+    assert.equal(result.status, reason ? 'failed' : 'succeeded');
+    const diagnostics = data.db.prepare('SELECT data FROM service_events WHERE runId=? AND type=?')
+      .all(run.id, 'run.progress').map(({ data }) => JSON.parse(data));
+    assert.deepEqual(diagnostics, [{ name: check, status: reason ?? 'OBSERVATION_INCOMPLETE' }]);
+    return reads;
+  };
+  const blank = 'ANDROID_VISUAL_SCREENSHOT_BLANK';
+  assert.equal(await attempt(n => {
+    if (n < 3) throw Error('OBSERVATION_INCOMPLETE: ' + blank);
+    return phone.view;
+  }, undefined, blank), 4);
+  assert.equal(phone.actions.length, 1);
+  assert.equal(await attempt(n => n === 1 ? phone.view : { ...phone.view, window: 'other' },
+    'STALE_OBSERVATION', 'FOREGROUND_WINDOW_CHANGED'), 2);
+  assert.equal(await attempt(() => { throw Error('STALE_OBSERVATION: ANDROID_VISUAL_FOCUS_CHANGED'); },
+    'STALE_OBSERVATION', 'ANDROID_VISUAL_FOCUS_CHANGED'), 1);
+  assert.equal(await attempt(() => ({ ...phone.view, controls: [{ secret: true }] }),
+    'SENSITIVE_OR_BLOCKED_SCREEN', 'SCREEN_SECRET_CONTROL'), 1);
+  assert.equal(await attempt(() => ({ ...phone.view, width: 1920, height: 1080 }),
+    'STALE_OBSERVATION', 'LIVE_ASPECT_RATIO_CHANGED'), 1);
+  assert.equal(phone.actions.length, 1);
+  await stream.close();
+});
+
 test('Live taps honor current orientation, lock and sensitive screen checks', async t => {
   const { api, id, phone, connect } = await interactive(t, 'android');
   const stream = await connect();
@@ -518,7 +551,7 @@ async function appiumPreview(t, platform = 'android') {
 }
 
 test('A gesture overtaken during driver startup is dropped and the next one uses the ready session', async t => {
-  const { api, id, phone, connect, drivers, run, events } = await appiumPreview(t);
+  const { api, data, id, phone, connect, drivers, run, events } = await appiumPreview(t);
   const stream = await connect();
   const first = await stream.next();
   const open = drivers.open;
@@ -534,6 +567,8 @@ test('A gesture overtaken during driver startup is dropped and the next one uses
   const submitted = await api.submitRun(liveStep(id, first));
   const rejected = await api.waitRun(submitted.id, { intervalMs: 10 });
   assert.equal(rejected.reason, 'STALE_OBSERVATION');
+  assert.equal(JSON.parse(data.db.prepare('SELECT data FROM service_events WHERE runId=? AND type=?')
+    .get(submitted.id, 'run.progress').data).name, 'LIVE_FRAME_EXPIRED');
   assert.deepEqual(phone.actions, []);
   await run(liveStep(id, await stream.next(), swipe));
   assert.deepEqual(scans, ['android', 'android']);

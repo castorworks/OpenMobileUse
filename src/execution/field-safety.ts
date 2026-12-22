@@ -1,4 +1,5 @@
 import type { Control, View } from '../devices/types.js';
+import { observationFailure } from './observation.js';
 import { visibleCenter } from './selectors.js';
 
 // Never source a value from an accessibility label, clipboard, or a field
@@ -10,7 +11,7 @@ export function checkOrdinaryField(view: View, field: Control) {
   if ([field.id, field.role, ...field.labels].some(s =>
     sensitiveText.test(s.normalize('NFKC').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
       .replace(/([a-z])([A-Z])/g, '$1 $2').replaceAll('_', ' '))))
-    throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+    throw observationFailure('SENSITIVE_OR_BLOCKED_SCREEN', 'SENSITIVE_FIELD_LABEL');
 }
 
 // A single inline commit. Control characters and WebDriver special keys

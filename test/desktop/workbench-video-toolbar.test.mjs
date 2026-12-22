@@ -91,7 +91,7 @@ function phone(platform, frames, searchFrame, playing) {
   };
 }
 
-async function checkToolbar(platform) {
+async function checkToolbar(platform, byDescription = false) {
   const [frame1, frame2, searchFrame] = await Promise.all([
     videoFrame('#293246', 65), videoFrame('#53413e', 125),
     sharp({ create: { width, height, channels: 3, background: 'white' } }).png().toBuffer(),
@@ -101,6 +101,20 @@ async function checkToolbar(platform) {
   const signal = new AbortController().signal;
   const records = [], actions = [];
   let centers;
+  let locatorCalls = 0;
+  const locator = async (messages, tools, _deadline, count) => {
+    count();
+    locatorCalls++;
+    assert.deepEqual(tools, []);
+    assert.deepEqual(actions, ['locate']);
+    assert.deepEqual(live.taps, []);
+    const input = JSON.parse(messages.find(m => m.role === 'user' && typeof m.content === 'string').content);
+    assert.equal(input.description, '搜索入口');
+    assert.deepEqual(input.candidates.map(c => c.ref), ['i1']);
+    assert.deepEqual(input.candidates.map(toPixels), [searchCenter]);
+    assert.ok(messages.some(m => Array.isArray(m.content) && m.content.some(part => part.type === 'image_url')));
+    return { role: 'assistant', content: JSON.stringify({ ref: 'i1' }), tool_calls: [] };
+  };
   const decide = async (messages, tools, _deadline, count) => {
     count();
     const current = messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
@@ -113,6 +127,20 @@ async function checkToolbar(platform) {
     } else if (field) {
       name = 'input_text';
       args = { target: field.ref, text: 'deepseek' };
+    } else if (byDescription && !actions.length) {
+      assert.ok(obs.controls.some(c => c.label.startsWith('播放时间')));
+      assert.ok(tools.some(tool => tool.function.name === 'locate'));
+      name = 'locate';
+      args = { description: '搜索入口' };
+    } else if (byDescription) {
+      assert.deepEqual(live.taps, []);
+      const located = obs.screenText.find(line => line.source === 'located');
+      assert.ok(located);
+      assert.deepEqual(toPixels(located), searchCenter);
+      const tap = tools.find(tool => tool.function.name === 'tap');
+      assert.ok(tap.function.parameters.properties.target.enum.includes(located.ref));
+      name = 'tap';
+      args = { target: located.ref };
     } else if (tools.some(tool => tool.function.name === 'tap_visual') && !actions.includes('tap_visual')) {
       name = 'tap_visual';
       centers = obs.visualIconCenters;
@@ -134,14 +162,20 @@ async function checkToolbar(platform) {
   const result = await runConversation(
     live, identity, platform, [{ user: '打开视频号搜索框并输入 deepseek。' }], decide,
     signal, async step => records.push(step), () => {}, () => true, undefined, true,
+    undefined, byDescription ? async () => [] : undefined, byDescription ? { locator } : undefined,
   );
   assert.equal(result.status, 'succeeded', result.reason || result.answer);
   assert.ok(!actions.includes('ask_user'));
   assert.deepEqual(live.taps, [searchCenter]);
-  assert.deepEqual(centers?.map(toPixels), [searchCenter]);
+  if (byDescription) {
+    assert.deepEqual(actions, ['locate', 'tap', 'input_text', 'finish']);
+    assert.equal(locatorCalls, 1);
+    assert.equal(result.modelCalls, actions.length + locatorCalls);
+  } else assert.deepEqual(centers?.map(toPixels), [searchCenter]);
   assert.deepEqual(records.map(s => s.action), ['tapImage', 'input', 'check']);
 }
 
 for (const platform of ['harmony', 'android', 'ios']) {
   test(`${platform} centers an imprecise visual tap on the toolbar icon and records the search`, () => checkToolbar(platform));
+  test(`${platform} locates a toolbar icon by description alongside native text before tapping`, () => checkToolbar(platform, true));
 }

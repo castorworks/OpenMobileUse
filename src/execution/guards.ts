@@ -3,6 +3,7 @@ import type { CommandStep, Control, Point, Selector, Step, StepDevice, View } fr
 import type { ScreenState } from '../skills/types.js';
 import { checkScreenState, getLockState } from '../skills/lock.js';
 import { isWriteTarget } from './intent.js';
+import { observationFailure } from './observation.js';
 import { containsPoint, matchingControls, pointInView, visibleCenter } from './selectors.js';
 
 // Match the foreground system window as well as its native markers. A clock,
@@ -19,8 +20,8 @@ export function lockScreen(view: View) {
 }
 
 export function screenAvailable(view: View) {
-  if (lockScreen(view)) throw Error('DEVICE_LOCKED');
-  if (view.controls.some(c => c.secret)) throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+  if (lockScreen(view)) throw observationFailure('DEVICE_LOCKED', 'SCREEN_LOCK_CONTROLS');
+  if (view.controls.some(c => c.secret)) throw observationFailure('SENSITIVE_OR_BLOCKED_SCREEN', 'SCREEN_SECRET_CONTROL');
 }
 
 // Never wake or swipe here. A sleeping device can still expose the previous
@@ -185,6 +186,21 @@ export function observationId(device: string, view: View, scope?: ObservationSco
   return observationHash(device, view, relevantControls(view, scope));
 }
 
+// Classify a failed comparison without persisting either observed page.
+export function changedObservation(before: View, after: View, fallback = 'TARGET_CONTROLS_CHANGED') {
+  const check = before.app !== after.app ? 'FOREGROUND_APP_CHANGED'
+    : before.window !== after.window || before.windowIdentity !== after.windowIdentity ? 'FOREGROUND_WINDOW_CHANGED'
+    : before.rotation !== after.rotation ? 'DISPLAY_ROTATION_CHANGED'
+    : before.width !== after.width || before.height !== after.height ? 'DISPLAY_GEOMETRY_CHANGED'
+    : !!before.visualFallback !== !!after.visualFallback ? 'OBSERVATION_SOURCE_CHANGED'
+    : before.visualStatusBarHeight !== after.visualStatusBarHeight ? 'STATUS_BAR_INSET_CHANGED'
+    : !before.visualMotion && after.visualMotion ? 'AUTOPLAY_REGION_DETECTED'
+    : before.visualMotion && !after.visualMotion ? 'AUTOPLAY_REGION_INVALIDATED'
+    : before.visualFallback?.fingerprint !== after.visualFallback?.fingerprint ? 'VISUAL_PIXELS_CHANGED'
+    : fallback;
+  return observationFailure('STALE_OBSERVATION', check);
+}
+
 // A stable surrounding page proves nothing about a target inside a
 // playing preview. A vertical list swipe may cross it from the gutter.
 export function checkVisualTarget(view: View, scope: ObservationScope) {
@@ -192,13 +208,16 @@ export function checkVisualTarget(view: View, scope: ObservationScope) {
     scope.kind === 'drag' || scope.kind === 'swipe' ? scope.from : undefined;
   const bar = view.visualStatusBarHeight;
   if (bar && ((point && pointInView(view, point).y < bar) ||
-      ('to' in scope && pointInView(view, scope.to).y < bar))) throw Error('VISUAL_TARGET_UNCLEAR');
+      ('to' in scope && pointInView(view, scope.to).y < bar)))
+    throw observationFailure('VISUAL_TARGET_UNCLEAR', 'TARGET_IN_STATUS_BAR');
   const area = view.visualMotion;
   if (!area) return;
   if (point && point.x >= area.left && point.x <= area.right &&
-      point.y >= area.top && point.y <= area.bottom) throw Error('VISUAL_TARGET_UNCLEAR');
+      point.y >= area.top && point.y <= area.bottom)
+    throw observationFailure('VISUAL_TARGET_UNCLEAR', 'TARGET_IN_AUTOPLAY_REGION');
   if (scope.kind === 'drag' && scope.to.x >= area.left && scope.to.x <= area.right &&
-      scope.to.y >= area.top && scope.to.y <= area.bottom) throw Error('VISUAL_TARGET_UNCLEAR');
+      scope.to.y >= area.top && scope.to.y <= area.bottom)
+    throw observationFailure('VISUAL_TARGET_UNCLEAR', 'TARGET_IN_AUTOPLAY_REGION');
 }
 
 export function swipeObservation(identity: string, view: View, step?: Extract<Step, { kind: 'swipe' }>) {
@@ -245,7 +264,7 @@ export function guardObservation(
       checkVisualTarget(current, scope);
       // Allow slight player animation only while both endpoints keep the same control stack.
       if (!sameSwipeObservation(beforeSwipe, swipeObservation(identity, current, scope)))
-        throw Error('STALE_OBSERVATION');
+        throw changedObservation(before, current, 'SWIPE_REGION_CHANGED');
     };
   }
   const expected = observationId(identity, before, scope);
@@ -253,6 +272,6 @@ export function guardObservation(
     check?.(current);
     checkVisualTarget(before, scope);
     checkVisualTarget(current, scope);
-    if (observationId(identity, current, scope) !== expected) throw Error('STALE_OBSERVATION');
+    if (observationId(identity, current, scope) !== expected) throw changedObservation(before, current);
   };
 }

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
+import sharp from 'sharp';
 import { RunService } from '../../dist/service/runs/service.js';
 import { ActionRejected, withDevice } from '../../dist/devices/session.js';
 
@@ -58,7 +59,7 @@ async function fixture(t, options = {}) {
       const device = {
         screen: state.screen,
         snapshot,
-        screenshot: async () => png,
+        screenshot: async () => state.screenshot ? state.screenshot() : state.image ?? png,
         perform: async (step) => dispatch(step.kind, async () => {
           state.taps++;
           await state.action();
@@ -146,8 +147,8 @@ test('anti-idle follows hardware across restarts and releases each connection wi
   assert.equal(f.db.prepare('SELECT COUNT(*) AS n FROM service_runs').get().n, 0);
 });
 
-async function waitForRun(service, id, status) {
-  for (let attempt = 0; attempt < 200; attempt++) {
+async function waitForRun(service, id, status, attempts = 200) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const run = service.getRun(id);
     if (status ? run.status === status : ['succeeded', 'failed', 'cancelled', 'needs_review'].includes(run.status))
       return run;
@@ -165,6 +166,25 @@ function tapInput(state) {
     editable: false, secret: false, bounds: { x: 20, y: 10, width: 60, height: 25 } }];
   return { step: { action: 'tap', id: 'target' } };
 }
+
+test('a final preview crossing the service deadline keeps the committed receipt and one completion event', async t => {
+  const { service, state, id } = await fixture(t);
+  state.screenshot = async () => {
+    // Simulate a driver that cannot stop a read already in progress.
+    assert.equal(state.taps, 1);
+    await sleep(1100);
+    return png;
+  };
+  const submitted = await accept(service, id, 'step', tapInput(state), randomUUID(), { preview: true, timeoutMs: 1000 });
+  const run = await waitForRun(service, submitted.id, undefined, 600);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.captureError, 'OBSERVATION_TIMEOUT');
+  assert.equal(run.result.frame, undefined);
+  assert.equal(state.taps, 1);
+  const events = service.events(run.id).items;
+  assert.deepEqual(events.filter(e => e.type === 'step.result').map(e => e.data.status), ['succeeded']);
+  assert.ok(events.some(e => e.type === 'run.progress' && e.data.name === 'PREVIEW_CAPTURE_TIMEOUT'));
+});
 
 test('advanced manual steps require a full observation and reject stale controls', async t => {
   const { service, state, id } = await fixture(t);
@@ -418,6 +438,227 @@ test('only a safely checkpointed chat timeout offers automatic continuation', as
   assert.equal(cleanup.result.answer, ordinary.result.answer);
   assert.equal(cleanup.result.autoContinuable, undefined);
   assert.equal(state.taps, 0);
+});
+
+test('image chat and visual agent tasks require an exact locator profile with image permission on both models', async t => {
+  const config = { model: 'unused', baseURL: 'https://example.invalid' };
+  const profiles = [
+    { id: 'vision', config, allowsImages: true },
+    { id: 'text', config, allowsImages: false },
+    { id: 'disabled', config, allowsImages: false, locatorProfile: 'vision' },
+    { id: 'forbidden', config, allowsImages: true, locatorProfile: 'text' },
+    { id: 'missing', config, allowsImages: true, locatorProfile: 'unknown' },
+    { id: 'empty', config, allowsImages: true, locatorProfile: '' },
+    { id: 'malformed', config, allowsImages: true, locatorProfile: null },
+    { id: 'self', config, allowsImages: true, locatorProfile: 'self' },
+    { id: 'unsupported', config, allowsImages: true, locatorProfile: 'invalid-format' },
+    { id: 'invalid-format', config, allowsImages: true, locatorFormat: 'pixels' },
+  ];
+  const { service, id, state } = await fixture(t, { profiles });
+  for (const [modelProfile, code] of [
+    ['disabled', 'MODEL_IMAGES_FORBIDDEN'], ['forbidden', 'MODEL_IMAGES_FORBIDDEN'],
+    ['missing', 'MODEL_PROFILE_UNAVAILABLE'], ['empty', 'INVALID_MODEL_PROFILE'],
+    ['malformed', 'INVALID_MODEL_PROFILE'], ['self', 'INVALID_MODEL_PROFILE'],
+    ['unsupported', 'INVALID_MODEL_PROFILE'],
+  ]) {
+    await assert.rejects(accept(service, id, 'chat', { message: 'Tap the icon', modelProfile, useImages: true }), { code });
+    await assert.rejects(accept(service, id, 'agent', { task: {}, modelProfile, useImages: true }), { code });
+  }
+  assert.equal(state.opens, 0);
+});
+
+for (const [name, locatorFormat, local] of [
+  ['built-in UI-Venus', 'point-1000', true],
+  ['explicit default JSON', undefined, false],
+  ['explicit point-1000', 'point-1000', false],
+]) test('chat calls the configured locator only with image permission using ' + name, async t => {
+  const requests = [];
+  const localLocator = {
+    id: 'UI-Venus-1.5-2B', allowsImages: true, locatorFormat: 'point-1000',
+    createClient: t.mock.fn(signal => async (messages, tools, _deadline, count) => {
+      count();
+      requests.push({ model: 'grounder', messages, tools, active: signal instanceof AbortSignal && !signal.aborted });
+      return { role: 'assistant', content: '[500,500]', tool_calls: [] };
+    }),
+  };
+  const planner = { id: 'default', allowsImages: true, localLocator,
+    config: { model: 'planner', baseURL: 'https://planner.invalid' } };
+  const { service, state, id } = await fixture(t, {
+    profiles: local ? [planner] : [
+      { ...planner, locatorProfile: 'icons' },
+      { id: 'icons', allowsImages: true, locatorFormat, config: { model: 'grounder', baseURL: 'https://locator.invalid' } },
+    ],
+    resources: { beginConversation: () => ({ id: randomUUID(), turn: 1 }) },
+  });
+  const profiles = service.capabilities().modelProfiles;
+  assert.deepEqual(profiles[0], { id: 'default', allowsImages: true, locatorProfile: local ? localLocator.id : 'icons' });
+  if (local) {
+    assert.equal(profiles.length, 1);
+    await assert.rejects(accept(service, id, 'chat', {
+      message: 'Read the heading', modelProfile: localLocator.id, useImages: true,
+    }), { code: 'MODEL_PROFILE_UNAVAILABLE' });
+  }
+  state.width = 240;
+  state.height = 480;
+  state.image = await sharp(Buffer.from(`<svg width="240" height="480">
+    <rect width="240" height="480" fill="white"/>
+    <circle cx="119" cy="239" r="4" fill="none" stroke="black" stroke-width="1.5"/>
+    <path d="M122 242 l4 4" stroke="black" stroke-width="1.5"/>
+  </svg>`)).png().toBuffer();
+  state.controls = () => [{
+    id: 'heading', labels: [state.taps ? 'Results' : 'Feed'], role: 'TextView',
+    bounds: { x: 5, y: 10, width: 80, height: 25 }, enabled: true, editable: false, secret: false,
+  }];
+  const description = 'magnifying glass in the centre';
+  let vision = false;
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    const request = JSON.parse(body);
+    requests.push({ url, ...request });
+    if (requests.length > 7) return Response.json({}, { status: 403 });
+    if (request.model === 'grounder') return Response.json({ choices: [{
+      finish_reason: 'stop', message: { role: 'assistant', content: locatorFormat ? '[500,500]' : '{"x":0.5,"y":0.5}' },
+    }] });
+    const current = request.messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
+    const { observationId, controls, screenText } = JSON.parse(current.content);
+    const hit = screenText.find(item => item.source === 'located');
+    const [name, args] = !vision || state.taps ? ['finish', { evidence: controls[0].ref, message: controls[0].label }]
+      : hit ? ['tap', { target: hit.ref }] : ['locate', { description }];
+    return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
+      id: observationId, type: 'function', function: { name, arguments: JSON.stringify({ observationId, ...args }) },
+    }] } }] });
+  });
+  // The first visual turn starts the local OCR worker on Windows.
+  const chat = async message => waitForRun(service,
+    (await accept(service, id, 'chat', { message, record: false, useImages: vision })).id, undefined, 3000);
+  const textOnly = await chat('Read the heading');
+  assert.equal(textOnly.status, 'succeeded', textOnly.reason);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].model, 'planner');
+  assert.equal(localLocator.createClient.mock.callCount(), 0);
+  assert.ok(!requests[0].tools.some(t => t.function.name === 'locate'));
+  assert.ok(!requests[0].messages.some(m => Array.isArray(m.content)));
+  vision = true;
+  const run = await chat('Tap the search button and read the new heading');
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(state.taps, 1);
+  assert.equal(run.result.modelCalls, requests.length - 1);
+  assert.equal(localLocator.createClient.mock.callCount(), local ? 1 : 0);
+  const located = requests.filter(r => r.model === 'grounder');
+  assert.equal(located.length, 1);
+  if (local) {
+    assert.equal(located[0].active, true);
+    assert.deepEqual(located[0].tools, []);
+    assert.ok(requests.filter(r => r.url).every(r => r.model === 'planner'));
+  } else {
+    assert.equal(located[0].url, 'https://locator.invalid/chat/completions');
+    assert.equal(located[0].tools, undefined);
+  }
+  assert.ok(located[0].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')));
+  const prompt = JSON.stringify(located[0].messages);
+  assert.ok(prompt.includes(description));
+  assert.ok(!prompt.includes('read the new heading'));
+  assert.ok(!located[0].messages.some(m => m.role === 'assistant' || m.role === 'tool'));
+  if (locatorFormat) assert.ok(!prompt.includes('candidates'));
+
+  // The diagnostic must never ask the planner, tap, or add a recording step.
+  const before = requests.length;
+  const diagnostic = useImages => accept(service, id, 'chat', { message: '/locate ' + description, useImages });
+  await assert.rejects(diagnostic(false), { code: 'MODEL_IMAGES_FORBIDDEN' });
+  if (local) {
+    const check = await waitForRun(service, (await diagnostic(true)).id, undefined, 3000);
+    assert.equal(check.status, 'succeeded', check.reason);
+    assert.ok(check.result.answer.includes('{"x":0.5,"y":0.5}'));
+    assert.equal(check.result.confirmedStepCount, 0);
+    assert.equal(check.result.modelCalls, 1);
+    assert.equal(localLocator.createClient.mock.callCount(), 2);
+    assert.equal(requests.length, before + 1);
+    assert.equal(requests[before].url, undefined);
+    assert.equal(requests[before].model, 'grounder');
+    assert.ok(JSON.stringify(requests[before].messages).includes(description));
+  } else {
+    await assert.rejects(diagnostic(true), { code: 'MODEL_PROFILE_UNAVAILABLE' });
+    assert.equal(requests.length, before);
+    assert.equal(localLocator.createClient.mock.callCount(), 0);
+  }
+  assert.equal(state.taps, 1);
+});
+
+test('a visual agent shares its authorized crop and action name with the locator, keeping the task private', async t => {
+  const { service, state, id } = await fixture(t, { profiles: [
+    { id: 'main', config: { model: 'planner', baseURL: 'https://planner.invalid' },
+      allowsImages: true, locatorProfile: 'icons' },
+    { id: 'icons', config: { model: 'grounder', baseURL: 'https://locator.invalid' }, allowsImages: true },
+  ] });
+  const { step } = tapInput(state);
+  state.image = await sharp({ create: { width: 100, height: 100, channels: 3, background: 'white' } }).png().toBuffer();
+  state.action = async () => { state.controls[0].id = 'verified'; };
+  const task = {
+    schemaVersion: 1, id: 'example', goal: 'Private task text', apps: [state.app],
+    actions: [{ name: 'openMenu', app: state.app, step, visual: true }],
+    checkpoints: [{ name: 'done', app: state.app, afterAction: 'openMenu', target: { id: 'verified' } }],
+  };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body);
+    requests.push(request);
+    if (request.model === 'grounder') return Response.json({ choices: [{
+      finish_reason: 'stop', message: { role: 'assistant', content: '{"x":0.3,"y":0.4}' },
+    }] });
+    const { observationId } = JSON.parse(request.messages.findLast(
+      m => m.role === 'user' && typeof m.content === 'string').content);
+    const crop = request.messages.findLast(m => Array.isArray(m.content));
+    const name = crop ? 'tap_visual' : 'request_view';
+    const args = { observationId, action: 'openMenu', ...(crop && JSON.parse(crop.content[0].text).suggestedPoint) };
+    return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
+      id: name, type: 'function', function: { name, arguments: JSON.stringify(args) },
+    }] } }] });
+  });
+  const run = await waitForRun(service, (await accept(service, id, 'agent', { task, useImages: true })).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(state.taps, 1);
+  assert.deepEqual(requests.map(r => r.model), ['planner', 'grounder', 'planner']);
+  const lookup = requests[1];
+  assert.equal(lookup.tools, undefined);
+  const prompt = JSON.stringify(lookup.messages);
+  assert.match(prompt, /open Menu/);
+  assert.doesNotMatch(prompt, /Private task text|verified|com\.example|request_view/);
+  const image = lookup.messages.at(-1).content.find(p => p.type === 'image_url');
+  const crop = await sharp(Buffer.from(image.image_url.url.split(',')[1], 'base64')).metadata();
+  assert.deepEqual([crop.width, crop.height], [60, 25]);
+});
+
+for (const check of ['ANDROID_VISUAL_EDITOR_INFO_MISSING', 'ANDROID_VISUAL_SCREENSHOT_BLANK'])
+test(`Android chat retries ${check} after tapping and records the failed check once`, async t => {
+  const { service, id, state } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources: { beginConversation: () => ({ id: randomUUID(), turn: 1 }) },
+  });
+  let incompleteReads = 0;
+  state.controls = () => {
+    if (state.taps && incompleteReads < 2) {
+      incompleteReads++;
+      throw Error('OBSERVATION_INCOMPLETE: ' + check);
+    }
+    return [{ id: 'heading', labels: [state.taps ? 'Details' : 'Article'], role: 'Text',
+      bounds: { x: 10, y: 10, width: 60, height: 20 }, enabled: true, editable: false, secret: false }];
+  };
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
+    const args = state.taps ? { evidence: controls[0].ref, message: 'Details' } : { target: controls[0].ref };
+    return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
+      id: observationId, type: 'function', function: {
+        name: state.taps ? 'finish' : 'tap', arguments: JSON.stringify({ observationId, ...args }),
+      },
+    }] } }] });
+  });
+  const submitted = await accept(service, id, 'chat', { message: 'Tap Article and check its title', record: false });
+  const run = await waitForRun(service, submitted.id, undefined, 600);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.answer, 'Details');
+  assert.equal(state.taps, 1);
+  assert.equal(incompleteReads, 2);
+  const failures = service.events(run.id).items.filter(event => event.type === 'run.progress' && event.data.name === check);
+  assert.deepEqual(failures.map(event => event.data.status), ['OBSERVATION_INCOMPLETE']);
 });
 
 test('a previewed chat can sleep during inference and finish in the same run with only the requested action recorded', async t => {

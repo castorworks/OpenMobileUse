@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import { executeRound } from '../../../dist/automation/runner.js';
 import { ActionExecutor, executeStep as dispatchStep } from '../../../dist/execution/executor.js';
 import { diagnose, diagnosticView } from '../../../dist/devices/doctor.js';
 import { checkDeviceLock } from '../../../dist/execution/step-model.js';
+import { withObservationChecks } from '../../../dist/execution/observation.js';
 import { compileStep, executeStep, observationId } from '../../../dist/execution/steps.js';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
 
@@ -17,6 +19,44 @@ function phone(view) {
   const send = async () => { writes.push(true); };
   return { snapshot: async () => view, writes, perform: send, launch: send, back: send, goHome: send, move: send };
 }
+
+test('Android tasks back off on incomplete visual checks and dispatch only after a verified read', async t => {
+  const device = phone(clear), delays = [], checks = [];
+  let reads = 0;
+  device.snapshot = async () => {
+    if (++reads <= 9) throw Error('OBSERVATION_INCOMPLETE: ANDROID_VISUAL_EDITOR_INFO_MISSING');
+    return clear;
+  };
+  t.mock.method(timers, 'setTimeout', async delay => {
+    delays.push(delay);
+    assert.deepEqual(device.writes, []);
+  });
+  const observed = withObservationChecks(device, { signal, report: (code, check) => checks.push([code, check]) });
+  await dispatchStep(observed, 'android:phone', compileStep(tap, 'android').step, undefined, signal);
+  assert.deepEqual(delays, [200, 400, 800, 1600, 3200, 6400, 12_800, 15_000, 15_000]);
+  assert.equal(checks.length, 9);
+  assert.deepEqual(checks[0], ['OBSERVATION_INCOMPLETE', 'ANDROID_VISUAL_EDITOR_INFO_MISSING']);
+  assert.deepEqual(device.writes, [true]);
+});
+
+test('Android visual retries stop at protected evidence or cancellation', async t => {
+  const device = phone(clear);
+  const incomplete = new Error('OBSERVATION_INCOMPLETE: ANDROID_VISUAL_EDITOR_INFO_MISSING');
+  const protectedScreen = new Error('SENSITIVE_OR_BLOCKED_SCREEN: ANDROID_VISUAL_EDITOR_PASSWORD');
+  const controller = new AbortController();
+  const cancelled = new Error('CANCELLED');
+  let reads = 0, delays = 0;
+  device.snapshot = async () => { throw ++reads === 2 ? protectedScreen : incomplete; };
+  const delay = t.mock.method(timers, 'setTimeout', async () => { delays++; });
+  const observed = withObservationChecks(device, { signal: controller.signal });
+  await assert.rejects(observed.snapshot(), protectedScreen);
+  assert.equal(delays, 1);
+  assert.equal(diagnose(protectedScreen), 'SENSITIVE_OR_BLOCKED_SCREEN');
+
+  delay.mock.mockImplementationOnce(async () => controller.abort(cancelled));
+  await assert.rejects(observed.snapshot(), cancelled);
+  assert.equal(reads, 3);
+});
 
 for (const [view, reason] of [[locked, 'DEVICE_LOCKED'], [blocked, 'SENSITIVE_OR_BLOCKED_SCREEN']]) {
   test(reason + ' blocks single actions with and without an observation', async () => {

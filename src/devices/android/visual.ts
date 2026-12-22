@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { observationFailure, observationSignal } from '../../execution/observation.js';
 import { screenshotSize, visualView } from '../../perception/capture.js';
 import { xmlControls } from '../../perception/layout/native.js';
 import { AppiumError, observed, request } from '../appium/protocol.js';
@@ -30,6 +31,7 @@ async function nativeView(url: string, view: View): Promise<View | HierarchyFail
       const controls = xmlControls('android', layout, view.app, view.width, view.height);
       if (controls.length) return { ...view, layout, controls };
     } catch (error) {
+      observationSignal()?.throwIfAborted();
       if (!missingHierarchy(error)) throw error;
       if (error instanceof AppiumError) return 'missing-root';
       onlyEmpty = false;
@@ -47,11 +49,27 @@ async function sample(png: Buffer, view: View) {
   const { data, info: { width, height } } = await sharp(png, { limitInputPixels: 32_000_000 })
     .resize(256, 256, { fit: 'outside', kernel: 'linear', withoutEnlargement: true })
     .removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true })
-    .catch(() => { throw Error('INVALID_PNG'); });
-  // Secure screenshots can contain just a black app surface and system bars.
-  const body = data.subarray(Math.floor(height * 0.1) * width * 3, Math.ceil(height * 0.9) * width * 3);
-  if (!body.some((n, i) => Math.abs(n - body[i % 3]) > 5)) throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+    .catch(() => { throw observationFailure('INVALID_PNG', 'ANDROID_VISUAL_PNG_DECODE'); });
   return { data, width, height };
+}
+
+function hasAppPixels(
+  { data, width, height }: Awaited<ReturnType<typeof sample>>, displayHeight: number, top?: number, bottom?: number,
+) {
+  // Use the verified app edges when available. Keep one extra sample row out
+  // to avoid mixing system bar pixels into the app through interpolation.
+  const scale = height / displayHeight;
+  const first = top === undefined ? Math.floor(height * 0.1) : Math.ceil(top * scale) + 1;
+  const last = bottom === undefined ? Math.ceil(height * 0.9) : Math.floor(bottom * scale) - 1;
+  const body = data.subarray(first * width * 3, last * width * 3);
+  return body.some((n, i) => Math.abs(n - body[i % 3]) > 5);
+}
+
+const motionSources = new WeakMap<View, string>();
+
+export function learnedMotionFrom(before: View, after: View) {
+  return !!after.visualMotion && !!before.visualFallback && !before.visualMotion &&
+    motionSources.get(after) === before.visualFallback.fingerprint;
 }
 
 type Failure = {
@@ -131,17 +149,38 @@ export class AndroidHierarchy {
     const before = reuse && probe ? probe(app, window, view) : await checkVisualWindow(adapter, app, window, view);
     const local = this.localFrame && await this.localFrame(id, { ...view, windowIdentity: before.identity })
       .catch(() => undefined);
+    observationSignal()?.throwIfAborted();
     const image = local ?? await adapter.session.screenshot();
-    const [current, after] = await Promise.all([
-      sample(image, view), checkVisualWindow(adapter, app, window, view), verify(view),
+    // A blank frame can arrive before the post-capture protection check.
+    // Finish the probes together and give a confirmed block priority.
+    const [safety, foreground, pixels] = await Promise.allSettled([
+      checkVisualWindow(adapter, app, window, view), verify(view), sample(image, view),
     ]);
+    if (safety.status === 'rejected') throw safety.reason;
+    if (foreground.status === 'rejected') throw foreground.reason;
+    const after = safety.value;
     if (before.identity !== after.identity || before.statusBarHeight !== after.statusBarHeight)
-      throw Error('STALE_OBSERVATION');
-    const verified = { ...view, windowIdentity: before.identity, visualStatusBarHeight: before.statusBarHeight };
-    const stable = failure.sample = visualSample(verified, current, failure.sample);
+      throw Error('STALE_OBSERVATION: ANDROID_VISUAL_WINDOW_CHANGED_DURING_CAPTURE');
+    if (pixels.status === 'rejected') {
+      failure.sample = undefined;
+      throw pixels.reason;
+    }
+    const editorInactive = before.editorInactive && after.editorInactive;
+    const bottom = editorInactive && before.contentBottom === after.contentBottom ? before.contentBottom : undefined;
+    if (!hasAppPixels(pixels.value, view.height, before.statusBarHeight, bottom)) {
+      failure.sample = undefined;
+      throw Error('OBSERVATION_INCOMPLETE: ANDROID_VISUAL_SCREENSHOT_BLANK');
+    }
+    const verified = { ...view, windowIdentity: before.identity, visualStatusBarHeight: before.statusBarHeight,
+      visualEditorInactive: editorInactive };
+    const priorSample = failure.sample;
+    const stable = failure.sample = visualSample(verified, pixels.value, priorSample);
     failure.window = window;
     failure.confirmed = true;
-    if (stable.motion) verified.visualMotion = stable.motion;
+    if (stable.motion) {
+      verified.visualMotion = stable.motion;
+      if (priorSample && !priorSample.motion) motionSources.set(verified, priorSample.fingerprint);
+    }
     return visualView(verified, stable.fingerprint, image);
   }
 }

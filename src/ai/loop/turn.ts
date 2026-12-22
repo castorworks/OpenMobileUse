@@ -1,5 +1,5 @@
 import { validateCall, type ToolArguments } from '../tools/definitions.js';
-import { messagesFor, remember, type History } from './context.js';
+import { imageOnly, messagesFor, remember, type History } from './context.js';
 import type { Decide, InferenceOptions, Message, PromptImage, Reply, Tool } from './protocol.js';
 
 type Input = {
@@ -48,6 +48,24 @@ export class AgentTurn {
 
   get modelCalls() { return this.attempts; }
   get decisions() { return this.replies; }
+
+  // A perception request shares the turn's deadline and accounting, but has
+  // no tools, dialogue, or access to the planner's working history.
+  async readImage(image: PromptImage, read: Decide = this.decide, context?: Pick<Input, 'instructions' | 'input'>) {
+    if (this.pending) throw Error('DECISION_PENDING');
+    this.pending = Symbol();
+    try {
+      this.check();
+      const messages = context
+        ? messagesFor(context.instructions, [], context.input, [], read.contextBytes, image)
+        : imageOnly(image, read.contextBytes);
+      const reply = await read(messages, [], this.deadline, () => this.attempts++);
+      this.check();
+      if (!reply.tool_calls.length) return reply.content;
+    } finally {
+      this.pending = undefined;
+    }
+  }
 
   async next({ instructions, input, tools, image, historyInput }: Input): Promise<Decision> {
     const { decision } = await this.nextProjected((history, limit) => ({

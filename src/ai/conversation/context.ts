@@ -9,7 +9,7 @@ import type { Point } from '../../execution/step-model.js';
 type Evidence = {
   controls: ReturnType<typeof screenControls>['controls'];
   newLabelRefs?: string[];
-  screenText: (Point & { ref: string; text: string })[];
+  screenText: (Point & { ref: string; text: string; source?: string })[];
   visualIconCenters?: Point[];
 };
 export type ConversationGuide = { id: string; version: number; name: string; markdown: string };
@@ -52,7 +52,7 @@ function priorities(screen: Evidence, context: Context) {
       rank: c.editable && c.focused ? -4 : c.atVisualTarget || matches(c.label) || matches(c.id) ? -3 :
         c.editable || fresh.has(c.ref) ? -1 : i,
     })),
-    ...screen.screenText.map((line, i) => ({ key: line.ref, rank: matches(line.text) ? -3 : i })),
+    ...screen.screenText.map((line, i) => ({ key: line.ref, rank: line.source === 'located' ? -5 : matches(line.text) ? -3 : i })),
     ...(screen.visualIconCenters ?? []).map((_, i) => ({ key: 'icon' + i, rank: i * 3 })),
     ...context.savedNotes.map((_, i, notes) => ({ key: 'note' + i, rank: notes.length - i - 2 })),
   ].sort((a, b) => a.rank - b.rank);

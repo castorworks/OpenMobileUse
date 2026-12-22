@@ -1,5 +1,5 @@
 import { verifyForeground } from '../../execution/executor.js';
-import { readObservation } from '../../execution/observation.js';
+import { observationFailure, readObservation } from '../../execution/observation.js';
 import { hasWrittenValue, screenAvailable } from '../../execution/step-model.js';
 import type { Control, LaunchStep, View } from '../types.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
@@ -91,7 +91,8 @@ export class IOSAdapter {
       // A wrapper, a secure field and its replacement can occupy the same
       // rectangle. Geometry alone cannot identify the keyboard owner.
       const role = await request<string>(base + '/attribute/type', 'GET');
-      if (role === 'XCUIElementTypeSecureTextField') throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+      if (role === 'XCUIElementTypeSecureTextField')
+        throw observationFailure('SENSITIVE_OR_BLOCKED_SCREEN', 'IOS_SECURE_TEXT_FIELD');
       const rect = await request<Control['bounds']>(base + '/rect', 'GET');
       const hits = controls.filter(
         (n) =>

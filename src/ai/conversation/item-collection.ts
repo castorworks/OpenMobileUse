@@ -1,4 +1,4 @@
-import type { Control, View } from '../../devices/types.js';
+import type { Bounds, Control, View } from '../../devices/types.js';
 import { matchingControls } from '../../execution/step-model.js';
 import { layoutTree, type LayoutNode } from '../../perception/layout/native.js';
 import { coveredLabels, dynamicId, itemSelector } from './collection-session.js';
@@ -50,7 +50,7 @@ function reviewText(s: unknown): s is string {
   const letters = s.match(/\p{L}/gu)?.length ?? 0;
   return letters >= 3 && (letters >= 8 || !/\d/.test(s));
 }
-const titleId = (node: Control) => /^(?:(?:shop|store|merchant|hotel|restaurant|item|product|result|place|job|position)?(?:name|title))$/i
+export const titleId = (node: Control) => /^(?:(?:shop|store|merchant|hotel|restaurant|item|product|result|place|job|position)?(?:name|title))$/i
   .test(node.id.split('/').at(-1)!.replace(/[-_]/g, ''));
 const reviewId = (node: Control) => /(?:review|comment)(?:body|content|text)?$/i.test(node.id.replace(/[-_]/g, ''));
 const attributeId = (node: Control) => /(?:count|price|rating|score|author|username|nickname|badge|time|date|address|distance|sales|tag)$/i.test(node.id);
@@ -133,43 +133,50 @@ function validItem(item: Item, criteria: Criteria, verifyFullNames: boolean) {
 // Android card selectors differ in the marker text even when the parent
 // and title path are identical. Keep the path and discard just the literal.
 const cardPath = (node: Control) => node.card?.ancestor?.replace(/\[@(?:text|content-desc|hint)=.*$/s, '');
-function missingEarlierTitle(view: View, title: Control, items: Item[]) {
-  if (!titleId(title)) return false;
+export const byPosition = (a: Bounds, b: Bounds) => a.y - b.y || a.x - b.x;
+
+// A tall cover can put the first caption below the next one. Use the card
+// origins for both prefix checks and insertion, on each independent read.
+function insertionIndex(view: View, title: Control, items: Item[], requirePrefix: boolean) {
+  const checkPrefix = requirePrefix && titleId(title);
+  if (!items.length && !checkPrefix) return 0;
   let tree: LayoutNode | undefined;
   try { tree = layoutTree(view); }
-  catch { return false; }
+  catch { /* Flat observations can still carry Android card bounds. */ }
   const parent = tree && owner(tree, title);
-  if (!parent && !cardPath(title)) return false;
-  const known = new Set([...items.flatMap(item => [item.title, listedTitle(item)]), text(title)].map(normalized));
-  const hidden = coveredLabels(view);
-  return view.controls.some(node => {
-    if (node.id !== title.id || node.role !== title.role || node.secret || node.editable ||
-        hidden.has(node) || !titleText(text(node)) || known.has(normalized(text(node)))) return false;
-    if (title.card?.label === text(title) && node.card && node.card.label !== text(node)) return false;
-    const a = node.bounds, b = title.bounds;
-    if (a.x < 0 || a.y < 0 || a.x + a.width > view.width || a.y + a.height > view.height ||
-        a.y > b.y || (a.y === b.y && a.x >= b.x)) return false;
-    if (parent && tree) {
-      const other = owner(tree, node);
-      if (!other || other.list !== parent.list || other.row === parent.row) return false;
+  const path = cardPath(title);
+  function compare(node: Control, peersOnly = false) {
+    const other = parent && tree && owner(tree, node);
+    if (parent && other && other.list === parent.list && other.row !== parent.row) {
       const id = parent.row.id;
-      return !id || dynamicId.test(id) || other.row.id === id;
-    }
-    return cardPath(node) === cardPath(title) && !sameCard(node, title);
-  });
-}
+      if (peersOnly && id && !dynamicId.test(id) && other.row.id !== id) return 0;
+      if (other.row.box && parent.row.box) return byPosition(other.row.box, parent.row.box);
+    } else if (!parent && path && title.card && node.card && cardPath(node) === path && !sameCard(node, title)) {
+      return byPosition(node.card.bounds, title.card.bounds);
+    } else if (peersOnly) return 0;
+    return byPosition(node.bounds, title.bounds);
+  }
+  const hidden = coveredLabels(view);
+  if (checkPrefix && (parent || path)) {
+    const known = new Set([...items.flatMap(item => [item.title, listedTitle(item)]), text(title)].map(normalized));
+    const missing = view.controls.some(node => {
+      if (node.id !== title.id || node.role !== title.role || node.secret || node.editable ||
+          hidden.has(node) || !titleText(text(node)) || known.has(normalized(text(node)))) return false;
+      if (title.card?.label === text(title) && node.card && node.card.label !== text(node)) return false;
+      const b = node.bounds;
+      return b.x >= 0 && b.y >= 0 && b.x + b.width <= view.width && b.y + b.height <= view.height &&
+        compare(node, true) < 0;
+    });
+    if (missing) return;
+  }
 
-// Preserve the list order across overlapping pages. Once a title is saved,
-// adding evidence in a different order never changes its rank.
-function insertionIndex(view: View, title: Control, items: Item[]) {
+  // Only siblings still visible can constrain insertion on overlapping pages.
   let lower = 0, upper = items.length;
-  const hidden = items.length ? coveredLabels(view) : undefined;
   items.forEach((item, index) => {
-    const siblings = view.controls.filter(c => !hidden?.has(c) && !c.secret && !c.editable &&
+    const siblings = view.controls.filter(c => !hidden.has(c) && !c.secret && !c.editable &&
       matchesTitle(item, text(c)));
     if (siblings.length !== 1) return;
-    const a = siblings[0].bounds, b = title.bounds;
-    const order = a.y - b.y || a.x - b.x;
+    const order = compare(siblings[0]);
     if (order < 0) lower = Math.max(lower, index + 1);
     if (order > 0) upper = Math.min(upper, index);
   });
@@ -320,7 +327,9 @@ export class ItemCollection {
         !belongsTogether(view, title, fields, this.items)) return reject('item_source');
     if (reviews.length && !this.filter.reviewsPerItem) return reject('review_body');
     const needsPrefix = !current && this.filter.requirePrefix;
-    if (needsPrefix && typeof title !== 'string' && missingEarlierTitle(view, title, this.items)) return reject('item_order');
+    const position = !current && typeof title !== 'string'
+      ? insertionIndex(view, title, this.items, needsPrefix) : index;
+    if (position === undefined) return reject('item_order');
     if (view.app !== fresh.app || view.window !== fresh.window || view.width !== fresh.width ||
         view.height !== fresh.height || view.rotation !== fresh.rotation || fresh.controls.some(n => n.secret))
       return reject('item_stale');
@@ -344,13 +353,11 @@ export class ItemCollection {
     if (!latest.slice(added.details.length).every(reviewBody) ||
         !belongsTogether(fresh, anchor, latest, this.items, visibleTitle))
       return reject('item_stale');
-    if (needsPrefix && typeof anchor !== 'string' && missingEarlierTitle(fresh, anchor, this.items))
+    if (!current && (position < 0 || typeof anchor === 'string' ||
+        insertionIndex(fresh, anchor, this.items, needsPrefix) !== position))
       return reject('item_stale');
     const item = { ...prior, details: prior.details.concat(added.details.map(text)),
       reviews: prior.reviews.concat(added.reviews.map(text)) };
-    const position = current ? index : insertionIndex(view, title as Control, this.items);
-    if (!current && (position < 0 || insertionIndex(fresh, anchor as Control, this.items) !== position))
-      return reject('item_stale');
     this.bind(view.app);
     this.items.splice(position, current ? 1 : 0, item);
     return { outcome: 'observed', finding: this.lines[position], checks };

@@ -144,6 +144,56 @@ If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat 
 node dist/cli.js chat --device "$DEVICE" --message 'Open Settings and check whether Bluetooth is on' --json
 ```
 
+### Locating graphical buttons by description
+
+With vision enabled, chat and automatic navigation share `locate`. The locator receives the current screenshot and a target description without conversation history, skill text or action tools. Each candidate reference expires after one observation. Locating alone never operates the phone. The service rechecks the window and matches the image again before tapping.
+
+For example, when reading the first few search results in order, the service prefers an unambiguous native search entry. If the toolbar only exposes an unlabeled icon, it can locate the app-wide search button automatically. It does not scroll the feed before verifying the query and results page. On two-column lists it reads native titles identified by a title control or confirmed by the card’s accessibility summary. It orders cards by their top edge, left to right for ties, then checks them again on a fresh screen.
+
+With a single saved model, a model configured by environment variables or a discovered Ollama model, the service uses the local UI-Venus installation when present. Otherwise the authorized chat model handles location requests. Setting `OMU_MODEL_PROFILES` disables automatic discovery. To use a separate vision model, set `locatorProfile` to another profile ID in that list. The example uses two local Chat Completions endpoints. Replace the URLs and model names, restart the service and use `chat --model-profile main --vision`. The workbench can select the same profile with chat screenshots enabled.
+
+```json
+[
+  {"id":"main","baseURL":"http://127.0.0.1:8000/v1","model":"chat-model","allowsImages":true,"locatorProfile":"icons"},
+  {"id":"icons","baseURL":"http://127.0.0.1:18347/v1","model":"UI-Venus-1.5-2B","allowsImages":true,"locatorFormat":"point-1000"}
+]
+```
+
+Both profiles must allow screenshots. The chat model can still request screenshots independently. Turning vision off also disables the locator. The locator needs image input and plain JSON output. It needs no tool support.
+
+- The example sets `locatorFormat: "point-1000"` on the locator. It receives one user message with the image first and the description second. It returns an integer pair such as `[870,90]` on a grid spanning the screenshot, with the origin at the top left. Both values must be greater than 0 and less than 1000. A missing target returns `[-1,-1]`.
+- Without `locatorFormat`, the request also includes available icon centers. The model returns a candidate ID such as `{"ref":"i2"}`, a point between 0 and 1 such as `{"x":0.87,"y":0.09}`, or `null`. The host never guesses the units.
+
+#### Install and test UI-Venus locally
+
+Put these files in `.cache/openmobileuse/UI-Venus-1.5-2B-Q4_K_M` under the service user's home directory. To select a different directory, set `OMU_UI_VENUS_DIR` before starting the service. An empty value disables discovery. Use a trusted build because the server runs locally.
+
+```text
+UI-Venus-1.5-2B.Q4_K_M.gguf
+UI-Venus-1.5-2B.mmproj-Q8_0.gguf
+llama/llama-server.exe  (Windows)
+llama/llama-server      (macOS)
+```
+
+Extract the multimodal [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) for your system with its dependencies into `llama`. Download both GGUF files from the [UI-Venus-1.5-2B community repository](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main). After restart, `/api/capabilities` lists `UI-Venus-1.5-2B` as the default image-enabled profile's `locatorProfile`. The first lookup starts the server on a random loopback port. It stops after five idle minutes or on service shutdown. A failed lookup is never rerouted to a different model.
+
+With screenshots enabled, send `/locate the magnifying glass at the top` as a standalone chat message. This read-only command uses only the managed local locator. It returns a candidate point between 0 and 1 relative to the top left of the screen, without calling the planner or tapping. For a synthetic test, run `npm run build` and then `node scripts/locator-eval.mjs --local` from the source checkout.
+
+#### Run a standalone locator
+
+Use a multimodal build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) to run [UI-Venus-1.5-2B](https://huggingface.co/inclusionAI/UI-Venus-1.5-2B). Download the two files named below from the [community GGUF repository](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main). With `llama-server` on PATH, run this command from the weights directory to listen on loopback only.
+
+```sh
+llama-server --offline --no-webui --host 127.0.0.1 --port 18347 --temp 0 --parallel 1 --timeout 60 --ctx-size 4096 --alias UI-Venus-1.5-2B -m UI-Venus-1.5-2B.Q4_K_M.gguf --mmproj UI-Venus-1.5-2B.mmproj-Q8_0.gguf
+```
+
+In another terminal, run these commands from the source checkout. The script uses synthetic screens, a scripted planner and the real locator. It checks the simulated tap against the expected area and checks that a missing target produces no tap. It never connects to a phone. The optional PNG shows dispatched taps in red and will never overwrite an existing file.
+
+```sh
+npm run build
+node scripts/locator-eval.mjs http://127.0.0.1:18347/v1 UI-Venus-1.5-2B locator-eval.png
+```
+
 ## Agent Navigation
 
 `agent` uses the task file to let a model operate the phone step by step. The host executes the actions allowed by the task and independently verifies each checkpoint against a new observation. Use `--repeat` for 1–100 rounds and `--output <directory>` for a JSON report.
@@ -173,7 +223,7 @@ The report shows `succeeded` once all checkpoints pass. It shows `needs_review` 
 
 The task JSON includes `schemaVersion: 1`, `id`, `goal`, permitted foreground `apps`, named `actions`, and ordered `checkpoints`. Optional limits include `limits.turns` (default 20, maximum 100) and `limits.ms` (default 120000, maximum 600000). Each action specifies its app and one permitted device operation. A checkpoint specifies the required action in `afterAction`, the target app, the control, and the required state.
 
-The model sees the current app, allowed action names, and checkpoints. For a control that needs an image to locate, such as a canvas containing an image, set `visual: true` on the action and use `id` or `label` to select the control uniquely. With `--vision`, the model can request a screenshot of that control's region (`request_view`) and pick a tap location inside it (`tap_visual`). The host converts that location to device coordinates before executing the tap. Screenshots stay in memory.
+For a control that needs visual targeting, such as a canvas, declare `visual: true` on the action and identify the control uniquely by `id` or `label`. With `--vision`, the planner can request an image of that control using `request_view`. A configured locator receives only this crop and a description derived from the action name. Its suggested point is valid for this observation only. The planner can check the crop and select a point inside it using `tap_visual`. The host converts that point to device coordinates.
 
 ## Diagnostics and Recovery
 

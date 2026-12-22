@@ -39,6 +39,8 @@ export interface View {
   visualFallback?: { fingerprint: string };
   // Display pixels reserved by Android, verified on both sides of the PNG.
   visualStatusBarHeight?: number;
+  // Android confirmed a hidden keyboard and no active editor around this frame.
+  visualEditorInactive?: boolean;
   // Normalized bounds of an autoplay preview excluded from the stable pixels.
   visualMotion?: { left: number; top: number; right: number; bottom: number };
   // Live evidence for one focused editor, valid only for this observation.

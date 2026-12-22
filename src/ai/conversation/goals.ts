@@ -56,15 +56,19 @@ function clauses(request: string) {
   return parts.map(s => s.trim().replace(/^(?:(?:麻烦|请|帮我|先|再|please\b|and\b)\s*)+/i, '')).filter(Boolean);
 }
 
+export const videoChannelPrefix = /^(?:使用|用|在)\s*(?:微信\s*)?视频号(?:里|中|内)?\s*(?:搜索(?:一下)?|搜一下|搜)/u;
+
 function directSearch(part: string, channelOnly = false) {
-  const prefix = /^(?:(?:在[\p{L}\p{N}._-]{1,30}?\s*)?(?:搜索(?:一下)?|搜一下|搜)|search\s+(?:for\b\s*)?)/iu.exec(part);
+  const channel = videoChannelPrefix.exec(part);
+  const prefix = channel ?? /^(?:(?:在[\p{L}\p{N}._-]{1,30}?\s*)?(?:搜索(?:一下|下(?=[\s「“『"']))?|搜一下|搜)|search\s+(?:for\b\s*)?)/iu.exec(part);
   if (!prefix) return;
   const literal = part.slice(prefix[0].length).trim();
   if (/^(?:框|栏|键|按钮|结果|记录|历史|建议|词|bar\b|button\b|box\b|results?\b|history\b)/i.test(literal)) return;
   // The channel and the trailing noun describe the search scope. Match
   // them before unquoting so a literal containing that wording stays intact.
-  const scoped = /^(?:微信\s*)?视频号\s*的\s*(.+?)(?:内容)?$/u.exec(literal);
-  if (channelOnly && !scoped) return;
+  // In “用视频号搜索优质内容” the scope is already known and 内容 is literal.
+  const scoped = channel ? undefined : /^(?:微信\s*)?视频号\s*的\s*(.+?)(?:内容)?$/u.exec(literal);
+  if (channelOnly && !channel && !scoped) return;
   const query = unquote(scoped?.[1] ?? literal).trim();
   if (query && query.length <= 200) return query;
 }

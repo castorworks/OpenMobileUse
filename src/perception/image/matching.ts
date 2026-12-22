@@ -373,7 +373,7 @@ export async function executeImageTarget(
   target: ImageTarget,
   tap: boolean,
   signal: AbortSignal,
-  livePoint?: Point & { bounds?: Bounds },
+  livePoint?: Point & { bounds?: Bounds; fixed?: boolean },
 ) {
   const png = await imageFrame(device, identity, view, signal);
   const frame = await pixels(png);
@@ -394,6 +394,10 @@ export async function executeImageTarget(
   }
   if (!point || point === 'ambiguous') throw Error('VISUAL_TARGET_UNCLEAR');
   if (!tap) checkVisualTarget(view, { kind: 'visualTap', point });
+  // A one-shot model location is tied to this exact part of the screen.
+  // A similar glyph elsewhere must not inherit the tap after a transition.
+  if (livePoint?.fixed && (Math.abs(point.x - livePoint.x) * (frame.info.width - 1) > 4 ||
+      Math.abs(point.y - livePoint.y) * (frame.info.height - 1) > 4)) throw Error('VISUAL_TARGET_UNCLEAR');
   if (livePoint?.bounds) {
     const { x, y } = pointInView(view, point);
     const b = livePoint.bounds;

@@ -2,7 +2,7 @@ import type { Control, Platform, View } from '../../devices/types.js';
 import type { Tool } from '../loop/protocol.js';
 import { validateCall, type ToolArguments } from '../tools/definitions.js';
 import { isWriteTarget } from '../../execution/intent.js';
-import { matchingControls } from '../../execution/step-model.js';
+import { containsPoint, matchingControls, pointInView } from '../../execution/step-model.js';
 import { searchField, submitButtons } from '../../features/search/verified-search.js';
 import { launchIdPattern } from '../../skills/application.js';
 import type { ConversationGoals } from './goals.js';
@@ -12,6 +12,7 @@ import { collectionRows } from './collection-rows.js';
 import { CollectionSession, conflictingQuery, coveredLabels, itemSelector, reviewTab } from './collection-session.js';
 import { completesTitle, reviewBody } from './item-collection.js';
 import type { screenControls } from './perception.js';
+import type { LocationScope } from './locate.js';
 
 type Collection = NonNullable<ConversationGoals['collectionProgress']>;
 type Native = ReturnType<typeof screenControls>;
@@ -29,6 +30,30 @@ type LocalAction = {
 const searchBarId = /(?:^|[_-])search[_-]?(?:bar|box|entry|input|field|keyword)$/i;
 const searchLabel = /^(?:搜索(?:框|栏)?|search(?: bar| box)?)(?:[，,]\s*(?:按钮|button))?$/i;
 
+function namedEntry(view: View, c: Control) {
+  const id = c.id.split('/').at(-1)!;
+  return c.bounds.y < view.height / 4 && (searchBarId.test(id) ||
+    /^(?:search|(?:tv|et|iv)[_-]?search)$/i.test(id) || c.labels.some(l => searchLabel.test(l.trim())));
+}
+
+// An absent native entry and an ambiguous or disabled one are different.
+// Vision can fill a gap in the tree, never override a conflicting control.
+function unnamedToolbar(view: View) {
+  return !view.controls.some(c => c.secret || c.editable || namedEntry(view, c));
+}
+
+const globalSearch: LocationScope = {
+  description: '顶部工具栏中的全局搜索按钮（放大镜图标）',
+  accepts(view, point) {
+    if (point.y >= 0.25 || !unnamedToolbar(view)) return false;
+    const pixel = pointInView(view, point);
+    // A labelled tab or result is not an anonymous toolbar glyph. Some
+    // toolkits attach the gesture to a wrapper around a passive image.
+    return !view.controls.some(c => containsPoint(c.bounds, pixel) &&
+      (c.navigation || (c.labels.length && c.bounds.height < view.height / 4)));
+  },
+};
+
 // The accessibility tree can expose both a search bar and its trailing
 // submit button as "Search". Only the body opens the editor. Tapping the
 // button here could submit a rotating suggestion instead of the user's text.
@@ -38,12 +63,7 @@ export function searchEntry(view: View): Control | undefined {
   if (field?.focused || (!field && view.controls.some(c => c.editable))) return;
   const hidden = coveredLabels(view);
   const eligible = (c: Control) => c.enabled && !hidden.has(c) && !isWriteTarget(c);
-  const entries = view.controls.filter(c => {
-    if (field) return c === field;
-    const id = c.id.split('/').at(-1)!;
-    return c.bounds.y < view.height / 4 && (searchBarId.test(id) ||
-      /^(?:search|(?:tv|et|iv)[_-]?search)$/i.test(id) || c.labels.some(l => searchLabel.test(l.trim())));
-  });
+  const entries = field ? [field] : view.controls.filter(c => namedEntry(view, c));
   if (entries.length === 1) return eligible(entries[0]) ? entries[0] : undefined;
   if (entries.length !== 2) return;
   const [bar, button] = entries.sort((a, b) => b.bounds.width - a.bounds.width);
@@ -62,8 +82,9 @@ function resultHeader(view: View, query: string) {
 }
 
 function results(view: View, query: string, collection: Collection) {
-  const last = !collection.needsDetails && !collection.needsReviews ? collection.items.at(-1) : undefined;
-  return resultHeader(view, query) ? collectionRows(view, last?.listedTitle ?? last?.title) : [];
+  const titlesOnly = !collection.needsDetails && !collection.needsReviews;
+  const last = titlesOnly ? collection.items.at(-1) : undefined;
+  return resultHeader(view, query) ? collectionRows(view, last?.listedTitle ?? last?.title, titlesOnly) : [];
 }
 
 // A new page must include a contiguous slice of the saved ranking. New
@@ -158,9 +179,14 @@ export class CollectionRoute {
   private recoveredAt?: number;
   orderUnverified = false;
 
+  searchLocation(view: View) {
+    return !this.openedSearch && unnamedToolbar(view) ? globalSearch : undefined;
+  }
+
   // A verified search plan can only launch the specified app and enter a uniquely
   // identified search bar. The shared verified search owns all text entry.
-  enter(app: string, inApp: boolean, view: View, native: Native, tools: Tool[], token: string): LocalAction | undefined {
+  enter(app: string, inApp: boolean, view: View, native: Native, tools: Tool[], token: string,
+    locatedEntry?: string): LocalAction | undefined {
     const propose = (name: string, fields: Record<string, string>) => {
       const args = validateCall(tools, name, JSON.stringify({ observationId: token, ...fields }));
       if (typeof args === 'string') return;
@@ -177,6 +203,7 @@ export class CollectionRoute {
     }
     if (this.openedSearch) return;
     const bar = searchEntry(view);
+    if (!bar && locatedEntry) return propose('tap', { target: locatedEntry });
     // A small search icon on a detail page may search within that item.
     // Leave its scope to the model, which can also go back to the main list.
     if (!bar || (!bar.editable && bar.bounds.width < view.width / 4)) return;

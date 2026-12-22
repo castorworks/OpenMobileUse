@@ -4,6 +4,7 @@ import timers from 'node:timers/promises';
 import sharp from 'sharp';
 import { decode } from '../../../dist/ai/tools/definitions.js';
 import { conversationTimeLimitMs, runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { withObservationReporter } from '../../../dist/execution/observation.js';
 import { captureView, visualView } from '../../../dist/perception/capture.js';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
 
@@ -43,7 +44,7 @@ function expireAfter(t, replies) {
 }
 
 async function run(device, choose, useImages = false, {
-  user = '浏览并总结', preview, platform = 'android', contextBytes, recognizeText, clock,
+  user = '浏览并总结', preview, platform = 'android', contextBytes, recognizeText, clock, locator, locatorFormat,
 } = {}) {
   const records = [],
     events = [];
@@ -87,6 +88,7 @@ async function run(device, choose, useImages = false, {
     useImages,
     preview,
     recognizeText,
+    { locator, locatorFormat },
   );
   return { result, records, events };
 }
@@ -628,6 +630,250 @@ async function searchIcon() {
   ) }]).png().toBuffer();
 }
 
+const locate = ['locate', { description: '工具栏的搜索入口' }];
+const stop = ['ask_user', { message: '请检查当前页面' }];
+const recognition = async () => [{ text: '热门推荐', x: .5, y: .3, confidence: 1 }];
+
+test('locate isolates an image request from the planner and returns a one-observation tap ref', async () => {
+  const image = await searchIcon();
+  const device = phone([{ ...control('title', 'Text'), labels: ['推荐'] }]);
+  let captures = 0, lookups = 0, target;
+  device.screenshot = async () => { captures++; return image; };
+  const { result, records } = await run(device, (obs, names, messages, tools) => {
+    if (!names.length) {
+      lookups++;
+      assert.equal(captures, 1);
+      assert.deepEqual(obs, { description: locate[1].description, candidates: [] });
+      assert.equal(messages.filter(m => Array.isArray(m.content)).length, 1);
+      assert.doesNotMatch(JSON.stringify(messages), /推荐|私有词|example.feed/);
+      return '{"x":0.9,"y":0.1}';
+    }
+    assert.equal(messages.some(m => Array.isArray(m.content)), obs.observationId === 't3');
+    const refs = name => tools.find(t => t.function.name === name).function.parameters.properties;
+    if (obs.observationId === 't1') {
+      assert.ok(names.includes('locate'));
+      assert.equal(captures, 0);
+      return locate;
+    }
+    if (obs.observationId === 't2') {
+      const hit = obs.screenText.find(t => t.source === 'located');
+      assert.equal(hit.text, locate[1].description);
+      target = hit.ref;
+      assert.ok(refs('tap').target.enum.includes(target));
+      assert.ok(!refs('finish').evidence.enum.includes(target));
+      assert.ok(obs.screenText.some(t => t.text === '热门推荐'));
+      assert.doesNotMatch(JSON.stringify(messages), /"rgb"|data:image/);
+      return ['inspect_screen', {}];
+    }
+    assert.ok(!refs('tap').target.enum.includes(target));
+    assert.ok(!obs.screenText.some(t => t.source === 'located'));
+    return stop;
+  }, true, { user: '查找「私有词」', recognizeText: recognition });
+  assert.equal(lookups, 1);
+  assert.equal(result.modelCalls, 4);
+  assert.deepEqual(records, []);
+});
+
+test('locate keeps opaque and repeated IDs as candidates and rejects ambiguous or malformed replies', async () => {
+  const image = await searchIcon();
+  const button = (id, x) => ({ ...control(id, 'ImageButton', { x, y: 25, width: 30, height: 30 }), clickable: true });
+  const controls = [button('opaque', 20), button('repeat', 85), button('repeat', 165),
+    { ...button('disabled', 120), enabled: false }];
+  for (const content of ['null', 'Here: 0.9 0.1', '{"x":1.1,"y":0.1}', '{"x":"0.9","y":0.1}',
+    '{"ref":"i9"}', '{"ref":"i3","x":0.9,"y":0.1}', '{"x":0.68,"y":0.1}', '{"ref":"i1"}']) {
+    const device = phone(controls);
+    device.screenshot = async () => image;
+    const locator = async (messages, tools, deadline, count) => {
+      count();
+      const input = JSON.parse(messages[1].content);
+      assert.deepEqual(input.candidates.map(c => Math.round(c.x * 199)), [35, 100, 180]);
+      return { role: 'assistant', content, tool_calls: [] };
+    };
+    const { result, records } = await run(device, (obs, names) => {
+      if (obs.observationId === 't1') {
+        assert.equal(Math.round(obs.controls.find(c => c.id === 'opaque').x * 199), 35);
+        assert.ok(!obs.controls.some(c => c.id === 'repeat'));
+        return locate;
+      }
+      assert.equal(obs.locationStatus, 'VISUAL_TARGET_UNCLEAR', content);
+      assert.ok(!names.includes('locate'));
+      assert.ok(!obs.screenText.some(t => t.source === 'located'));
+      return stop;
+    }, true, { locator, recognizeText: recognition });
+    assert.equal(result.modelCalls, 3);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('point-1000 only accepts one integer pair inside the screen and never guesses units', async () => {
+  const image = await searchIcon();
+  for (const content of ['[900,100]', '[-1,-1]', '[0.9,0.1]', '[900,100,1]', '[900,1000]',
+    '["900",100]', '{"x":0.9,"y":0.1}', 'null']) {
+    const device = phone([control('heading', 'Text')]);
+    device.screenshot = async () => image;
+    const locator = async (messages, tools, _deadline, count) => {
+      count();
+      assert.deepEqual(tools, []);
+      assert.equal(messages.length, 1);
+      assert.deepEqual(messages[0].content.map(item => item.type), ['image_url', 'text']);
+      assert.ok(messages[0].content[1].text.includes(locate[1].description));
+      return { role: 'assistant', content, tool_calls: [] };
+    };
+    const { result, records } = await run(device, obs => {
+      if (obs.observationId === 't1') return locate;
+      const hit = obs.screenText.find(t => t.source === 'located');
+      if (content === '[900,100]') assert.deepEqual([hit.x, hit.y], [.9, .1]);
+      else {
+        assert.equal(hit, undefined, content);
+        assert.equal(obs.locationStatus, 'VISUAL_TARGET_UNCLEAR', content);
+      }
+      return stop;
+    }, true, { locator, locatorFormat: 'point-1000', recognizeText: recognition });
+    assert.equal(result.modelCalls, 3);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('locate rejects a decorative image over a disabled or mutating button', async () => {
+  const image = await searchIcon();
+  const bounds = { x: 164, y: 24, width: 32, height: 32 };
+  for (const state of [{ enabled: false }, { labels: ['删除'] }]) {
+    const device = phone([{ ...control('action', 'Button', bounds), clickable: true, ...state },
+      control('', 'ImageView', bounds)]);
+    device.screenshot = async () => image;
+    const { result, records } = await run(device, (obs, names) => {
+      if (!names.length) return '{"x":0.9,"y":0.1}';
+      if (obs.observationId === 't1') return locate;
+      assert.equal(obs.locationStatus, 'VISUAL_TARGET_UNCLEAR');
+      assert.ok(!obs.screenText.some(t => t.source === 'located'));
+      return stop;
+    }, true, { recognizeText: recognition });
+    assert.equal(result.modelCalls, 3);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('a toolbar glyph inside an inactive search entry is eligible, other editors stay blocked', async () => {
+  const image = await searchIcon();
+  const field = { ...control('android:id/search_src_text', 'EditText', { x: 4, y: 20, width: 192, height: 40 }),
+    clickable: true, editable: true };
+  for (const [props, allowed] of [[{}, true], [{ focused: true }, false], [{ id: 'message' }, false]]) {
+    const device = phone([{ ...field, ...props }]);
+    device.screenshot = async () => image;
+    const { result, records } = await run(device, (obs, names) => {
+      if (!names.length) return '{"x":0.9,"y":0.1}';
+      if (obs.observationId === 't1') return locate;
+      assert.equal(obs.screenText.some(t => t.source === 'located'), allowed);
+      return stop;
+    }, true, { recognizeText: recognition });
+    assert.equal(result.modelCalls, 3);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('locate miss on an image-only screen allows inspection but no blind gesture', async () => {
+  const device = phone();
+  visualView(device.view, 'image-only', await searchIcon());
+  const { result, records } = await run(device, (obs, names, messages) => {
+    if (!names.length) return 'null';
+    if (obs.observationId === 't1') return locate;
+    if (obs.observationId === 't2') {
+      assert.equal(obs.locationStatus, 'VISUAL_TARGET_UNCLEAR');
+      assert.deepEqual(names.sort(), ['ask_user', 'inspect_screen', 'wait']);
+      assert.ok(!messages.some(m => Array.isArray(m.content)));
+      return ['inspect_screen', {}];
+    }
+    assert.ok(messages.some(m => Array.isArray(m.content)));
+    return stop;
+  }, true, { recognizeText: async () => [] });
+  assert.equal(result.modelCalls, 4);
+  assert.deepEqual(records, []);
+});
+
+test('a planner that rejects images can still ask the dedicated locator about an icon-only page', async () => {
+  const device = phone();
+  visualView(device.view, 'image-only', await searchIcon());
+  let lookups = 0, rejected = false, hit;
+  const locator = async (messages, tools, _deadline, count) => {
+    count();
+    lookups++;
+    assert.deepEqual(tools, []);
+    assert.ok(messages.some(m => Array.isArray(m.content)));
+    return { role: 'assistant', content: '[900,100]', tool_calls: [] };
+  };
+  const { result, records } = await run(device, (obs, names, messages) => {
+    if (!rejected) {
+      assert.ok(messages.some(m => Array.isArray(m.content)));
+      rejected = true;
+      throw Error('MODEL_HTTP_415');
+    }
+    assert.ok(!messages.some(m => Array.isArray(m.content)));
+    if (!lookups) {
+      assert.deepEqual(names.sort(), ['ask_user', 'locate', 'wait']);
+      return locate;
+    }
+    hit = obs.screenText.find(t => t.source === 'located');
+    assert.ok(names.includes('tap'));
+    return stop;
+  }, true, { locator, locatorFormat: 'point-1000', recognizeText: async () => [] });
+  assert.equal(result.modelCalls, 4);
+  assert.equal(lookups, 1);
+  assert.equal(hit?.ref, 'l1');
+  assert.deepEqual(records, []);
+});
+
+test('a missing or moved visual match cannot inherit the locator tap', async () => {
+  const image = await searchIcon();
+  const blank = await frame('#eeeeee');
+  const moved = await sharp(image).extract({ left: 156, top: 12, width: 44, height: 56 }).png().toBuffer();
+  for (const next of [blank, await sharp(blank).composite([{ input: moved, top: 12, left: 36 }]).png().toBuffer()]) {
+    const device = phone([control('heading', 'Text')]);
+    let sent = false, taps = 0;
+    device.screenshot = async () => sent ? next : image;
+    device.perform = async () => { taps++; };
+    const { records, events } = await run(device, (obs, names) => {
+      if (!names.length) return '{"x":0.9,"y":0.1}';
+      if (sent) return stop;
+      if (obs.observationId === 't1') return locate;
+      sent = true;
+      return ['tap', { target: obs.screenText.find(t => t.source === 'located').ref }];
+    }, true, { recognizeText: recognition });
+    assert.ok(events.includes('VISUAL_TARGET_UNCLEAR'));
+    assert.equal(taps, 0);
+    assert.deepEqual(records, []);
+  }
+});
+
+test('locate respects image permissions, foreground transitions and local access checks', async () => {
+  const image = await searchIcon();
+  for (const mode of ['off', 'changed', 'blocked', 'unavailable']) {
+    const device = phone([control('heading', 'Text')]);
+    device.screenshot = async () => image;
+    const locator = async (_messages, _tools, _deadline, count) => {
+      count();
+      assert.equal(mode, 'unavailable');
+      throw Error('MODEL_HTTP_415');
+    };
+    const { result, records } = await run(device, (obs, names) => {
+      if (mode === 'off') {
+        assert.ok(!names.includes('locate'));
+        return stop;
+      }
+      if (obs.observationId === 't1') {
+        if (mode === 'changed') device.view = { ...device.view, window: 'other' };
+        return locate;
+      }
+      if (mode === 'unavailable') assert.equal(obs.locationStatus, 'LOCATOR_UNAVAILABLE');
+      assert.ok(!obs.screenText.some(t => t.source === 'located'));
+      return stop;
+    }, mode !== 'off', { locator, recognizeText: mode !== 'blocked' ? recognition : async () =>
+      [{ text: '请输入短信验证码', x: .5, y: .3, confidence: 1 }] });
+    if (mode === 'blocked') assert.equal(result.reason, 'SENSITIVE_OR_BLOCKED_SCREEN');
+    assert.equal(result.modelCalls, mode === 'unavailable' ? 3 : mode === 'changed' ? 2 : 1);
+    assert.deepEqual(records, []);
+  }
+});
+
 test('a messaging task can tap an unlabeled search icon using screen coordinates', async () => {
   const device = phone();
   device.view.app = 'com.tencent.mm';
@@ -692,14 +938,38 @@ test('screenshot-only verification prompts stay local and unreadable frames neve
   visualView(device.view, 'protected', await frame('white'));
   for (const text of ['密码', '请输入短信验证码', 'Login required', '', '17:14']) {
     const protectedPage = !!text && text !== '17:14';
-    const { result, records } = await run(device, assert.fail, protectedPage, {
-      recognizeText: async () => text ? [{ text, x: .5, y: protectedPage ? .3 : .02, confidence: 1 }] : [],
-      preview: assert.fail,
-    });
+    const checks = [];
+    const { result, records } = await withObservationReporter((code, check) => checks.push({ code, check }), () =>
+      run(device, assert.fail, protectedPage, {
+        recognizeText: async () => text ? [{ text, x: .5, y: protectedPage ? .3 : .02, confidence: 1 }] : [],
+        preview: assert.fail,
+      }));
     assert.equal(result.status, 'needs_review');
     assert.equal(result.reason, protectedPage ? 'SENSITIVE_OR_BLOCKED_SCREEN' : 'SCREEN_TEXT_UNAVAILABLE');
+    assert.deepEqual(checks, protectedPage ? [{ code: 'SENSITIVE_OR_BLOCKED_SCREEN',
+      check: text === 'Login required' ? 'ACCESS_GATE_LOGIN' : 'ACCESS_GATE_VERIFICATION' }] : []);
     assert.equal(result.modelCalls, 0);
     assert.deepEqual(records, []);
+  }
+});
+
+test('an article with a credential heading stays readable only while its editor state is verified', async () => {
+  const picture = await frame('white');
+  const article = ['验证码', '本文介绍账号凭据的用途和保存方法。', '读者还可以比较不同应用提供的登录方式。'];
+  const recognizeText = async () => article.map((text, i) => ({ text, x: .5, y: .3 + i * .1, confidence: 1 }));
+  for (const staysInactive of [true, false]) {
+    const device = phone();
+    let reads = 0;
+    device.snapshot = async () => visualView({ ...device.view, visualEditorInactive: reads++ === 0 || staysInactive },
+      'article', picture);
+    const decide = staysInactive ? obs => {
+      assert.deepEqual(obs.screenText.map(line => line.text), article);
+      return ['finish', { evidence: obs.screenText[1].ref, message: article[1] }];
+    } : assert.fail;
+    const { result } = await run(device, decide, false, { recognizeText });
+    assert.equal(result.status, staysInactive ? 'succeeded' : 'needs_review', result.reason);
+    assert.equal(result.reason, staysInactive ? undefined : 'SENSITIVE_OR_BLOCKED_SCREEN');
+    assert.equal(result.modelCalls, staysInactive ? 1 : 0);
   }
 });
 

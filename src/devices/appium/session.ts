@@ -1,3 +1,4 @@
+import { observationFailure, observationSignal } from '../../execution/observation.js';
 import { pointInView, type Step, type View } from '../../execution/step-model.js';
 import { motionPoints, type Motion } from '../gestures.js';
 import type { AndroidHierarchy } from '../android/visual.js';
@@ -80,12 +81,15 @@ export class AppiumSession {
   }
 
   mobile<T>(name: string, args: object = {}) {
-    return request<T>(this.url + '/execute/sync', 'POST', { script: 'mobile: ' + name, args: [args] });
+    const read = ['getCurrentActivity', 'getCurrentPackage', 'activeAppInfo', 'isLocked'].includes(name);
+    return request<T>(this.url + '/execute/sync', 'POST', { script: 'mobile: ' + name, args: [args] },
+      undefined, read ? observationSignal() : undefined);
   }
 
   async screenshot() {
     const image = await observed(request<string>(this.url + '/screenshot', 'GET'));
-    if (typeof image !== 'string' || !image) throw new Error('SCREENSHOT_UNAVAILABLE');
+    if (typeof image !== 'string' || !image)
+      throw observationFailure('SCREENSHOT_UNAVAILABLE', 'APPIUM_SCREENSHOT_EMPTY');
     return Buffer.from(image, 'base64');
   }
 

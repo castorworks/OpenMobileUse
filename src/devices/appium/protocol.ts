@@ -1,3 +1,5 @@
+import { observationFailure, observationSignal } from '../../execution/observation.js';
+
 export type Locator = { using: string; value: string };
 export const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 
@@ -18,22 +20,25 @@ export async function observed<T>(response: Promise<T>): Promise<T> {
   try {
     return await response;
   } catch (error) {
-    if (lostElement(error)) throw new Error('STALE_OBSERVATION');
-    if (error instanceof IncompleteAppiumReply) throw new Error('OBSERVATION_INCOMPLETE');
+    if (lostElement(error)) throw observationFailure('STALE_OBSERVATION', 'APPIUM_ELEMENT_LOST');
+    if (error instanceof IncompleteAppiumReply)
+      throw observationFailure('OBSERVATION_INCOMPLETE', 'APPIUM_INCOMPLETE_REPLY');
     if (error instanceof AppiumError && error.code === 'no such window')
-      throw new Error('FOREGROUND_APP_UNAVAILABLE');
+      throw observationFailure('FOREGROUND_APP_UNAVAILABLE', 'APPIUM_WINDOW_UNAVAILABLE');
     if (error instanceof AppiumError && error.code === 'unable to capture screen')
-      throw new Error('SCREENSHOT_UNAVAILABLE');
+      throw observationFailure('SCREENSHOT_UNAVAILABLE', 'APPIUM_SCREENSHOT_UNAVAILABLE');
     if (
       (error instanceof AppiumError && error.code === 'timeout') ||
       (error instanceof DOMException && error.name === 'TimeoutError')
     )
-      throw new Error('OBSERVATION_TIMEOUT');
+      throw observationFailure('OBSERVATION_TIMEOUT', 'APPIUM_READ_TIMEOUT');
     throw error;
   }
 }
-export async function request<T>(url: string, method: string, data?: unknown, timeout = 20000): Promise<T> {
-  const signal = AbortSignal.timeout(timeout);
+export async function request<T>(url: string, method: string, data?: unknown, timeout = 20000,
+  readSignal = method === 'GET' ? observationSignal() : undefined): Promise<T> {
+  const timer = AbortSignal.timeout(timeout);
+  const signal = readSignal ? AbortSignal.any([timer, readSignal]) : timer;
   const res = await fetch(url, {
     method,
     headers: { 'Content-Type': 'application/json' },
