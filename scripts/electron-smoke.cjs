@@ -169,7 +169,14 @@ async function smoke() {
       assert.ok(args.slice(2).every(arg => arg === undefined));
       return { result: { action: 'ensureDeviceReady', status: 'succeeded' }, frame: frame() };
     },
-    library: () => ({ items: [{ id: 'chat', title: 'Fixture', stepCount: 2 }], nextCursor: undefined }),
+    library: (_device, cursor) => ({
+      items: (cursor === 'more' ? [{ id: 'beta', title: 'Beta' }] : [
+        { id: 'chat', title: 'Fixture', stepCount: 2 },
+        { id: 'alpha', title: 'Alpha' },
+        { id: 'active', title: 'Active conversation', activeRunId: 'active-run' },
+      ]).filter(row => !deleted.some(([, id]) => id === row.id)),
+      nextCursor: cursor ? undefined : 'more',
+    }),
     renameConversation(...args) {
       renamed.push(args);
       return { id: 'chat', title: args[2], stepCount: 2, revision: '2' };
@@ -527,6 +534,50 @@ async function smoke() {
   await evaluate("$('chat-delete-form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }))");
   await check("$('chats').value === '' && !$('chats').querySelector('option[value=chat]') && !$('transcript').children.length");
   assert.deepEqual(deleted, [['phone', 'chat']]);
+
+  await evaluate("$('manage-chats').click()");
+  await check(`
+    $('chat-manage-dialog').open && $('chat-manage-list').querySelector('input[value=active]')?.disabled &&
+    !$('chat-manage-more').hidden && !$('chat-manage-more').disabled
+  `);
+  await evaluate(`
+    const search = $('chat-manage-search');
+    search.value = 'Alpha';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    $('chat-manage-all').click();
+    search.value = 'Beta';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    $('chat-manage-more').click();
+  `);
+  await check("$('chat-manage-list').querySelector('input[value=beta]') && $('chat-manage-more').hidden");
+  await evaluate(`
+    $('chat-manage-list').querySelector('input[value=beta]').click();
+    $('chat-manage-search').value = '';
+    $('chat-manage-search').dispatchEvent(new Event('input', { bubbles: true }));
+  `);
+  await check(`
+    $('chat-manage-list').querySelector('input[value=alpha]').checked &&
+    $('chat-manage-list').querySelector('input[value=beta]').checked &&
+    !$('chat-manage-list').querySelector('input[value=active]').checked &&
+    $('chat-manage-count').textContent.includes('2')
+  `);
+  await evaluate("$('chat-manage-delete').click()");
+  await check("$('chat-delete-dialog').open && $('chat-delete-message').textContent.includes('2')");
+  await evaluate("$('chat-delete-cancel').click()");
+  await check("!$('chat-delete-dialog').open && $('chat-manage-dialog').open && $('chat-manage-count').textContent.includes('2')");
+  assert.deepEqual(deleted, [['phone', 'chat']]);
+  await evaluate("$('chat-manage-delete').click(); $('chat-delete-form').requestSubmit()");
+  await check(`
+    !$('chat-delete-dialog').open && $('chat-manage-dialog').open &&
+    !$('chat-manage-list').querySelector('input[value=alpha], input[value=beta]') &&
+    $('chat-manage-list').querySelector('input[value=active]')?.disabled &&
+    !$('chats').querySelector('option[value=alpha], option[value=beta]') &&
+    $('chat-manage-feedback').textContent.includes('2')
+  `);
+  assert.deepEqual(deleted.slice(1).sort(), [['phone', 'alpha'], ['phone', 'beta']]);
+  await evaluate("$('chat-manage-close').click()");
+  await check("!$('chat-manage-dialog').open");
+
   async function beginDemo() {
     await evaluate("$('guide-mode').click()");
     await check("!$('guide-panel').hidden && !$('record-guide').disabled");

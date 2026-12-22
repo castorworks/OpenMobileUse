@@ -94,6 +94,8 @@ Use **Manual controls** in the right panel to tap, swipe, go back, or enter text
 
 Chat history shows the conversations bound to the selected device. Search by title, load more conversations, rename a conversation, or delete it and its messages when no task is running in that conversation. A new chat is created with its first message; switch to **New chat** to start another one.
 
+In **Manage history**, select individual chats or all visible results (selections persist while you search or load more), then choose **Delete selected** and confirm.
+
 Opening a chat loads its latest 50 turns. Load older turns on demand and expand a turn to fetch execution details. The conversation retains its response and status after run details expire or are pruned from the service’s per-device run ring buffer. Missing status on older services appears as unknown.
 
 ### Taking over and continuing a task

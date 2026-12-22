@@ -112,6 +112,7 @@
             <button class="text-button" id="rename-chat" data-i18n="renameChat">Rename</button>
             <button class="text-button" id="delete-chat" data-i18n="deleteChat">Delete</button>
             <button class="text-button" id="more-chats" data-i18n="moreChats" hidden>Load more chats</button>
+            <button class="text-button" id="manage-chats" type="button" aria-haspopup="dialog" data-i18n="manageChats" disabled>Manage history</button>
             <button class="text-button" id="learn-chat" data-i18n="guideFromChat" hidden>Learn from chat</button>
           </div>
           <div class="chat-stream" id="chat-stream">
@@ -270,13 +271,41 @@
         </div>
       </form>
     </dialog>
-    <dialog id="chat-delete-dialog" aria-labelledby="chat-delete-title">
+    <dialog id="chat-manage-dialog" aria-labelledby="chat-manage-title">
+      <h2 id="chat-manage-title" data-i18n="manageChats">Manage history</h2>
+      <input
+        id="chat-manage-search"
+        type="search"
+        aria-label="Search chats"
+        data-i18n-aria-label="searchChats"
+        placeholder="Search chats"
+        data-i18n-placeholder="searchChats"
+        autofocus
+      />
+      <label class="chat-manage-option">
+        <input id="chat-manage-all" type="checkbox" aria-controls="chat-manage-list" disabled />
+        <span data-i18n="selectVisibleChats">Select all visible chats</span>
+      </label>
+      <ul id="chat-manage-list" aria-label="Chat history" data-i18n-aria-label="chatHistory"></ul>
+      <p id="chat-manage-empty" class="hint" hidden></p>
+      <button id="chat-manage-more" type="button" class="text-button" data-i18n="moreChats" hidden>Load more chats</button>
+      <div class="manage-actions chat-manage-selection">
+        <span id="chat-manage-count" role="status"></span>
+        <button id="chat-manage-clear" type="button" class="text-button" data-i18n="clearChatSelection" disabled>Clear selection</button>
+      </div>
+      <p id="chat-manage-feedback" class="hint" role="status"></p>
+      <div class="manage-actions chat-manage-footer">
+        <button id="chat-manage-close" type="button" class="outline" data-i18n="close">Close</button>
+        <button id="chat-manage-delete" type="button" class="stop" aria-haspopup="dialog" data-i18n="deleteSelectedChats" disabled>Delete selected</button>
+      </div>
+    </dialog>
+    <dialog id="chat-delete-dialog" aria-labelledby="chat-delete-title" aria-describedby="chat-delete-message">
       <form id="chat-delete-form" method="dialog">
         <h2 id="chat-delete-title" data-i18n="deleteChatTitle">Delete conversation</h2>
-        <p id="chat-delete-message"></p>
+        <p id="chat-delete-message" aria-live="polite"></p>
         <p id="chat-delete-error" class="hint" role="status"></p>
         <div class="manage-actions">
-          <button type="submit" class="stop" data-i18n="deleteChat">Delete</button>
+          <button type="submit" id="chat-delete-submit" class="stop" data-i18n="deleteChat">Delete</button>
           <button type="button" id="chat-delete-cancel" class="outline" data-i18n="cancel">Cancel</button>
         </div>
       </form>

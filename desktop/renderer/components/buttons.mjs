@@ -1,6 +1,7 @@
 import { t, nice, clock } from '../i18n/index.mjs';
 import { actionObservation, canAct, canReview, preparation } from '../devices/access.mjs';
 import { resumeState } from '../chat/continuation.mjs';
+import { chatIsBusy } from '../state.mjs';
 
 export function renderButtons(ui) {
   ui.recorder?.sync();
@@ -48,10 +49,11 @@ export function renderButtons(ui) {
   $('learn-chat').disabled = s.loadingChat || !!s.active || !!ui.recorder?.active;
   $('new-chat').disabled = !ui.selected || !free || s.loadingChat;
   $('chats').disabled = !ui.selected || !free || s.loadingChat;
-  const chatBusy = !!s.chat && (s.active?.chatId === s.chat.id || !!s.chat.activeRunId);
+  const chatBusy = s.chat && chatIsBusy(s, s.chat);
   $('chat-search').disabled = !ui.selected || s.loadingChats;
   $('rename-chat').disabled = !s.chat || s.loadingChat || s.chatAction || chatBusy;
   $('delete-chat').disabled = !s.chat || s.loadingChat || s.chatAction || chatBusy;
+  $('manage-chats').disabled = !ui.selected || s.loadingChats || s.chatAction;
   $('more-chats').hidden = !s.chatCursor;
   $('more-chats').disabled = s.loadingChats;
   $('prompt').disabled = !device?.available;

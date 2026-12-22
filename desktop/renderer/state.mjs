@@ -1,5 +1,10 @@
 export const runActive = (run) => ['queued', 'starting', 'running', 'cancelling'].includes(run?.status);
 
+export function chatIsBusy(state, chat) {
+  const summary = state.chat?.id === chat.id ? state.chat : chat;
+  return !!(summary.activeRunId || state.active?.chatId === chat.id);
+}
+
 export function createSession(api, $) {
   const states = new Map();
   const ui = {
