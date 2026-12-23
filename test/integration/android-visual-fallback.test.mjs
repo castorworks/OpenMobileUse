@@ -245,7 +245,7 @@ test('fallback checks the same window, geometry, and pixels across reads and tra
 
 test('a verified WeChat root failure avoids repeating the slow probe across activities for one minute', async t => {
   const { phone, state, open } = await fixture(t, 'com.tencent.mm');
-  let now = performance.now();
+  let now = Math.floor(performance.now());
   t.mock.method(performance, 'now', () => now);
   state.window = '.ui.LauncherUI';
   const first = await phone.snapshot();
@@ -279,7 +279,7 @@ const wechatXml = xml.replaceAll(app, wechat);
 
 test('verified empty WeChat controls follow launcher → search → results for one fixed minute', async t => {
   const { phone, state, open } = await fixture(t, wechat);
-  let now = performance.now();
+  let now = Math.floor(performance.now());
   t.mock.method(performance, 'now', () => now);
   state.window = launcher;
   state.source = '<hierarchy/>';
@@ -370,7 +370,7 @@ test('unverified frames, invalid XML or timeouts mixed with empty XML cannot ski
 
 test('a stale transition keeps the verified WeChat root timeout but cannot extend it or authorize the old frame', async t => {
   const { phone, state } = await fixture(t, 'com.tencent.mm');
-  let now = performance.now();
+  let now = Math.floor(performance.now());
   t.mock.method(performance, 'now', () => now);
   const first = await phone.snapshot();
   state.source = xml.replaceAll('example.chat', 'com.tencent.mm');
@@ -392,7 +392,7 @@ test('a stale transition keeps the verified WeChat root timeout but cannot exten
 
 test('a previous sample cannot confirm a new root timeout when the device is locked', async t => {
   const { phone, state } = await fixture(t, 'com.tencent.mm');
-  let now = performance.now();
+  let now = Math.floor(performance.now());
   t.mock.method(performance, 'now', () => now);
   assert.ok((await phone.snapshot()).visualFallback);
   now += 60_000;
