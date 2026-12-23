@@ -86,7 +86,7 @@ function describe(item: Item) {
 }
 
 export function unverifiedSwipe(request: Request) {
-  return { status: 'needs_review', reason: 'SWIPE_RESULT_UNCONFIRMED',
+  return { status: 'failed', reason: 'SWIPE_RESULT_UNCONFIRMED',
     answer: request.english ? 'The phone acknowledged one swipe. A stable comparison was unavailable.'
       : '已收到一次滑动的手机回执，未能稳定核对前后画面。' };
 }

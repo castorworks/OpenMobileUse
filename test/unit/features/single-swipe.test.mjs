@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { singleSwipeRequest } from '../../../dist/features/video/single-swipe.js';
 
 const instruction = '只上滑一次。读出上滑前后的作者或作品标题，确认是否换片。如果还是同一条就报告并停止。';
@@ -106,7 +106,7 @@ test('missing or incomparable fields let the model inspect the latest screen wit
 
 test('a disconnected device after the swipe stops the turn and preserves the receipt', async () => {
   const r = await run({ replies: ['swipe', 'finish'], after: [Error('DEVICE_UNAVAILABLE')] });
-  assert.equal(r.result.status, 'needs_review');
+  assert.equal(r.result.status, 'failed');
   assert.equal(r.result.reason, 'SWIPE_RESULT_UNCONFIRMED');
   assert.equal(r.decisions, 1);
   assert.deepEqual(r.records.map(s => s.action), ['swipe']);
@@ -137,7 +137,7 @@ test('a swipe cannot use a later frame after a blocked screen', async () => {
 test('an uncertain dispatch stops for review and a stale pre-dispatch observation can retry', async () => {
   const lost = await run({ replies: ['swipe','swipe'], lost: true });
   assert.equal(lost.sends, 1);
-  assert.equal(lost.result.status, 'needs_review');
+  assert.equal(lost.result.status, 'failed');
   assert.equal(lost.result.reason, 'ACTION_OUTCOME_UNKNOWN');
   assert.match(lost.result.answer, /当前读到.*作品乙/);
   assert.deepEqual(lost.records, []);

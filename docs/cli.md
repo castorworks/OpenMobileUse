@@ -21,7 +21,7 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0 (default), 1 or 2. Each safe follow-up has its own time and model budget. Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
+Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0, 1 or 2 (default). Each safe follow-up has its own time and model budget. Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
 
 Monitoring samples device status once. The service persists Android and HarmonyOS screen policies. A device override takes precedence until reset to `inherit`. Omit the device only to set a global default with all-device access. Keeping a display awake does not unlock the device.
 
@@ -255,7 +255,7 @@ node dist/cli.js launch --device "$DEVICE" --app settings
 node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-search-android.json --vision --json
 ```
 
-The report shows `succeeded` once all checkpoints pass. It shows `needs_review` when a person needs to intervene, such as when an unauthorized app, a detected sensitive input field, or a blocking dialog appears, or when the model asks someone to take over. It shows `failed` for model protocol, authentication, or device failures, or when the decision or time limit is exceeded.
+The report shows `succeeded` once all checkpoints pass. A blocker, missing permission, model or device error, or exhausted budget ends the run with a failure reason.
 
 ### Task Files and Visual Targeting
 

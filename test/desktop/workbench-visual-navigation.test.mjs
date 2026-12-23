@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
-import { runConversation } from '../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../helpers/intent.mjs';
 
 const width = 216, height = 480;
 const buttonX = 185, firstY = 110, secondY = 235;
@@ -68,7 +68,7 @@ for (const channelsFirst of [false, true]) test(`chat opens More in the ${channe
       name = 'verify_goal';
       args = { delivery: 'included', state: 'complete', expected: 2, cited: ['f1', 'f2'] };
     } else if (lastBlocker) {
-      name = 'ask_user';
+      name = 'stop_task';
       args = { message: 'Cannot open the Channels section: ' + lastBlocker.outcome };
     } else if (!controls.length && tools.some(t => t.function.name === 'inspect_screen')) {
       // The duplicated More labels need a visual check of the section.

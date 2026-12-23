@@ -1201,10 +1201,10 @@ components:
       enum: [capture, diagnose, step, chat, agent]
     RunStatus:
       type: string
-      enum: [queued, starting, running, cancelling, succeeded, needs_review, failed, cancelled]
+      enum: [queued, running, cancelling, succeeded, failed, cancelled]
     TerminalStatus:
       type: string
-      enum: [succeeded, needs_review, failed, cancelled]
+      enum: [succeeded, failed, cancelled]
     Problem:
       type: object
       required: [type, title, status, code]
@@ -1753,7 +1753,7 @@ components:
           type: integer
           minimum: 0
           maximum: 2
-          default: 0
+          default: 2
           description: Additional runs the service may start from a safe timeout checkpoint. Each uses the same timeoutMs.
       additionalProperties: false
       dependentRequired:
@@ -1994,7 +1994,7 @@ components:
         action: {type: string, minLength: 1}
         status:
           type: string
-          enum: [succeeded, needs_review, cancelled, failed]
+          enum: [succeeded, cancelled, failed]
         durationMs: {type: integer, minimum: 0}
         error: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
       additionalProperties: false
@@ -2125,7 +2125,7 @@ components:
             type: boolean
             const: true
             description: >-
-              Present only for a needs_review chat with reason TIME_BUDGET, replyRequested false
+              Present only for a failed chat with reason TIME_BUDGET, replyRequested false
               and a safe checkpoint. Stop automatic continuation if this flag is absent, the run
               was canceled, cleanup failed or an action needs review. Follow continuedBy when present. Never submit a duplicate.
           continuedBy: {type: string, format: uuid, description: Next chat run already accepted by the service.}

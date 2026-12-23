@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 
 const app = 'com.ss.android.ugc.aweme';
 const task = '找到点赞超过一万的两个不同视频，整理它们的标题和作者';
@@ -117,7 +117,7 @@ test('a model reporting only the visible subset must return partial progress', a
   const answer = '只能核实第一条，山间露营。';
   const { result, prompts, records } = await run(device, task, [save,
     ref => ['finish', { evidence: ref('caption'), completion: 'partial', message: answer }]]);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'GOAL_INCOMPLETE');
   assert.equal(result.evidence[0].fields[0].value, '山间露营');
   assert.equal(result.answer, answer);
@@ -128,7 +128,7 @@ test('a model reporting only the visible subset must return partial progress', a
 
 test('a false claim of full coverage fails even when the reviewer ignores its own required count', async () => {
   const { result } = await run(phone(), task, [save, finish]);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'GOAL_INCOMPLETE');
   assert.equal(result.completion.expected, 2);
   assert.deepEqual(result.completion.cited, ['f1']);
@@ -188,16 +188,16 @@ test('a timed-out correction resumes with its objectives, evidence and budget in
   assert.deepEqual(device.actions, ['swipe']);
 });
 
-test('a handoff retains partial results and a malformed plan cannot dispatch an action', async () => {
+test('stopping retains partial results and a malformed plan cannot dispatch an action', async () => {
   const question = 'Which source should I use?';
-  for (const decision of [{ decision: 'ask_user', strategy: question }, { ...strategy, action: 'swipe' }]) {
+  for (const decision of [{ decision: 'stop', strategy: question }, { ...strategy, action: 'swipe' }]) {
     const device = phone();
     const { result, repairs } = await run(device, task, [read, finish], undefined, () => decision);
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.equal(result.partialItems.length, 1);
     assert.equal(repairs.length, 1);
-    assert.equal(result.replyRequested === true, decision.decision === 'ask_user');
-    if (result.replyRequested) assert.equal(result.answer, question);
+    assert.equal(result.replyRequested, false);
+    assert.notEqual(result.answer, question);
     assert.deepEqual(device.actions, []);
   }
 });
@@ -218,7 +218,7 @@ test('restoring an exhausted plan or a prior state change cannot authorize anoth
 test('resuming after timeout keeps selected evidence separate from model notes', async t => {
   const device = phone();
   const partial = await run(device, task, [save, swipe, expire(t)]);
-  assert.equal(partial.result.status, 'needs_review');
+  assert.equal(partial.result.status, 'failed');
   assert.equal(partial.result.reason, 'TIME_BUDGET');
   assert.equal(partial.state.goals, undefined);
   assert.equal(partial.state.items, undefined);

@@ -1,7 +1,7 @@
 import { displayLanguage, t, nice, counted, clock, describe } from '../i18n/index.mjs';
 import { element } from '../components/dom.mjs';
 import { runActive } from '../state.mjs';
-import { awaitingReply, pauseLabel } from './continuation.mjs';
+import { pauseLabel } from './continuation.mjs';
 
 function replyContent(text) {
   const body = document.createDocumentFragment();
@@ -69,10 +69,8 @@ const unverifiedResults = new Set([
 export function turnStatusText(turn, hasFollowingTurn) {
   const paused = pauseLabel(turn);
   if (paused) return t(paused);
-  const { status, replyRequested, reason } = turn;
-  if (status === 'needs_review') {
-    if (replyRequested) return t(hasFollowingTurn ? 'replied' : 'waitingForReply');
-    if (replyRequested !== false) return t('unconfirmed');
+  const { status, reason } = turn;
+  if (status === 'failed') {
     return t(unverifiedResults.has(reason) ? 'turnUnverified' : 'turnIncomplete');
   }
   return Object.hasOwn(turnMessages, status) ? t(turnMessages[status]) : '';
@@ -81,11 +79,11 @@ export function turnStatusText(turn, hasFollowingTurn) {
 // Previous services always asked for manual unlocking. Only replace the
 // complete stock notice. Keep saved results and custom instructions intact.
 export function turnAnswer(turn) {
-  if (turn.status === 'needs_review' && turn.reason === 'STALE_OBSERVATION' &&
+  if (turn.status === 'failed' && turn.reason === 'STALE_OBSERVATION' &&
       (turn.assistant === '多次读取后仍未取得稳定的手机画面。请确认手机已解锁并停在目标应用后回复。' ||
         turn.assistant === 'The phone screen remained unstable after several attempts. Please unlock the phone, open the target app, and reply.'))
     return t('screenChangedHelp');
-  if (turn.status === 'needs_review' && turn.reason === 'DEVICE_LOCKED' &&
+  if (turn.status === 'failed' && turn.reason === 'DEVICE_LOCKED' &&
       (!turn.assistant || turn.assistant === '手机已锁屏。请在手机上解锁，然后回复「继续」。' ||
         turn.assistant === 'The phone is locked. Please unlock it and reply to continue.'))
     return t('lockPauseHelp');
@@ -153,8 +151,7 @@ export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   if (stateLabel.textContent !== stateText) stateLabel.textContent = stateText;
   stateLabel.hidden =
     running ||
-    (turn.status === 'succeeded' && !!turn.assistant) ||
-    (awaitingReply(turn) && hasFollowingTurn);
+    (turn.status === 'succeeded' && !!turn.assistant);
   const text =
     turnAnswer(turn) ||
     (running

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ConversationGoals } from '../../../dist/ai/conversation/legacy-goals.js';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 
 const name = '城市指南', app = 'example.guide';
 const task = '打开城市指南，搜鲜花，列出前两家店铺的名称';
@@ -120,16 +120,16 @@ test('an identical query in an unrelated foreground app does not trigger automat
     const observation = JSON.parse(messages.at(-1).content);
     assert.equal(observation.app, wrong.app);
     assert.equal(observation.requiredApp, undefined);
-    assert.ok(tools.some(t => t.function.name === 'ask_user'));
+    assert.ok(tools.some(t => t.function.name === 'stop_task'));
     return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'finish',
-      function: { name: 'ask_user', arguments: JSON.stringify({
+      function: { name: 'stop_task', arguments: JSON.stringify({
         observationId: observation.observationId, message: '请选择应用',
       }) } }] };
   };
   const recorded = [];
   const result = await runConversation(device, 'test', 'harmony', [{ user: task }], decide,
     AbortSignal.timeout(3000), async step => recorded.push(step), () => {}, () => true);
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.equal(result.modelCalls, 1);
   assert.deepEqual(recorded, []);
 });

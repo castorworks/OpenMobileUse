@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { translatePage, t, counted, describe, nice } from '../../desktop/renderer/i18n/index.mjs';
 import { turnAnswer, turnStatusText } from '../../desktop/renderer/chat/timeline.mjs';
-import { awaitingReply } from '../../desktop/renderer/chat/continuation.mjs';
 import { createServiceEditor } from '../../desktop/renderer/settings/service.mjs';
 
 test('The workbench translates its markup, accessible labels and messages when the language changes', async () => {
@@ -127,7 +126,7 @@ test('phone operations and their stop reasons have localized chat messages', () 
 });
 
 test('Turn labels distinguish an unverified result from a missing action in both languages', () => {
-  const review = { status: 'needs_review', replyRequested: false, reason: 'INPUT_NOT_VERIFIED' };
+  const review = { status: 'failed', replyRequested: false, reason: 'INPUT_NOT_VERIFIED' };
   for (const language of ['en', 'zh-CN']) {
     translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
     const zh = language === 'zh-CN';
@@ -143,9 +142,8 @@ test('Turn labels distinguish an unverified result from a missing action in both
       'COMMENT_PANEL_STILL_OPEN', 'TASK_INCOMPLETE', 'NO_PROGRESS', undefined,
     ]) assert.equal(turnStatusText({ ...review, reason }), zh ? '本轮未完成' : 'Turn incomplete', reason);
     const question = { ...review, replyRequested: true };
-    assert.equal(turnStatusText(question), zh ? '等待你回复' : 'Waiting for your reply');
-    assert.equal(turnStatusText(question, true), zh ? '已回复' : 'Replied');
-    assert.equal(turnStatusText({ ...review, replyRequested: undefined }), zh ? '待核实' : 'Unconfirmed');
+    assert.equal(turnStatusText(question), turnStatusText(review));
+    assert.equal(turnStatusText({ ...review, replyRequested: undefined }), turnStatusText(review));
     assert.equal(turnStatusText({ ...review, status: 'unknown' }), zh ? '结果未知' : 'Outcome unknown');
     assert.equal(turnStatusText({ ...review, status: 'succeeded' }), zh ? '已完成' : 'Completed');
   }
@@ -157,24 +155,22 @@ test('collection and budget pauses keep their reason even for older turns marked
     for (const [reason, zh, en] of [
       ['FINDINGS_INCOMPLETE', '采集未完成', 'Collection incomplete'],
       ['STALE_OBSERVATION', '画面已变化', 'Screen changed'],
-      ['DEVICE_LOCKED', '因锁屏暂停', 'Paused at the lock screen'],
+      ['DEVICE_LOCKED', '设备已锁屏', 'Device locked'],
       ['TIME_BUDGET', '本轮时间已用完', 'Time limit reached'],
       ['DECISION_BUDGET', '本轮已达决策上限', 'Decision limit reached'],
       ['MODEL_REPLY_TRUNCATED', '模型回复已截断', 'Model reply truncated'],
       ['RUN_TIMEOUT', '本轮时间已用完', 'Time limit reached'],
     ]) {
-      const status = reason === 'RUN_TIMEOUT' ? 'failed' : 'needs_review';
+      const status = 'failed';
       for (const replyRequested of [true, false, undefined]) {
         const turn = { status, reason, replyRequested };
-        assert.equal(awaitingReply(turn), false);
         assert.equal(turnStatusText(turn), language === 'zh-CN' ? zh : en);
         assert.equal(turnStatusText(turn, true), turnStatusText(turn));
       }
     }
     for (const reason of ['DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'TASK_INCOMPLETE', undefined]) {
-      const turn = { status: 'needs_review', reason, replyRequested: true };
-      assert.equal(awaitingReply(turn), true);
-      assert.equal(turnStatusText(turn), t('waitingForReply'));
+      const turn = { status: 'failed', reason, replyRequested: true };
+      assert.equal(turnStatusText(turn), t('turnIncomplete'));
     }
   }
 });
@@ -184,7 +180,7 @@ test('old stock lock prompts explain conditional preparation without replacing s
     translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
     const old = language === 'zh-CN' ? '手机已锁屏。请在手机上解锁，然后回复「继续」。'
       : 'The phone is locked. Please unlock it and reply to continue.';
-    const turn = { assistant: old, status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true };
+    const turn = { assistant: old, status: 'failed', reason: 'DEVICE_LOCKED', replyRequested: true };
     assert.equal(turnAnswer(turn), t('lockPauseHelp'));
     assert.equal(turnAnswer({ ...turn, reason: 'DEVICE_AUTH_REQUIRED' }), old);
     const partial = 'Item 1\n' + old;
@@ -197,7 +193,7 @@ test('a stale video prompt in history offers a fresh check while preserving cust
     translatePage(language, { documentElement: {}, querySelectorAll: () => [] });
     const old = language === 'zh-CN' ? '多次读取后仍未取得稳定的手机画面。请确认手机已解锁并停在目标应用后回复。'
       : 'The phone screen remained unstable after several attempts. Please unlock the phone, open the target app, and reply.';
-    const turn = { assistant: old, status: 'needs_review', reason: 'STALE_OBSERVATION', replyRequested: true };
+    const turn = { assistant: old, status: 'failed', reason: 'STALE_OBSERVATION', replyRequested: true };
     assert.equal(turnAnswer(turn), t('screenChangedHelp'));
     const partial = 'Item 1\n' + old;
     assert.equal(turnAnswer({ ...turn, assistant: partial }), partial);

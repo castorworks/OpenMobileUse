@@ -2,7 +2,7 @@ import test from 'node:test';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { screenControls } from '../../../dist/ai/conversation/perception.js';
 import { existingResult, CollectionSession } from '../../../dist/ai/conversation/collection-session.js';
 import { reviewControls, searchEntry } from '../../../dist/ai/conversation/collection-route.js';

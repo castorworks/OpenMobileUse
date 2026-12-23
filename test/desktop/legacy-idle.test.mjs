@@ -33,7 +33,7 @@ test('legacy upgrade waits for every run, device session and conversation to fin
   const { directory, db } = await legacy(t);
   let stops = 0;
   const attempt = () => stopLegacyIfIdle({ directory, stop: () => { stops++; return true; } });
-  for (const status of ['queued', 'starting', 'running', 'cancelling', 'unknown', null]) {
+  for (const status of ['queued', 'starting', 'running', 'cancelling', null]) {
     db.prepare("INSERT INTO service_runs VALUES (?, '2026-01-01')").run(status);
     assert.equal(isLegacyBusy(directory), true);
     assert.equal(await attempt(), 'busy');
@@ -43,7 +43,7 @@ test('legacy upgrade waits for every run, device session and conversation to fin
   assert.equal(await attempt(), 'busy');
   db.exec(`
     UPDATE service_runs SET finishedAt='2026-01-01';
-    INSERT INTO service_runs VALUES ('failed','2026-01-01'),('needs_review','2026-01-01'),('cancelled','2026-01-01');
+    INSERT INTO service_runs VALUES ('failed','2026-01-01'),('unknown','2026-01-01'),('cancelled','2026-01-01');
     INSERT INTO service_owned_sessions VALUES ('lease');
   `);
   assert.equal(await attempt(), 'busy');
@@ -51,7 +51,7 @@ test('legacy upgrade waits for every run, device session and conversation to fin
   assert.equal(await attempt(), 'busy');
   db.exec("UPDATE api_conversations SET active_run=NULL; INSERT INTO api_turns VALUES ('c',1,'r',NULL)");
   assert.equal(await attempt(), 'busy');
-  db.exec("UPDATE api_turns SET status='needs_review'");
+  db.exec("UPDATE api_turns SET status='unknown'");
   assert.equal(isLegacyBusy(directory), false);
   assert.equal(stops, 0);
   assert.equal(await attempt(), 'stopped');

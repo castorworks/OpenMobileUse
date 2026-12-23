@@ -3,7 +3,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { xmlControls } from '../../../dist/perception/layout/native.js';
 import { readVideoPlayer, pauseVideoCenter } from '../../../dist/features/video/player.js';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 
 const app = 'example.video', identity = 'android:test', signal = new AbortController().signal;
 const screenshot = await sharp({ create: { width: 200, height: 400, channels: 3, background: 'orange' } }).png().toBuffer();
@@ -121,7 +121,7 @@ async function requestCenterPause(phoneDevice, deadline) {
 test('a conversation reports an unconfirmed pause and stops after the single on-screen tap', async () => {
   const phoneDevice = phone([playing]);
   const { result, events } = await requestCenterPause(phoneDevice);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'VIDEO_PAUSE_UNCONFIRMED');
   assert.match(result.answer, /已点击视频中央一次/);
   assert.deepEqual(events, ['VIDEO_PAUSE_UNCONFIRMED']);
@@ -132,7 +132,7 @@ test('a screenshot with the wrong orientation is rechecked until timeout without
   const phoneDevice = phone([playing]);
   phoneDevice.screenshot = () => sharp(screenshot).rotate(90).png().toBuffer();
   const { result, events } = await requestCenterPause(phoneDevice, Date.now() + 1100);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'TIME_BUDGET');
   assert.ok(events.filter(status => status === 'SCREENSHOT_GEOMETRY_MISMATCH').length >= 2);
   assert.equal(phoneDevice.clicks.length, 0);

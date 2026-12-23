@@ -137,7 +137,7 @@ test('unavailable evidence, uncertain actions and review requests are distinct f
     [chat(home), { ...frame(home), stable: false }, 'error', 'UNSTABLE_CAPTURE'],
     [chat(home), Error('API_TIMEOUT'), 'error', 'API_TIMEOUT'],
     [{ status: 'failed', reason: 'ACTION_OUTCOME_UNKNOWN' }, undefined, 'error', 'ACTION_OUTCOME_UNKNOWN'],
-    [{ status: 'needs_review', result: chat(home) }, frame(home), 'failed', undefined],
+    [{ status: 'failed', result: chat(home) }, frame(home), 'failed', undefined],
   ]) {
     const { dispatch, kinds } = stub(frame(home), result, final);
     const { rows: [row], summary } = await evaluateTasks(example, options, dispatch);

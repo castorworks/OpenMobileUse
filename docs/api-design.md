@@ -104,8 +104,8 @@ The reviewer must also assess whether the answer delivers the requested content 
 | `completion.state` | Client behavior |
 | --- | --- |
 | `complete` | On `succeeded`, use the answer and optional `items`. |
-| `partial` | On `needs_review` with `GOAL_INCOMPLETE`, keep `partialItems` and inspect the answer and any `missing` requirements. |
-| `unverified` | On `needs_review` with `GOAL_UNVERIFIED`, verify the outcome before taking further action. |
+| `partial` | On `failed` with `GOAL_INCOMPLETE`, keep `partialItems` and inspect the answer and any `missing` requirements. |
+| `unverified` | On `failed` with `GOAL_UNVERIFIED`, verify the outcome before taking further action. |
 
 Each entry in `result.evidence` has a task-local ID, app, timestamp and native or OCR readings. The reviewer cites these IDs in `completion.cited`. For an `expected` count supplied by the model, the service counts distinct normalized first fields among cited records. Model notes and legacy free text cannot supply citations. Semantic checks and the requested count depend on the model. Identically named entries may need manual review. Early exits, handoffs, older results and local commands may omit `completion`. Always check the run status and reason.
 
@@ -126,19 +126,19 @@ Describe the entire task in `input.message`, including filters, ordering and the
 
 After a partial answer or an evidence gap, the service can call the read-only `replan_goal` tool within the same `chat` run. The model compares the original request, evidence and gaps to choose a new strategy, stop or ask the user. After accepting a revision the service observes again, lets the model choose a fresh action and verifies the original goal. Revising a plan cannot lower an established minimum number of distinct records.
 
-The `data.status` field of `run.progress` can report `planned` or `replanned`. Optional `result.replans` counts accepted revisions, excluding the initial plan. Checkpoints retain the plan and the budget of up to three revisions. Unchanged pages with no new checked readings prevent repeated revisions in the same turn. All calls share the deadline and contribute to `modelCalls`. Uncertain dispatches, pending writes and invalid reviews do not authorize further actions. Route questions to the user when `replyRequested` is true.
+The `data.status` field of `run.progress` can report `planned` or `replanned`. Optional `result.replans` counts accepted revisions, excluding the initial plan. Checkpoints retain the plan and the budget of up to three revisions. Unchanged pages with no new checked readings prevent repeated revisions in the same turn. All calls share the deadline and contribute to `modelCalls`. Uncertain dispatches, pending writes and invalid reviews do not authorize further actions. New runs never wait for a reply. A blocker ends the run with a failure reason.
 
 Poll `GET /api/runs/{runId}` until the run finishes. Check the status and `result.answer`. For the example above, parse the answer as JSON and validate the array, element types and length before using it. The model may report that fewer than five titles were readable.
 
 Model calls, execution and retries share the remaining run time, up to 10 minutes per chat turn. If an API request omits `timeoutMs`, the service uses its configured default, initially 5 minutes. Desktop requests the smaller of 10 minutes and the service maximum. Check `limits.defaultTimeoutMs` and `limits.maximumTimeoutMs` in `GET /api/capabilities`. The service retries temporary network failures, incomplete model responses and unstable screen observations within the same turn. `result.modelCalls` includes recovery and retry attempts. Automatic retries stop if the run is canceled, permissions are missing or an action requires human review.
 
-If the turn runs out of time, the service can return `needs_review` with reason `TIME_BUDGET`. When resuming an older collection, the model receives the original request and the saved findings as context. The service does not automatically replay the old collection plan.
+If the turn runs out of time, the service can return `failed` with reason `TIME_BUDGET`. When resuming an older collection, the model receives the original request and the saved findings as context. The service does not automatically replay the old collection plan.
 
 To continue a paused chat, submit a new `chat` run with the same `conversationId`, a fresh `conversationETag` and `message: "Continue"`. The service reloads eligible progress across intervening manual steps. If the previous action needs review, inspect the phone and explicitly describe the remaining work. See [goals and handover](architecture.md#goals-permissions-and-handover).
 
-The service may continue automatically only when a `chat` run ends with `needs_review`, reason `TIME_BUDGET`, `result.replyRequested: false` and `result.autoContinuable: true`. The service sets this flag only after saving a safe checkpoint. Stop if the flag is absent, an action has an uncertain outcome, human review is needed, the run was canceled or cleanup failed.
+The service may continue automatically only when a `chat` run ends with `failed`, reason `TIME_BUDGET`, `result.replyRequested: false` and `result.autoContinuable: true`. The service sets this flag only after saving a safe checkpoint. Stop if the flag is absent, an action has an uncertain outcome, human review is needed, the run was canceled or cleanup failed.
 
-Check `GET /api/capabilities` for `maxContinuations: 2`. Set `input.maxContinuations` on a chat request to authorize up to two further runs. The API defaults to zero. Desktop requests two. The service checks current grants, device availability, checkpoint and conversation revision. It commits the completed turn and the next job atomically, without jumping an existing queue. Each turn inherits the timeout, recording, model and image settings and observes the screen again.
+Check `GET /api/capabilities` for `maxContinuations: 2`. Set `input.maxContinuations` on a chat request to authorize up to two further runs. The API defaults to two. Set zero to disable automatic continuation. SDK waitRun follows linked runs by default. Pass followContinuations: false to wait for only the specified run. The service checks current grants, device availability, checkpoint and conversation revision. It commits the completed turn and the next job atomically, without jumping an existing queue. Each turn inherits the timeout, recording, model and image settings and observes the screen again.
 
 Follow `result.continuedBy` to the accepted child. Never post a duplicate. SDK callers can use `waitRun(id, { followContinuations: true })`. Cancel the root to stop the current linked run. Disconnecting a client does not cancel the task.
 
@@ -148,7 +148,7 @@ A capture with `blockedReason` is read-only. Disable ordinary actions even when 
 
 For a still image, coordinate taps and swipes require an `observationId` from this service. After acquiring the device lock, the service checks the foreground window, target region, orientation, and observation age. Failed checks return `STALE_OBSERVATION` and prevent dispatch. If Android controls change during screenshot capture, the result may include `gestureObservationId`. A tap or swipe can submit it as `observationId`, and the service checks the control trees on both sides of the screenshot along with the live target immediately before dispatch. When only a small carousel changes on HarmonyOS or Android, the result may include `backObservationId`. Submit it as `observationId` only for system Back (`{"action":"back"}` without a selector). The service checks the page again before dispatch. Text entry, targeted Back, and standalone acknowledgment still require a stable observation. Set `reconcilePendingActions` on a capture request to confirm the window and display dimensions and acknowledge older pending actions against the current state in the same capture. Each image artifact has its own ID, so you can refer to a specific video frame even when the control tree stays the same. [Observation capture](../src/perception/capture.ts) · [Action validation](../src/execution/executor.ts)
 
-Single-step and conversation runs with `preview` can return the controls and observation ID from the final capture in `frame`. Download the corresponding PNG from the run's screenshot artifacts. In Douyin, closing the comments panel returns `commentPanelClosed` and the actual pixel coordinates as `tapPoint` after verification. If the panel stays open, the run returns `needs_review`. Taps based on a stale preview are canceled before dispatch and return a fresh capture.
+Single-step and conversation runs with `preview` can return the controls and observation ID from the final capture in `frame`. Download the corresponding PNG from the run's screenshot artifacts. In Douyin, closing the comments panel returns `commentPanelClosed` and the actual pixel coordinates as `tapPoint` after verification. If the panel stays open, the run returns `failed`. Taps based on a stale preview are canceled before dispatch and return a fresh capture.
 
 The example uses `Authorization: Bearer <token>`, `Content-Type: application/json`, and `Idempotency-Key: <key>`. Its `waitFor` label matches the text on a Chinese-language phone.
 
@@ -191,24 +191,19 @@ For ordinary chat without an explicit reference, a single clear match can supply
 ```mermaid
 stateDiagram-v2
     [*] --> queued
-    queued --> starting
+    queued --> running
     queued --> cancelled
     queued --> failed
-    starting --> running
-    starting --> cancelling
-    starting --> failed
     running --> succeeded
-    running --> needs_review
     running --> cancelling
     running --> failed
     cancelling --> cancelled
-    cancelling --> needs_review
     cancelling --> failed
 ```
 
 1. **Submission.** In one short SQLite transaction, the service looks up the existing run by caller subject and `Idempotency-Key`, validates the request digest and current permissions, checks the conversation context, and writes the run and its first event. Repeating the same key and request returns the original run. Reusing the key with a different request returns `409 IDEMPOTENCY_CONFLICT`. The service checks the existing mapping before comparing the current conversation version.
 2. **Scheduling.** The service dequeues runs for each device in submission order. For `reject`, one transaction checks and reserves the immediate slot, preventing simultaneous submissions from bypassing `DEVICE_BUSY`. At dequeue time the service checks deadlines, permissions, connection status, and available driver ports. A queue timeout ends the run as `failed` with `QUEUE_TIMEOUT`. A cross-process lock covers opening the session, dispatching operations, and closing the session. If an action outcome is unknown, capture and diagnostics remain available while further writes pause.
-3. **Cancellation and timeouts.** A queued run can be canceled immediately. A started run moves to `cancelling` and uses an `AbortSignal` to stop dispatching further operations. A user cancellation normally ends with `cancelled` and `CANCELLED`. A run timeout normally ends with `failed` and `RUN_TIMEOUT`. When a chat produces a timeout report, the service preserves `needs_review`, `TIME_BUDGET` and any verified progress. If an operation may already have been sent, the service waits for acknowledgment and cleanup. When it still cannot confirm the receipt, it records `failed` with `ACTION_OUTCOME_UNKNOWN` and keeps the pending review flag. An accepted run continues if the HTTP or SSE client disconnects. The service commits the terminal state after freeing the device resources.
+3. **Cancellation and timeouts.** A queued run can be canceled immediately. A started run moves to `cancelling` and uses an `AbortSignal` to stop dispatching further operations. A user cancellation normally ends with `cancelled` and `CANCELLED`. A run timeout normally ends with `failed` and `RUN_TIMEOUT`. When a chat produces a timeout report, the service preserves `failed`, `TIME_BUDGET` and any verified progress. If an operation may already have been sent, the service waits for acknowledgment and cleanup. When it still cannot confirm the receipt, it records `failed` with `ACTION_OUTCOME_UNKNOWN` and keeps the pending review flag. An accepted run continues if the HTTP or SSE client disconnects. The service commits the terminal state after freeing the device resources.
 4. **Recovery.** On restart, the service can dispatch unclaimed queued runs whose deadlines remain valid. It marks claimed runs as `failed` with `RUN_INTERRUPTED`. If it finds an unconfirmed action, it uses `ACTION_OUTCOME_UNKNOWN` and retains the record. Agent tasks, chats and single-step actions that were in progress require a new run to continue. The acknowledgment endpoint requires a fresh observation from the same device and records the reviewer and outcome for audit. The caller submits the next run when ready.
 5. **Shutdown.** The service stops accepting submissions, cooperatively cancels started runs, and waits for device sessions to close before shutting down managed Appium and forwarding. It marks sessions still open at the shutdown deadline for recovery. On restart, it cleans up remaining sessions it can verify it owns before accepting new operations for their devices. [Action journal](../src/devices/session.ts)
 

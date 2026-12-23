@@ -1,3 +1,4 @@
+import { intentReply } from '../helpers/intent.mjs';
 import assert from 'node:assert/strict';
 import { chatArguments } from '../helpers/chat-call.mjs';
 import { execFile } from 'node:child_process';
@@ -13,6 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import test from 'node:test';
 import sharp from 'sharp';
 import { apiDocument, matchOperation } from '../../dist/api/contract.js';
+import { ApiClient } from '../../dist/api/client.js';
 import { ApiData } from '../../dist/storage/api-data.js';
 import { createApiServer } from '../../dist/api/server.js';
 import { xmlControls } from '../../dist/perception/layout/native.js';
@@ -88,6 +90,8 @@ async function modelServer() {
     let raw = '';
     for await (const data of req) raw += data;
     const { messages, tools } = JSON.parse(raw);
+    const classification = intentReply({ messages, tools });
+    if (classification) return res.end(JSON.stringify(classification));
     const message = messages.findLast((entry) => entry.role === 'user' && typeof entry.content === 'string');
     const observation = JSON.parse(message.content);
     dialogue = JSON.parse(messages[1].content).dialogue;
@@ -166,7 +170,7 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
     const signal = AbortSignal.timeout(8000);
     for (;;) {
       const run = await get('/api/runs/' + id);
-      if (['succeeded', 'failed', 'cancelled', 'needs_review'].includes(run.status)) return run;
+      if (['succeeded', 'failed', 'cancelled'].includes(run.status)) return run;
       await sleep(20, undefined, { signal });
     }
   };
@@ -317,7 +321,7 @@ test('cancelling the original run follows the committed link and prevents furthe
   } finally { gate.resolve(); }
 });
 
-test('unsafe timeouts and default requests never schedule a following run', async t => {
+test('unsafe timeouts and disabled continuations never schedule a following run', async t => {
   const { drivers, accepted, wait } = await setup(t);
   const open = drivers.open;
   let opens = 0;
@@ -327,7 +331,7 @@ test('unsafe timeouts and default requests never schedule a following run', asyn
     session.device.snapshot = async () => { throw Error('TIME_BUDGET'); };
     return session;
   };
-  for (const input of [{ message: 'Read the screen' }, { message: 'Delete my draft', maxContinuations: 2 }]) {
+  for (const input of [{ message: 'Read the screen', maxContinuations: 0 }, { message: 'Delete my draft' }]) {
     const result = await wait((await accepted('chat', input)).id);
     assert.equal(result.reason, 'TIME_BUDGET');
     assert.equal(result.result.continuedBy, undefined);
@@ -369,7 +373,7 @@ test('the actual service deadline resumes safely without jumping queued work', {
 });
 
 test('standalone chat schedules at most two linked safe continuations without a client', async t => {
-  const { drivers, accepted, get, wait, submit, actions, model } = await setup(t);
+  const { url, drivers, accepted, get, wait, submit, actions, model } = await setup(t);
   const open = drivers.open;
   let opens = 0;
   drivers.open = async (...args) => {
@@ -378,7 +382,7 @@ test('standalone chat schedules at most two linked safe continuations without a 
     return session;
   };
   assert.equal((await get('/api/capabilities')).maxContinuations, 2);
-  const input = { message: 'Read current page', maxContinuations: 2, record: false };
+  const input = { message: 'Read current page', record: false };
   assert.equal((await submit('chat', { ...input, maxContinuations: 3 })).status, 400);
   const key = randomUUID();
   const root = await accepted('chat', input, key);
@@ -387,8 +391,11 @@ test('standalone chat schedules at most two linked safe continuations without a 
   const second = await wait(first.result.continuedBy);
   const third = await wait(second.result.continuedBy);
   assert.deepEqual([first, second, third].map(r => [r.status, r.reason, r.result.turn, r.conversationId]),
-    [1, 2, 3].map(n => ['needs_review', 'TIME_BUDGET', n, root.conversationId]));
+    [1, 2, 3].map(n => ['failed', 'TIME_BUDGET', n, root.conversationId]));
   assert.equal(third.result.continuedBy, undefined);
+  const client = new ApiClient({ baseURL: url, token: secret });
+  assert.equal((await client.waitRun(root.id)).id, third.id);
+  assert.equal((await client.waitRun(root.id, { followContinuations: false })).id, root.id);
   assert.equal((await (await submit('chat', input, key)).json()).id, root.id);
   assert.equal(opens, 3);
   assert.deepEqual(actions, []);
@@ -442,7 +449,7 @@ test('an unlock reply resumes only the last host-reported lock, including before
   const message = '打开大众点评，搜索羊肉粉';
   const paused = await wait((await accepted('chat', { message })).id);
   assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
-  assert.equal(paused.result.modelCalls, 0);
+  assert.equal(paused.result.modelCalls, 1);
   const { conversationId } = paused;
   async function reply(message) {
     const conversationETag = (await request('/api/conversations/' + conversationId)).headers.get('etag');
@@ -452,12 +459,12 @@ test('an unlock reply resumes only the last host-reported lock, including before
   lock = 'swipe';
   const locked = await reply('已解锁');
   assert.equal(locked.reason, 'DEVICE_LOCKED');
-  assert.equal(locked.result.modelCalls, 0);
+  assert.equal(locked.result.modelCalls, 1);
   lock = 'unlocked';
   const seen = [];
   model.choose = obs => {
     seen.push(obs);
-    return ['ask_user', { message: '请解锁手机。' }];
+    return ['stop_task', { message: '请解锁手机。' }];
   };
   await reply('已解锁');
   assert.equal(model.dialogue.at(-1).user, message);
@@ -477,11 +484,11 @@ test('continue after manual navigation gives the model the original request and 
   model.choose = (obs, tools) => {
     seen.push({ obs, tools });
     const night = obs.controls.find(c => c.id === 'night');
-    return !night ? ['ask_user', { message: '请打开显示设置' }]
+    return !night ? ['stop_task', { message: '请打开显示设置' }]
       : ['finish', { evidence: night.ref, message: night.checked ? '已开启' : '夜间模式处于关闭状态。' }];
   };
   const paused = await wait((await accepted('chat', { message })).id);
-  assert.equal(paused.status, 'needs_review', paused.reason);
+  assert.equal(paused.status, 'failed', paused.reason);
   assert.equal(seen[0].obs.app, app);
   const conversationId = paused.conversationId;
   const path = '/api/conversations/' + conversationId;
@@ -587,11 +594,11 @@ test('chat sends numbered, scoped and compound searches to the model with a live
     '在当前应用查「地铁5号线」，按评分排序，跳过已关门的店铺',
     'Show me the first two shops rated above 4.2 and include the ratings.',
   ];
-  const question = '请确认是否使用当前页面。';
+  const blocker = '当前页面无法核实搜索范围。';
   for (const [index, message] of requests.entries()) {
-    model.choose = index === 0 ? answerFromRows : () => ['ask_user', { message: question }];
+    model.choose = index === 0 ? answerFromRows : () => ['stop_task', { message: blocker }];
     const run = await wait((await accepted('chat', { message, record: false })).id);
-    assert.equal(run.result.modelCalls, 1);
+    assert.equal(run.result.modelCalls, 2);
     assert.equal(model.calls.length, index + 1);
     const { dialogue, observation, names } = model.calls.at(-1);
     assert.deepEqual(dialogue, [{ user: message }]);
@@ -599,10 +606,12 @@ test('chat sends numbered, scoped and compound searches to the model with a live
     assert.ok(observation.controls.some(c => c.label === titles[0]));
     assert.equal(observation.rankedSearch, undefined);
     assert.equal(observation.taskProgress, undefined);
-    assert.ok(names.includes('finish') && names.includes('ask_user'));
+    assert.ok(names.includes('finish') && names.includes('stop_task'));
     assert.ok(!names.includes('ranked_search') && !names.includes('other_task'));
-    assert.equal(run.status, index === 0 ? 'succeeded' : 'needs_review', run.reason);
-    assert.equal(run.result.answer, index === 0 ? JSON.stringify(titles) : question);
+    assert.equal(run.status, index === 0 ? 'succeeded' : 'failed', run.reason);
+    assert.equal(run.result.answer, index === 0 ? JSON.stringify(titles) : blocker);
+    assert.equal(run.result.replyRequested, false);
+    if (index) assert.equal(run.reason, 'MODEL_STOPPED');
   }
   assert.deepEqual(actions, ['tap']);
 });
@@ -628,7 +637,7 @@ test('HTTP preserves dialogue, JSON output and idempotency without an automatic 
   const first = await accepted('chat', input, key);
   const run = await wait(first.id);
   assert.equal(run.status, 'succeeded', JSON.stringify(run));
-  assert.equal(run.result.modelCalls, 1);
+  assert.equal(run.result.modelCalls, 2);
   assert.equal(run.result.confirmedStepCount, 0);
   assert.equal(run.result.partialItems, undefined);
   assert.deepEqual(JSON.parse(run.result.answer), titles);
@@ -651,7 +660,7 @@ test('an unlock reply resumes a numbered request without a separate planning rou
   drivers.screen = { getLockState: async () => ({ power: 'awake', lock }) };
   const paused = await wait((await accepted('chat', { message })).id);
   assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
-  assert.equal(paused.result.modelCalls, 0);
+  assert.equal(paused.result.modelCalls, 1);
   assert.deepEqual(model.calls, []);
   const { conversationId } = paused;
   const conversationETag = (await request('/api/conversations/' + conversationId)).headers.get('etag');
@@ -660,7 +669,7 @@ test('an unlock reply resumes a numbered request without a separate planning rou
   const last = await wait((await accepted('chat', { message: '已解锁', conversationId, conversationETag })).id);
   assert.equal(last.status, 'succeeded', JSON.stringify(last));
   assert.deepEqual(JSON.parse(last.result.answer), titles);
-  assert.equal(last.result.modelCalls, 1);
+  assert.equal(last.result.modelCalls, 2);
   assert.equal(model.calls.length, 1);
   assert.ok(model.calls[0].observation.resumed);
   assert.deepEqual(model.dialogue.at(-1), { user: message });
@@ -681,14 +690,14 @@ test('resuming an older ranked collection gives the model the saved findings wit
       goals: { completed: [], remaining: ['搜索「书店」'], readings: [],
         findings: { kind: 'items', app, items: [{ title, details: [], reviews: [] }] } },
     });
-    data.completeConversation({ id, runId, turn, status: 'needs_review', reason: 'TIME_BUDGET', answer: '时间已用完。' });
+    data.completeConversation({ id, runId, turn, status: 'failed', reason: 'TIME_BUDGET', answer: '时间已用完。' });
     conversationId = id;
     conversationETag = data.getConversation(grant, id).etag;
   } finally { data.close(); }
-  model.choose = () => ['ask_user', { message: '当前在设置页，是否继续？' }];
+  model.choose = () => ['stop_task', { message: '当前在设置页，是否继续？' }];
   const resumed = await wait((await accepted('chat', { message: '继续', conversationId, conversationETag })).id);
-  assert.equal(resumed.status, 'needs_review');
-  assert.equal(resumed.result.replyRequested, true);
+  assert.equal(resumed.status, 'failed');
+  assert.equal(resumed.result.replyRequested, false);
   assert.equal(model.calls.length, 1);
   assert.equal(model.dialogue.at(-1).user, message);
   assert.ok(JSON.stringify(model.calls[0].observation).includes(title));
@@ -710,7 +719,7 @@ test('optional save_item calls preserve screen references and never replace the 
   };
   const run = await wait((await accepted('chat', { message: '记录第一家店和评分，告诉我结果' })).id);
   assert.equal(run.status, 'succeeded', run.reason);
-  assert.equal(run.result.modelCalls, 3);
+  assert.equal(run.result.modelCalls, 4);
   assert.deepEqual(model.calls.at(-1).names, ['verify_goal']);
   assert.deepEqual(run.result.completion, { state: 'complete', method: 'review', expected: 1, cited: ['f1'] });
   assert.deepEqual(run.result.evidence[0].fields, [{ source: 'native', value: title }, { source: 'native', value: '4.2' }]);
@@ -743,7 +752,7 @@ test('HTTP chat repairs a rejected finish in the same run without lowering the p
   const run = await wait((await accepted('chat', { message, record: false })).id);
   assert.equal(run.status, 'succeeded', run.reason);
   assert.equal(run.result.replans, 1);
-  assert.equal(run.result.modelCalls, 8);
+  assert.equal(run.result.modelCalls, 9);
   assert.equal(run.result.completion.expected, 2);
   assert.deepEqual(run.result.completion.cited, ['f1', 'f2']);
   assert.equal(run.result.answer, titles.join(', '));
@@ -774,13 +783,13 @@ test('review rejects missing fields and fabricated citations without losing the 
       return ['save_item', { target }];
     };
     const run = await wait((await accepted('chat', { message: '列出名称和评分', record: false })).id);
-    assert.equal(run.status, 'needs_review');
+    assert.equal(run.status, 'failed');
     assert.equal(run.reason, invalid ? 'GOAL_UNVERIFIED' : 'GOAL_INCOMPLETE');
     assert.equal(run.result.completion.state, invalid ? 'unverified' : 'partial');
     assert.equal(run.result.partialItems[0].title, title);
     assert.equal(run.result.items, undefined);
     assert.notEqual(run.result.answer, '全部核实');
-    assert.equal(run.result.modelCalls, invalid ? 3 : 4);
+    assert.equal(run.result.modelCalls, invalid ? 4 : 5);
     assert.deepEqual(model.calls.at(-1).names, [invalid ? 'verify_goal' : 'replan_goal']);
   }
   assert.deepEqual(actions, ['tap']);
@@ -795,10 +804,10 @@ test('the model can report a short result set without the host retrying for the 
   model.choose = obs => obs.completion ? ['replan_goal', { decision: 'stop' }]
     : ['finish', { evidence: obs.controls[0].ref, completion: 'partial', missing: '第三家', message: answer }];
   const run = await wait((await accepted('chat', { message })).id);
-  assert.equal(run.status, 'needs_review');
+  assert.equal(run.status, 'failed');
   assert.equal(run.reason, 'GOAL_INCOMPLETE');
   assert.deepEqual(run.result.completion, { state: 'partial', method: 'direct', missing: '第三家' });
-  assert.equal(run.result.modelCalls, 2);
+  assert.equal(run.result.modelCalls, 3);
   assert.equal(run.result.answer, answer);
   assert.deepEqual(actions, ['tap']);
 });
@@ -811,7 +820,7 @@ test('the model can choose to wait and recheck the page before reporting a numbe
   const message = `在 ${app} 搜索书店，列出前 2 家店名，返回 JSON 数组`;
   const run = await wait((await accepted('chat', { message })).id);
   assert.equal(run.status, 'succeeded', JSON.stringify(run));
-  assert.equal(run.result.modelCalls, 2);
+  assert.equal(run.result.modelCalls, 3);
   assert.deepEqual(JSON.parse(run.result.answer), titles);
   assert.deepEqual(actions, ['tap']);
   assert.notEqual(model.calls[0].observation.observationId, model.calls[1].observation.observationId);
@@ -945,12 +954,12 @@ test('paginated turns retain review status, reason and dialogue with no run or e
     const runId = randomUUID();
     const input = { message: 'Question ' + i, conversationId: id, conversationETag: data.getConversation(grant, id).etag };
     const { turn } = data.beginConversation(grant, { kind: 'chat', input }, device, runId);
-    data.completeConversation({ id, runId, turn, status: 'needs_review', reason: 'NO_PROGRESS', answer: 'Stopped' });
+    data.completeConversation({ id, runId, turn, status: 'failed', reason: 'NO_PROGRESS', answer: 'Stopped' });
   }
   const path = '/api/conversations/' + id + '/turns?limit=2';
   const page = await get(path);
   assert.deepEqual(page.items.map(t => t.turn), [3, 2]);
-  assert.equal(page.items[0].status, 'needs_review');
+  assert.equal(page.items[0].status, 'failed');
   assert.equal(page.items[0].reason, 'NO_PROGRESS');
   assert.ok(page.items[0].finishedAt);
   assert.equal(page.items[0].assistant, 'Stopped');
@@ -996,7 +1005,7 @@ test('old turn rows are migrated once and still readable after service retention
   db.exec(`
     CREATE TABLE api_turns (conversation_id TEXT, turn INTEGER, run_id TEXT UNIQUE, status TEXT);
     CREATE TABLE service_runs (id TEXT PRIMARY KEY, reason TEXT, finishedAt TEXT);
-    INSERT INTO api_turns VALUES ('c',1,'r','needs_review'),('c',2,'expired','failed');
+    INSERT INTO api_turns VALUES ('c',1,'r','legacy_review'),('c',2,'expired','legacy_review');
     INSERT INTO service_runs VALUES ('r','NO_PROGRESS','2026-01-01T00:00:00.000Z');
   `);
   db.close();

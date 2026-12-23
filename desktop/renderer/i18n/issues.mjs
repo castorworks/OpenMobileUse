@@ -187,7 +187,6 @@ export const issueMessages = {
   RUN_DETAILS_EXPIRED: ["Execution details are no longer available.", "执行详情已过期。"],
   RUN_FAILED: ["The run failed.", "运行失败。"],
   DEVICE_SESSION_CLOSE_FAILED: ["Could not close the device session.", "未能关闭设备会话。"],
-  DEVICE_NEEDS_REVIEW: ["Refresh the screen and review the pending actions on the phone.", "请刷新画面，并在手机上核对待确认的操作。"],
   PENDING_ACTION_REVIEW_REQUIRED: ["This device has pending actions to review.", "设备还有待核对的操作。"],
   MODEL_IMAGES_FORBIDDEN: ["The service does not allow screenshots for this model. Update its permissions or turn off screenshots in workbench settings.", "服务未授权此模型接收截图。请在工作台设置中修改服务授权，或关闭对话截图。"],
   REMOTE_HOST_SETUP: ["Set up platform tools on the host running the device service.", "请在设备服务所在的宿主上设置平台工具。"],

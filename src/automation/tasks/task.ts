@@ -215,7 +215,7 @@ export async function runTask(
     imageToken = '',
     imageAction = '',
     sourceCall = '';
-  const result = (status: 'succeeded' | 'needs_review' | 'failed', reason?: string) => ({
+  const result = (status: 'succeeded' | 'failed', reason?: string) => ({
     status,
     reason,
     decisions: turn.decisions,
@@ -332,9 +332,9 @@ export async function runTask(
       const current = await read();
       if (observationId(identity, current) !== token) outcome = 'STALE_OBSERVATION';
       if (!outcome) {
-        if (name === 'request_help') {
-          entry.outcome = 'MODEL_REQUESTED_HELP';
-          return result('needs_review', entry.outcome);
+        if (name === 'stop_task') {
+          entry.outcome = 'MODEL_STOPPED';
+          return result('failed', entry.outcome);
         }
         if (name === 'finish') outcome = 'MISSING_CHECKPOINTS';
         if (name === 'wait') await sleep(200, undefined, { signal: boundedSignal });
@@ -402,7 +402,7 @@ export async function runTask(
       progress?.({ kind: 'action', name: a?.name || name, status });
       decision.commit({ outcome: status });
       const stall = JSON.stringify([token, name, a?.name, status, evidence.length]);
-      if (stall === lastStall) return result('needs_review', 'NO_PROGRESS');
+      if (stall === lastStall) return result('failed', 'NO_PROGRESS');
       lastStall = stall;
     }
   } catch (e) {
@@ -416,15 +416,6 @@ export async function runTask(
             : reason(e);
     const last = actions.at(-1);
     if (last?.outcome === 'pending') last.outcome = code;
-    return result(
-      isTransientObservation(code) ||
-        code === 'APP_OUT_OF_SCOPE' ||
-        code === 'DEVICE_LOCKED' ||
-        code === 'DEVICE_AUTH_REQUIRED' ||
-        code === 'SENSITIVE_OR_BLOCKED_SCREEN'
-        ? 'needs_review'
-        : 'failed',
-      code,
-    );
+    return result('failed', code);
   }
 }

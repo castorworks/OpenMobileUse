@@ -163,7 +163,7 @@ function buildContext<T extends Evidence, C extends Context>(
     if (size(project(firstRows)) > limit) {
       const short: Record<string, string> = {
         tap: 'Tap a live ref.', input_text: 'Replace text without submitting.', wait: 'Wait.',
-        finish: 'Cite proof.', ask_user: 'Ask for help.', launch_app: 'Open settings or an app ID.',
+        finish: 'Cite proof.', stop_task: 'Report failure.', launch_app: 'Open settings or an app ID.',
         swipe: 'Up shows lower rows.', locate: 'Find by function.', inspect_screen: 'View screenshot.',
         verified_search: 'Enter and submit query.', read_screen_text: 'Read via OCR.',
       };

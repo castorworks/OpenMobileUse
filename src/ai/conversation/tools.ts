@@ -77,7 +77,7 @@ export function conversationTools(
       'app', 200, {}, launchIdPattern),
     ...(swipeSpent ? [] : [swipe]),
     tool(token, 'wait', 'Wait for a pending UI change.'),
-    textTool(token, 'ask_user', 'Request a missing decision or manual action.', 'message', 800),
+    textTool(token, 'stop_task', 'End in failure. Describe the blocker without requesting a reply.', 'message', 800),
   ];
   if (evidence.length)
     tools.push(textTool(token, 'finish', 'Report the result and cite current proof.', 'message', 1000, { evidence }));

@@ -64,7 +64,7 @@ export class RunResults {
   // Only currently supported queued jobs may be claimed. Fail retired jobs
   // and any interrupted session without re-dispatching a phone action.
   async recover(hasPending: (deviceId: string, runId: string) => boolean) {
-    const unknown = this.data.db.prepare(`SELECT * FROM service_runs WHERE status IN ('starting','running','cancelling')
+    const unknown = this.data.db.prepare(`SELECT * FROM service_runs WHERE status IN ('running','cancelling')
       OR (status = 'queued' AND kind NOT IN (${kinds.map(() => '?').join(',')}))`).all(...kinds);
     for (const raw of unknown) {
       const row = raw as unknown as RunRow;

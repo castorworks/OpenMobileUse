@@ -21,7 +21,7 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 0。每轮有独立的时间预算和模型用量。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
+`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 2。每轮有独立的时间预算和模型用量。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
 
 `devices --monitor` 读取一次设备状态。亮屏设置保存在服务端，支持 Android 和鸿蒙。单机 `on` 或 `off` 优先于全局，`inherit` 恢复跟随。仅设置全局时省略设备 ID，需具备全部设备权限。已熄屏的设备不会被自动解锁。
 
@@ -255,7 +255,7 @@ node dist/cli.js launch --device "$DEVICE" --app settings
 node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-search-android.json --vision --json
 ```
 
-报告中的状态：检查点全部通过为 `succeeded`；需要人工处理时为 `needs_review`，例如出现未授权 App、可识别的敏感输入或阻塞弹窗，或模型请求接管；模型协议、鉴权、设备故障或超出决策次数和时长时为 `failed`。
+检查点全部通过时返回成功。遇到无法自主处理的阻碍、权限不足、模型或设备故障、预算耗尽时，返回失败及原因。
 
 ### 任务文件与视觉定位
 

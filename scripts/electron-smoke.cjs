@@ -190,7 +190,7 @@ async function smoke() {
       const turn = args[2] ? 1 : 2;
       return {
         id: 'chat', title: 'Fixture', recordingId: 'chat', stepCount: 2, revision: '1', nextCursor: turn === 2 ? 'older' : undefined, turns: [
-          { turn, runId: 'chat-' + turn, user: 'Read screen', assistant: 'Paused', status: 'needs_review',
+          { turn, runId: 'chat-' + turn, user: 'Read screen', assistant: 'Paused', status: 'failed',
             reason: turn === 2 ? 'INPUT_NOT_VERIFIED' : 'SWIPE_NOT_DISPATCHED', replyRequested: false },
         ],
       };
@@ -483,7 +483,7 @@ async function smoke() {
   assert.equal(gestures.length, 5);
   assert.equal(liveId, resumed);
   await evaluate("$('chats').value = 'chat'; $('chats').dispatchEvent(new Event('change'))");
-  await check("!$('older-turns').hidden && !!$('transcript').querySelector('[data-status=needs_review]')");
+  await check("!$('older-turns').hidden && !!$('transcript').querySelector('[data-status=failed]')");
   assert.ok(!calls.includes('runDetails'));
   await evaluate("$('transcript').querySelector('summary').click()");
   await check("$('transcript').textContent.includes('Verify chat-2')");

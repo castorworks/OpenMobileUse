@@ -3,7 +3,7 @@ import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import timers from 'node:timers/promises';
 import { chatClient } from '../../../dist/ai/models/chat.js';
-import { conversationTimeLimitMs, runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { conversationTimeLimitMs, runConversation } from '../../helpers/intent.mjs';
 
 function reply(finish_reason, fields) {
   return Response.json({ choices: [{ finish_reason, message: { role: 'assistant', ...fields } }] });
@@ -105,7 +105,7 @@ test('a series of malformed model replies stops before exhausting the turn', asy
   t.mock.method(timers, 'setTimeout', async () => {});
   const { result, records } = await run((obs, call) => call < 8
     ? reply('length', { content: 'partial' }) : action(obs.observationId, 'finish', { evidence: 'foreground', message: 'done' }));
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'MODEL_REPLY_TRUNCATED');
   assert.equal(result.modelCalls, 6);
   assert.deepEqual(records, []);
@@ -121,7 +121,7 @@ test('an earlier deadline during malformed replies does not promote a swipe note
     }
     return reply('length', { content: 'partial' });
   });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'TIME_BUDGET');
   assert.doesNotMatch(result.answer, /第一条已读/);
   assert.equal(result.modelCalls, 6);

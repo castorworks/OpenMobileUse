@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { visualView } from '../../../dist/perception/capture.js';
 import { imageTarget } from '../../../dist/perception/image/matching.js';
 
@@ -127,7 +127,7 @@ test('a cross-screen answer backed only by a swipe note cannot pass review', asy
     assert.deepEqual(obs.savedNotes, [note]);
     return ['finish', { message: answer, evidence: ref(topics[4]) }];
   });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'GOAL_UNVERIFIED');
   assert.deepEqual(calls, ['tap', 'tap', 'tap', 'swipe', 'finish', 'verify_goal', 'replan_goal']);
   assert.equal(result.modelCalls, calls.length);
@@ -156,10 +156,10 @@ test('matching historical anchors are hints, never permission to tap before the 
   const anchor = await imageTarget(pages[0], { x: 895 / 1080, y: 166 / 2240 });
   const { result, actions, calls, records } = await run(({ actions }) => {
     assert.deepEqual(actions, []);
-    return ['ask_user', { message: '需要限定哪段时间的内容？' }];
+    return ['stop_task', { message: '需要限定哪段时间的内容？' }];
   }, { anchors: [{ label: '搜索', anchor }] });
-  assert.equal(result.replyRequested, true, result.reason);
-  assert.deepEqual(calls, ['ask_user']);
+  assert.equal(result.replyRequested, false, result.reason);
+  assert.deepEqual(calls, ['stop_task']);
   assert.deepEqual([actions, records], [[], []]);
 });
 
@@ -168,10 +168,10 @@ test('a resumed feed does not trigger an automatic Back or a new search', async 
     assert.deepEqual(actions, []);
     assert.equal(obs.resumed.lastAction, 'tap_visual');
     assert.deepEqual(obs.savedNotes, ['已读第一条']);
-    return ['ask_user', { message: '请确认当前视频是否属于目标结果。' }];
+    return ['stop_task', { message: '请确认当前视频是否属于目标结果。' }];
   }, { start: -1, message: channelFirst, resume: { notes: ['已读第一条'] } });
-  assert.equal(result.replyRequested, true, result.reason);
-  assert.deepEqual(calls, ['ask_user']);
+  assert.equal(result.replyRequested, false, result.reason);
+  assert.deepEqual(calls, ['stop_task']);
   assert.deepEqual([actions, records], [[], []]);
   const pending = await run(assert.fail, { start: -1, resume: { review: true } });
   assert.equal(pending.result.reason, 'RESUME_REVIEW_REQUIRED');
@@ -187,7 +187,7 @@ test('a resumed result cannot use legacy notes as verified evidence', async () =
     start: 4, images: false,
     resume: { notes: topics.slice(0, 2), goals: { completed: [], remaining: ['搜索「旧词」'], readings: [] } },
   });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'GOAL_UNVERIFIED');
   assert.deepEqual(calls, ['finish', 'verify_goal', 'replan_goal']);
   assert.deepEqual(actions, []);
@@ -198,7 +198,7 @@ test('an OCR verification prompt blocks both initial and subsequent decisions', 
   for (const blocked of [0, 1]) {
     const { result, actions, records, calls } = await run(({ ref }) =>
       ['tap', { target: ref('搜索') }], { blocked });
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.equal(result.reason, 'SENSITIVE_OR_BLOCKED_SCREEN');
     assert.deepEqual(calls, blocked ? ['tap'] : []);
     assert.deepEqual(actions, calls);

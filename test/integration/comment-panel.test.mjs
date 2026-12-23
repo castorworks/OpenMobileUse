@@ -129,7 +129,7 @@ test('a panel visible again in the returned workbench preview cannot be reported
   displayContent(panel);
   const { frame: before } = await wb.refresh(id);
   const { result, frame } = await wb.action(id, { action: 'tap', ...selector.selector }, before.observationId);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'COMMENT_PANEL_STILL_OPEN');
   assert.ok(frame.controls.some(c => c.labels.includes('673条评论')));
   assert.equal(taps.length, 1);

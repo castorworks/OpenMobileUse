@@ -263,7 +263,7 @@ export class Workbench {
         preview: !input.recordSkill || !!observationId, ...(input.recordSkill && { onBusy: 'reject' }) });
     } catch (error) {
       const reason = errorCode(error);
-      if (reason === 'PENDING_ACTION_REVIEW_REQUIRED') run = { status: 'needs_review', reason, artifacts: [] };
+      if (reason === 'PENDING_ACTION_REVIEW_REQUIRED') run = { status: 'failed', reason, artifacts: [] };
       else if (step.action === 'tap' && reason === 'STALE_OBSERVATION') {
         // An expired observation can be rejected before a run is created.
         run = { status: 'cancelled', reason, artifacts: [] };

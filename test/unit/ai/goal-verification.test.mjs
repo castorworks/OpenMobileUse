@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import timers from 'node:timers/promises';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { ActionReceipts } from '../../../dist/ai/conversation/action-receipts.js';
 
 test.beforeEach(t => {
@@ -47,7 +47,7 @@ async function run(user, choose, tapError) {
 }
 
 function unconfirmed(result, reason) {
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, reason);
   assert.ok(result.modelCalls >= 3 && result.modelCalls <= 5);
 }

@@ -11,7 +11,8 @@ import { object } from '../../shared/validation.js';
 import type { parseTask } from '../../automation/tasks/task.js';
 import { executeStep } from '../../execution/executor.js';
 import { recordingList } from '../../execution/list-actions.js';
-import { ActionIntent } from '../../execution/intent.js';
+import { classifyIntent } from '../../ai/conversation/intent.js';
+import { AgentTurn } from '../../ai/loop/turn.js';
 import {
   observationFailure, readObservation, reason, reportObservationCheck, withObservationChecks, withObservationSignal,
 } from '../../execution/observation.js';
@@ -135,8 +136,13 @@ export class RunExecution {
     // gesture tied to an observation must never be redirected after unlocking.
     // Preparation can wake or swipe the phone. A request for observation
     // alone must reach the lock check without these side effects.
-    const passive = request.kind === 'chat' && (direct?.kind === 'locate' || previous?.review ||
-      new ActionIntent(command).observeOnly);
+    const chatDeadline = Math.min(Date.now() + conversationTimeLimitMs, row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
+    // Resolve the effective user command once, before even waking the phone.
+    const assessment = isChat && !direct && !previous?.review && model
+      ? new AgentTurn(model, chatDeadline, check) : undefined;
+    const intent = assessment && await classifyIntent(command, assessment);
+    const passive = isChat && (direct?.kind === 'locate' || previous?.review ||
+      (!direct && (!intent || intent.observeOnly)));
     let prepared: { view: View; at: number } | undefined;
     if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
       try {
@@ -153,12 +159,12 @@ export class RunExecution {
         const completed = showPreview ? completedBeforePreview(run) : undefined;
         const frame = showPreview ? await this.captures.frameResult(run) : {};
         const language = conversationLanguage([{ user: command }]);
-        return { status: 'needs_review', reason: code, completedBeforePreview: completed, result: prepareOnly
+        return { status: 'failed', reason: code, completedBeforePreview: completed, result: prepareOnly
           ? { kind: 'step', action: 'ensureDeviceReady', ...frame }
           : request.kind === 'chat'
             ? { kind: 'chat', conversationId: job.conversation!.id, turn: job.conversation!.turn,
                 answer: conversationText(language, code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'blockedScreen' : 'locked'),
-                replyRequested: true, modelCalls: 0, confirmedStepCount: 0, ...frame }
+                replyRequested: false, modelCalls: assessment?.modelCalls ?? 0, confirmedStepCount: 0, ...frame }
             : { kind: request.kind, rounds: [] } };
       }
       if (prepareOnly) return {
@@ -172,7 +178,6 @@ export class RunExecution {
     const progress: Progress = ({ name, status, phase }) => {
       this.results.event(row.id, 'run.progress', { name, status, phase });
     };
-    const chatDeadline = Math.min(Date.now() + conversationTimeLimitMs, row.deadlineAt ? Date.parse(row.deadlineAt) : Infinity);
     let previewDeadline = isChat ? chatDeadline : Infinity;
     let lastFrame = 0;
     const preview = request.preview && !handoff ? async (captured?: Buffer) => {
@@ -253,9 +258,9 @@ export class RunExecution {
         resume.safe = false;
         if (!this.resources.checkpoint) return;
         this.resources.checkpoint(conversation.id, row.id, state);
-        resume.safe = !state.review && !direct && !new ActionIntent(state.request).requested.length;
+        resume.safe = !state.review && !direct && intent?.requested.length === 0;
       };
-      // The first decision sees the original request and the live screen together.
+      // The first device decision sees the original request and the live screen together.
       // Only a stored checkpoint can carry a legacy structured collection.
       const chat: ConversationResult = await runConversation(
         watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: message }],
@@ -272,7 +277,7 @@ export class RunExecution {
         preview,
         undefined,
         {
-          guidance: guide,
+          guidance: guide, intent,
           initialView: prepared && performance.now() - prepared.at < 500 ? prepared.view : undefined,
           ...locatorOptions,
         },
@@ -285,20 +290,20 @@ export class RunExecution {
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
       // captureView still takes a new PNG and validates it against a second read.
-      const initialView = chat.reason !== 'TIME_BUDGET' && (chat.status === 'succeeded' || chat.status === 'needs_review') &&
+      const initialView = chat.reason !== 'TIME_BUDGET' &&
         performance.now() - lastViewAt < 500 ? lastView : undefined;
       if (initialView && !signal.aborted) check();
       const showPreview = preview && !signal.aborted && chat.reason !== 'TIME_BUDGET';
       return {
         completedBeforePreview: showPreview ? completedBeforePreview(run, deadline) : undefined,
-        status: chat.status === 'succeeded' ? 'succeeded' : chat.status === 'needs_review' ? 'needs_review' : 'failed',
+        status: chat.status === 'succeeded' ? 'succeeded' : 'failed',
         reason: chat.reason,
         result: {
           kind: 'chat', conversationId: conversation.id, turn: conversation.turn,
-          answer: chat.answer, replyRequested: chat.replyRequested === true,
-          ...(resume.safe && chat.status === 'needs_review' && chat.reason === 'TIME_BUDGET' && !chat.replyRequested &&
+          answer: chat.answer, replyRequested: false,
+          ...(resume.safe && chat.status === 'failed' && chat.reason === 'TIME_BUDGET' && !chat.stopRetry &&
             (!signal.aborted || reason(signal.reason) === 'RUN_TIMEOUT') && { autoContinuable: true }),
-          modelCalls: chat.modelCalls, confirmedStepCount: confirmed,
+          modelCalls: chat.modelCalls + (assessment?.modelCalls ?? 0), confirmedStepCount: confirmed,
           ...(chat.completion && { completion: chat.completion }),
           ...(chat.replans !== undefined && { replans: chat.replans }),
           ...(chat.evidence && { evidence: chat.evidence }),
@@ -322,7 +327,7 @@ export class RunExecution {
       ));
       rounds.push(result);
       if (result.status !== 'succeeded')
-        return { status: result.status === 'needs_review' ? 'needs_review' : 'failed',
+        return { status: 'failed',
           reason: result.reason, result: { kind: request.kind, rounds } };
     }
     return { status: 'succeeded', result: { kind: request.kind, rounds } };
@@ -471,7 +476,7 @@ export class RunExecution {
           (step.kind === 'tap' && reason(error) === 'STALE_OBSERVATION'))) {
         if (reason(error) === 'STALE_OBSERVATION' && typeof input.observationId === 'string')
           this.captures.invalidate(input.observationId, row.deviceId);
-        final.status = error instanceof CommentCloseUnverified ? 'needs_review' : 'cancelled';
+        final.status = error instanceof CommentCloseUnverified ? 'failed' : 'cancelled';
         if (request.preview) final.completedBeforePreview = completedBeforePreview(run);
         final.result = { kind: 'step', action: step.kind, observationId: input.observationId,
           ...(frame ?? (request.preview ? await this.captures.frameResult(run,

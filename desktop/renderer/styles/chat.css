@@ -304,11 +304,6 @@
   color: var(--text-secondary);
   background: var(--surface-inset);
 }
-[data-status='needs_review'] .turn-state,
-.badge[data-status='needs_review'] {
-  color: var(--warning);
-  background: var(--warning-bg);
-}
 [data-status='failed'] .turn-state,
 .badge[data-status='failed'] {
   color: var(--danger);

@@ -51,7 +51,7 @@ async function legacyTurns(api, signal, path, lastTurn) {
     if (role === 'user') item.user = content;
     else {
       Object.assign(item, { assistant: content, replyRequested, ended: createdAt });
-      if (replyRequested) item.status = 'needs_review';
+      if (replyRequested) item.status = 'failed';
     }
     turns.set(turn, item);
   }

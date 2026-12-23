@@ -1,3 +1,4 @@
+import { intentReply } from '../helpers/intent.mjs';
 import assert from 'node:assert/strict';
 import { chatArguments } from '../helpers/chat-call.mjs';
 import { randomUUID } from 'node:crypto';
@@ -151,7 +152,7 @@ test('anti-idle follows hardware across restarts and releases each connection wi
 async function waitForRun(service, id, status, attempts = 200) {
   for (let attempt = 0; attempt < attempts; attempt++) {
     const run = service.getRun(id);
-    if (status ? run.status === status : ['succeeded', 'failed', 'cancelled', 'needs_review'].includes(run.status))
+    if (status ? run.status === status : ['succeeded', 'failed', 'cancelled'].includes(run.status))
       return run;
     await sleep(5);
   }
@@ -241,7 +242,7 @@ test('capture and ordinary gestures never dismiss a lock, explicit preparation v
   assert.equal(state.taps, 1);
   lock = 'authentication';
   const paused = await run('step', prepare);
-  assert.equal(paused.status, 'needs_review');
+  assert.equal(paused.status, 'failed');
   assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
   assert.equal((await run('capture', {})).result.blockedReason, 'DEVICE_AUTH_REQUIRED');
   assert.equal(state.taps, 1);
@@ -286,6 +287,14 @@ test('a readable system lock screen is not reported as controllable by diagnosti
 
 test('a passive chat and its continuation never wake or swipe a sleeping phone', async t => {
   const message = '读取当前前台应用，不要操作手机';
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const prompt = JSON.parse(body);
+    assert.equal(JSON.parse(prompt.messages.at(-1).content).request, message);
+    const reply = intentReply(prompt);
+    const call = reply.choices[0].message.tool_calls[0].function;
+    call.arguments = JSON.stringify({ ...JSON.parse(call.arguments), mode: 'observe', input: 'deny' });
+    return Response.json(reply);
+  });
   const { service, id, state } = await fixture(t, {
     profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
     resources: {
@@ -303,7 +312,7 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
   for (const instruction of [message, '继续', '手机已经解锁了。', 'Unlocked!']) {
     const run = await waitForRun(service, (await accept(service, id, 'chat', { message: instruction })).id);
     assert.equal(run.reason, 'DEVICE_LOCKED');
-    assert.equal(run.result.modelCalls, 0);
+    assert.equal(run.result.modelCalls, 1);
     assert.deepEqual(writes, []);
   }
 });
@@ -398,7 +407,11 @@ test('only a safely checkpointed chat timeout offers automatic continuation', as
     profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
     resources,
   });
-  t.mock.method(globalThis, 'fetch', async () => assert.fail('no model call expected'));
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const reply = intentReply(JSON.parse(body));
+    assert.ok(reply, 'expected only intent classification');
+    return Response.json(reply);
+  });
   // Interrupt the first observation after the checkpoint. No wall-clock
   // races or actual phone commands are needed to exercise terminal results.
   async function interrupt(code, message = 'Read the article title') {
@@ -416,7 +429,7 @@ test('only a safely checkpointed chat timeout offers automatic continuation', as
   assert.equal(missing.result.autoContinuable, undefined);
   resources.checkpoint = (_chat, run, value) => { saved = { run, review: value.review }; };
   const ordinary = await interrupt('TIME_BUDGET');
-  assert.equal(ordinary.status, 'needs_review');
+  assert.equal(ordinary.status, 'failed');
   assert.equal(ordinary.reason, 'TIME_BUDGET');
   assert.equal(ordinary.result.replyRequested, false);
   assert.equal(ordinary.result.autoContinuable, true);
@@ -430,7 +443,7 @@ test('only a safely checkpointed chat timeout offers automatic continuation', as
   assert.equal(destructive.reason, 'TIME_BUDGET');
   assert.equal(destructive.result.autoContinuable, undefined);
   const locked = await interrupt('DEVICE_LOCKED');
-  assert.equal(locked.result.replyRequested, true);
+  assert.equal(locked.result.replyRequested, false);
   assert.equal(locked.result.autoContinuable, undefined);
   const unknown = await interrupt('ACTION_OUTCOME_UNKNOWN');
   assert.equal(unknown.reason, 'ACTION_OUTCOME_UNKNOWN');
@@ -525,6 +538,8 @@ for (const [name, locatorFormat, local] of [
   const description = 'magnifying glass in the centre';
   let vision = false;
   t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    const classification = intentReply(JSON.parse(body));
+    if (classification) return Response.json(classification);
     const request = JSON.parse(body);
     requests.push({ url, ...request });
     if (requests.length > 7) return Response.json({}, { status: 403 });
@@ -554,7 +569,7 @@ for (const [name, locatorFormat, local] of [
   const run = await chat('Tap the search button and read the new heading');
   assert.equal(run.status, 'succeeded', run.reason);
   assert.equal(state.taps, 1);
-  assert.equal(run.result.modelCalls, requests.length - 1);
+  assert.equal(run.result.modelCalls, requests.length);
   assert.equal(localLocator.createClient.mock.callCount(), local ? 1 : 0);
   const located = requests.filter(r => r.model === 'grounder');
   assert.equal(located.length, 1);
@@ -612,6 +627,8 @@ test('a visual agent shares its authorized crop and action name with the locator
   };
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const classification = intentReply(JSON.parse(body));
+    if (classification) return Response.json(classification);
     const request = JSON.parse(body);
     requests.push(request);
     if (request.model === 'grounder') return Response.json({ choices: [{
@@ -656,6 +673,8 @@ test(`Android chat retries ${check} after tapping and records the failed check o
       bounds: { x: 10, y: 10, width: 60, height: 20 }, enabled: true, editable: false, secret: false }];
   };
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const classification = intentReply(JSON.parse(body));
+    if (classification) return Response.json(classification);
     const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
     const args = state.taps ? { completion: 'complete', evidence: controls[0].ref, message: 'Details' } : { target: controls[0].ref };
     return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
@@ -697,6 +716,8 @@ test('a previewed chat can sleep during inference and finish in the same run wit
   state.action = async () => actions.push('tap');
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const classification = intentReply(JSON.parse(body));
+    if (classification) return Response.json(classification);
     const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
     const first = !calls++;
     if (first) { power = 'asleep'; lock = 'swipe'; }
@@ -711,7 +732,7 @@ test('a previewed chat can sleep during inference and finish in the same run wit
     { message: 'Tap Article and check its title' }, randomUUID(), { preview: true })).id);
   assert.equal(run.status, 'succeeded', run.reason);
   assert.equal(run.result.replyRequested, false);
-  assert.equal(run.result.modelCalls, 2);
+  assert.equal(run.result.modelCalls, 3);
   assert.deepEqual(actions, ['wake', 'dismiss', 'tap']);
   assert.deepEqual(recording, ['tap', 'check']);
   assert.equal(checkpoints.at(-1), false);
@@ -733,10 +754,12 @@ test('a chat reuses only a fresh terminal read and still checks the screen after
     }];
   };
   const model = t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const classification = intentReply(JSON.parse(body));
+    if (classification) return Response.json(classification);
     const { observationId } = JSON.parse(JSON.parse(body).messages.at(-1).content);
     const reply = ask ? { finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
       id: 'question', type: 'function', function: {
-        name: 'ask_user', arguments: JSON.stringify({ observationId, message: 'Which item?' }),
+        name: 'stop_task', arguments: JSON.stringify({ observationId, message: 'Which item?' }),
       },
     }] } } : { finish_reason: 'stop', message: { role: 'assistant', content: 'No item selected.' } };
     ask = true;
@@ -749,7 +772,7 @@ test('a chat reuses only a fresh terminal read and still checks the screen after
   }
   const locked = await chat();
   assert.equal(locked.reason, 'DEVICE_LOCKED');
-  assert.equal(model.mock.callCount(), 0);
+  assert.equal(model.mock.callCount(), 1);
   assert.equal(reads, 2);
   assert.equal(locked.artifacts.length, 1);
   assert.ok(locked.result.frame.observationId);
@@ -757,7 +780,7 @@ test('a chat reuses only a fresh terminal read and still checks the screen after
 
   state.app = 'example.unlocked';
   const question = await chat();
-  assert.equal(question.result.replyRequested, true);
+  assert.equal(question.result.replyRequested, false);
   assert.equal(reads, 3); // initial, verified question (also before the PNG), after the PNG
   assert.equal(question.result.frame.app, state.app);
   assert.ok(question.result.frame.observationId);
@@ -772,15 +795,15 @@ test('a chat reuses only a fresh terminal read and still checks the screen after
   ask = false;
   moving = false;
   const plain = await chat();
-  assert.equal(plain.status, 'needs_review');
-  assert.equal(plain.result.modelCalls, 2);
+  assert.equal(plain.status, 'failed');
+  assert.equal(plain.result.modelCalls, 3);
   assert.equal(reads, 4); // ignore ungrounded prose, reobserve and verify the follow-up question
 
   ask = true;
   let now = 0;
   t.mock.method(performance, 'now', () => now += 501);
   const delayed = await chat();
-  assert.equal(delayed.result.replyRequested, true);
+  assert.equal(delayed.result.replyRequested, false);
   assert.equal(reads, 4); // the verified question is too old to reuse
 });
 
@@ -807,7 +830,8 @@ test('capture observations, raw artifacts, idempotency and transport changes sha
   await assert.rejects(accept(service, id, 'step', { ...input, step: { action: 'back' } }, key),
     { code: 'IDEMPOTENCY_CONFLICT' });
   const events = service.events(step.id).items;
-  assert.deepEqual(events.map((event) => event.sequence), [1, 2, 3, 4, 5]);
+  assert.deepEqual(events.map((event) => event.sequence), [1, 2, 3, 4]);
+  assert.deepEqual(events.filter(e => e.type === 'run.status').map(e => e.data.status), ['queued', 'running', 'succeeded']);
   assert.equal(events.at(-2).type, 'step.result');
 
   state.connection = 'network';
@@ -989,6 +1013,21 @@ test('restart retires obsolete queued and claimed jobs before opening any device
   }
   assert.equal(state.opens, 0);
   assert.equal(state.taps, 0);
+});
+
+test('legacy review outcomes migrate without repeating a phone action', async t => {
+  const context = await fixture(t);
+  const { id, state, db } = context;
+  const run = await accept(context.service, id, 'step', tapInput(state));
+  await waitForRun(context.service, run.id);
+  await context.service.close();
+  db.prepare("UPDATE service_runs SET status='legacy_review', reason='NO_PROGRESS' WHERE id=?").run(run.id);
+  db.prepare("UPDATE service_events SET data=json_set(data,'$.status','legacy_review') WHERE runId=? AND type='run.status' AND json_extract(data,'$.status')='succeeded'").run(run.id);
+  const service = await context.restart();
+  assert.equal(service.getRun(run.id).status, 'failed');
+  assert.equal(service.getRun(run.id).reason, 'NO_PROGRESS');
+  assert.equal(service.events(run.id).items.at(-1).data.status, 'failed');
+  assert.equal(state.taps, 1);
 });
 
 test('restart preserves completed records and fails claimed work without repeating actions', async (t) => {

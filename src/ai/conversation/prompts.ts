@@ -44,8 +44,8 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
       'Verify user authorization, target and content before external or irreversible actions.');
     add('先根据用户目标、画面和回执判断是否已完成。自行决定下一步、是否重试或换路。证据充分就结束，勿重做或额外操作。用用户语言回答实际结果，说明未核实的部分，勿编造。',
       'Assess the user’s goal against the screen and receipts first. Decide what remains and whether to retry or change approach. Finish as soon as supported, without repeating or adding actions. Answer in the user’s language with actual findings and any uncertainty. Never invent results.');
-    if (names.has('ask_user'))
-      add('仅需用户决定或手动操作时用 ask_user。', 'Use ask_user only for a necessary decision or manual action.');
+    if (names.has('stop_task'))
+      add('无人值守执行。尝试安全替代路径，无法完成时用 stop_task 说明失败原因，不向用户提问。', 'Work unattended. Try safe alternatives, then use stop_task to report a blocker without asking questions.');
   }
   if (names.has('plan_goal'))
     add('复杂任务先用 plan_goal 按顺序列出目标和验收条件 objectives，给出策略 strategy。仅当用户明确要求不同记录数量时填 expected。简单任务直接执行。计划中不要写坐标、引用、工具参数或隐私。',

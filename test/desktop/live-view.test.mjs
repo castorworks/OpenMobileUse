@@ -547,7 +547,7 @@ test('Switching from Harmony screenshots to video keeps the display size and nev
 test('An unknown live action outcome pauses for verification without retrying the gesture', async context => {
   let count = 0;
   const { click, frame, $, calls, ui } = desktop(context, {
-    async liveAction() { count++; return { result: { status: 'needs_review', reason: 'ACTION_OUTCOME_UNKNOWN' } }; },
+    async liveAction() { count++; return { result: { status: 'failed', reason: 'ACTION_OUTCOME_UNKNOWN' } }; },
     async refresh() { return { frame: capture('verify'), unconfirmed: [{ id: 'pending' }] }; },
   });
   await frame(image);

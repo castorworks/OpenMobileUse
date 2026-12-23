@@ -3,7 +3,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { videoSearchMatches } from '../../../dist/perception/ocr/video-search.js';
 import { visualView } from '../../../dist/perception/capture.js';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 
 const view = {
   app: 'com.tencent.mm', window: '.plugin.webview.ui.tools.fts.MMFTSSearchTabWebViewUI', windowIdentity: 'window-1',

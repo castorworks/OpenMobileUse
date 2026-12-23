@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CompiledStateGraph } from '@langchain/langgraph';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { runConversationGraph } from '../../../dist/ai/conversation/graph.js';
 
 test('a conversation routes through LangGraph without exposing observations, prompts or results', async t => {
@@ -89,7 +89,7 @@ test('environment tracing selects local routing before any device work', async t
     async decide(n) { return 'tap-' + n; },
     async act(n, choice) {
       steps.push(choice);
-      return n === 1 ? { status: 'needs_review', reason: 'STALE_OBSERVATION' } : { status: 'succeeded' };
+      return n === 1 ? { status: 'failed', reason: 'STALE_OBSERVATION' } : { status: 'succeeded' };
     },
     retryResult(result) { return result.reason; },
     async retry(code) { steps.push(code); },

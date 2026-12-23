@@ -94,7 +94,7 @@ export class RunTracker {
       chain.version === this.connection.disconnectVersion &&
       !['offline', 'connecting'].includes(this.connection.connectionStatus);
     if (!valid() || chain.count >= maximumContinuations || run.kind !== 'chat' || run.deviceId !== chain.deviceId ||
-        run.status !== 'needs_review' || run.reason !== 'TIME_BUDGET' || run.cleanupError || run.cancelRequestedAt ||
+        run.status !== 'failed' || run.reason !== 'TIME_BUDGET' || run.cleanupError || run.cancelRequestedAt ||
         result?.kind !== 'chat' || result.autoContinuable !== true || result.replyRequested !== false ||
         !result.conversationId || (chain.chatId && result.conversationId !== chain.chatId) ||
         (run.conversationId && result.conversationId !== run.conversationId) || !Number.isSafeInteger(result.turn)) return;
@@ -145,10 +145,10 @@ export class RunTracker {
       return recovered.waitRun(submitted.id, { signal });
     });
     const reviewableStep = body.kind === 'step' && (run.reason === 'ACTION_OUTCOME_UNKNOWN' ||
-      (body.input.step.action === 'ensureDeviceReady' && run.status === 'needs_review') ||
+      (body.input.step.action === 'ensureDeviceReady' && run.status === 'failed') ||
       (body.input.step.action === 'tap' &&
         ((run.status === 'cancelled' && run.reason === 'STALE_OBSERVATION') ||
-         (run.status === 'needs_review' && ['COMMENT_PANEL_STILL_OPEN', 'COMMENT_CLOSE_UNCONFIRMED'].includes(run.reason)))));
+         (run.status === 'failed' && ['COMMENT_PANEL_STILL_OPEN', 'COMMENT_CLOSE_UNCONFIRMED'].includes(run.reason)))));
     if (run.status !== 'succeeded' && !reviewableStep) throw Error(run.reason || 'RUN_FAILED');
     return run;
   }

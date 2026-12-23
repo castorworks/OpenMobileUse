@@ -4,7 +4,7 @@ import test from 'node:test';
 import timers from 'node:timers/promises';
 import sharp from 'sharp';
 import { decode } from '../../../dist/ai/tools/definitions.js';
-import { conversationTimeLimitMs, runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { conversationTimeLimitMs, runConversation } from '../../helpers/intent.mjs';
 import { withObservationReporter } from '../../../dist/execution/observation.js';
 import { captureView, visualView } from '../../../dist/perception/capture.js';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
@@ -113,8 +113,8 @@ for (const [platform, app, marker] of [
     const { result, records } = await run(device, () => assert.fail('unexpected decision'), true,
       { user: '打开小红书', platform, preview: () => assert.fail('unexpected preview') });
     assert.equal(result.reason, 'DEVICE_LOCKED');
-    assert.equal(result.status, 'needs_review');
-    assert.equal(result.replyRequested, true);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.replyRequested, false);
     assert.match(result.answer, /解锁/);
     assert.equal(result.modelCalls, 0);
     assert.deepEqual(records, []);
@@ -136,7 +136,7 @@ test('chat retries with other tools after a rejected keyboard dismissal without 
       return ['dismiss_keyboard', {}];
     }, false, { user: '收起键盘' });
     assert.equal(result.reason, 'TIME_BUDGET');
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.ok(events.includes(code));
     assert.equal(result.modelCalls, 2);
     assert.match(result.answer, /键盘/);
@@ -209,7 +209,7 @@ test('duplicate display names require a choice without dispatch', async () => {
   device.listApps = async () => ['example.one', 'example.two'].map(id => ({ id, name: 'Notes' }));
   const { result, records } = await run(device, () => ['open_app_by_name', { name: 'notes' }]);
   assert.equal(result.reason, 'AMBIGUOUS_APP_NAME');
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.match(result.answer, /example\.one, example\.two/);
   assert.deepEqual(records, []);
 });
@@ -260,9 +260,9 @@ test('if discovery is unavailable only a driver-verified identifier can launch',
   const { result, events, records } = await run(device, obs => {
     if (!obs.lastBlocker) return ['open_app_by_name', { name: '小红书' }];
     if (obs.lastBlocker.outcome === 'APP_NAME_UNRESOLVED') return ['launch_app', { app: 'example.reader' }];
-    return ['ask_user', { message: '请确认应用标识' }];
+    return ['stop_task', { message: '请确认应用标识' }];
   });
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.deepEqual(attempted, ['example.reader']);
   assert.deepEqual(events, ['APP_NAME_UNRESOLVED', 'APP_NOT_INSTALLED']);
   assert.deepEqual(records, []);
@@ -275,10 +275,10 @@ test('a missing alias and an unlisted ID cannot dispatch, and one lookup serves 
   const { result, records, events } = await run(device, obs => {
     if (!obs.lastBlocker) return ['open_app_by_name', { name: '小红书' }];
     if (obs.lastBlocker.outcome === 'APP_NAME_UNRESOLVED') return ['launch_app', { app: 'com.xingin.xhs' }];
-    return ['ask_user', { message: '请确认应用标识' }];
+    return ['stop_task', { message: '请确认应用标识' }];
   }, false, { platform: 'harmony' });
   assert.equal(reads, 1);
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.deepEqual(events, ['APP_NAME_UNRESOLVED', 'APP_ID_NOT_LISTED']);
   assert.deepEqual(records, []);
 });
@@ -354,7 +354,7 @@ test('a comment close with an unverified outcome ends the turn after one tap', a
   let sends = 0;
   device.perform = async () => { sends++; throw Error('COMMENT_PANEL_STILL_OPEN'); };
   const { result, records } = await run(device, obs => ['tap', { target: obs.controls[0].ref }]);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'COMMENT_PANEL_STILL_OPEN');
   assert.equal(sends, 1);
   assert.deepEqual(records, []);
@@ -388,7 +388,7 @@ for (const evidence of ['foreground', 'n1', 'plain reply', 'finish_visual']) {
       }
       return ['finish', { evidence, message }];
     }, true, { user: '打开阅读器', clock: expireAfter(t, evidence === 'finish_visual' ? 3 : 2) });
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.equal(result.reason, 'TIME_BUDGET');
     assert.equal(result.modelCalls, evidence === 'finish_visual' ? 4 : 3);
     assert.doesNotMatch(result.answer, /已打开阅读器/);
@@ -530,9 +530,9 @@ test('the model sees a search form even without a host-recognized result list', 
     const { result, records } = await run(device, (obs, tools) => {
       assert.equal(obs.taskProgress, undefined);
       assert.ok(tools.includes('input_text') && tools.includes('verified_search'));
-      return ['ask_user', { message: 'Which list should I read?' }];
+      return ['stop_task', { message: 'Which list should I read?' }];
     }, false, { user });
-    assert.equal(result.replyRequested, true);
+    assert.equal(result.replyRequested, false);
     assert.equal(result.modelCalls, 1);
     assert.deepEqual(records, []);
   }
@@ -629,7 +629,7 @@ async function searchIcon() {
 }
 
 const locate = ['locate', { description: '工具栏的搜索入口' }];
-const stop = ['ask_user', { message: '请检查当前页面' }];
+const stop = ['stop_task', { message: '请检查当前页面' }];
 const recognition = async () => [{ text: '热门推荐', x: .5, y: .3, confidence: 1 }];
 
 test('locate isolates an image request from the planner and returns a one-observation tap ref', async () => {
@@ -777,7 +777,7 @@ test('locate miss on an image-only screen allows inspection but no blind gesture
     if (obs.observationId === 't1') return locate;
     if (obs.observationId === 't2') {
       assert.equal(obs.locationStatus, 'VISUAL_TARGET_UNCLEAR');
-      assert.deepEqual(names.sort(), ['ask_user', 'inspect_screen', 'wait']);
+      assert.deepEqual(names.sort(), ['inspect_screen', 'stop_task', 'wait']);
       assert.ok(!messages.some(m => Array.isArray(m.content)));
       return ['inspect_screen', {}];
     }
@@ -807,7 +807,7 @@ test('a planner that rejects images can still ask the dedicated locator about an
     }
     assert.ok(!messages.some(m => Array.isArray(m.content)));
     if (!lookups) {
-      assert.deepEqual(names.sort(), ['ask_user', 'locate', 'wait']);
+      assert.deepEqual(names.sort(), ['locate', 'stop_task', 'wait']);
       return locate;
     }
     hit = obs.screenText.find(t => t.source === 'located');
@@ -883,7 +883,7 @@ test('a messaging task can tap an unlabeled search icon using screen coordinates
     view.controls = [{ ...control('search_box', 'TextInput'), editable: true }];
   };
   const { records } = await run(device, (obs, tools) => {
-    if (taps.length || obs.lastBlocker) return ['ask_user', { message: '搜索框已打开' }];
+    if (taps.length || obs.lastBlocker) return ['stop_task', { message: '搜索框已打开' }];
     if (tools.includes('tap_visual')) return ['tap_visual', { x: 0.9, y: 0.1, label: '搜索' }];
     return ['inspect_screen', {}];
   }, true, { user: '打开微信，给 ricl 发消息，说你好' });
@@ -942,7 +942,7 @@ test('screenshot-only verification prompts stay local and unreadable frames neve
         recognizeText: async () => text ? [{ text, x: .5, y: protectedPage ? .3 : .02, confidence: 1 }] : [],
         preview: assert.fail,
       }));
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.equal(result.reason, protectedPage ? 'SENSITIVE_OR_BLOCKED_SCREEN' : 'SCREEN_TEXT_UNAVAILABLE');
     assert.deepEqual(checks, protectedPage ? [{ code: 'SENSITIVE_OR_BLOCKED_SCREEN',
       check: text === 'Login required' ? 'ACCESS_GATE_LOGIN' : 'ACCESS_GATE_VERIFICATION' }] : []);
@@ -965,7 +965,7 @@ test('an article with a credential heading stays readable only while its editor 
       return ['finish', { evidence: obs.screenText[1].ref, message: article[1] }];
     } : assert.fail;
     const { result } = await run(device, decide, false, { recognizeText });
-    assert.equal(result.status, staysInactive ? 'succeeded' : 'needs_review', result.reason);
+    assert.equal(result.status, staysInactive ? 'succeeded' : 'failed', result.reason);
     assert.equal(result.reason, staysInactive ? undefined : 'SENSITIVE_OR_BLOCKED_SCREEN');
     assert.equal(result.modelCalls, staysInactive ? 1 : 0);
   }
@@ -1033,11 +1033,11 @@ test('a different screenshot in the same window invalidates a planned coordinate
   let moved = false;
   device.snapshot = async () => visualView({ ...device.view }, moved ? 'later' : 'original', moved ? changed : icon);
   const { result, records, events } = await run(device, () => {
-    if (moved) return ['ask_user', { message: '画面已变化，请核对。' }];
+    if (moved) return ['stop_task', { message: '画面已变化，请核对。' }];
     moved = true;
     return ['tap_visual', { x: .9, y: .1, label: '搜索' }];
   }, true, { recognizeText: async () => [] });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.modelCalls, 2);
   assert.ok(events.includes('STALE_OBSERVATION'));
   assert.deepEqual(records, []);
@@ -1178,7 +1178,7 @@ test('consecutive swipes through a visual feed retain item notes across history 
     },
     true,
   );
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'GOAL_UNVERIFIED');
   assert.equal(records.filter((s) => s.action === 'swipe').length, 9);
   assert.deepEqual(records[0].screen, {
@@ -1217,7 +1217,7 @@ test('unchanged repeated gestures stop before the deadline and preserve findings
     { clock: expireAfter(t, 7) },
   );
   assert.equal(dispatched, 1);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'NO_PROGRESS');
   assert.equal(result.modelCalls, 7);
   assert.ok(events.includes('NO_PROGRESS'));
@@ -1238,7 +1238,7 @@ test('a fabricated report_partial call cannot end the task or replace saved find
       return ['report_partial', { message: '页面没有显示更多结果。' }];
     return ['swipe', { direction: 'up', note: '已读到第一条。' }];
   }, true, { clock: expireAfter(t, 7) });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'TOOL_UNAVAILABLE');
   assert.equal(result.modelCalls, 7);
   assert.ok(events.includes('TOOL_UNAVAILABLE'));
@@ -1308,9 +1308,9 @@ test('a focused field survives both the native control cap and prompt trimming',
   let observed;
   const { result } = await run(device, (obs, _tools, messages, offered) => {
     observed = { obs, messages, offered };
-    return ['ask_user', { message: '请确认。' }];
+    return ['stop_task', { message: '请确认。' }];
   }, false, { user: '输入羊肉粉', contextBytes: 4096 });
-  assert.equal(result.replyRequested, true, result.reason);
+  assert.equal(result.replyRequested, false, result.reason);
   const { obs, messages, offered } = observed;
   const editor = obs.controls.find(c => c.id === 'editor');
   assert.ok(obs.contextTrimmed && editor?.focused);
@@ -1376,9 +1376,9 @@ test('late input verification compares the full field value beyond the model pre
     if (target.value === '')
       return ['input_text', { target: target.ref, text: prefix + 'A' }];
     assert.equal(target.value, prefix);
-    return ['ask_user', { message: '还需核实最后一个字符。' }];
+    return ['stop_task', { message: '还需核实最后一个字符。' }];
   });
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.equal(writes, 1);
   assert.ok(events.includes('INPUT_NOT_VERIFIED'));
   assert.deepEqual(records, []);
@@ -1498,7 +1498,7 @@ test('ordinary search checks the query at dispatch and cannot submit a different
       if (device.actions.length && changed === 'unreadable') device.view.controls[0].value = undefined;
       return ordinarySearch(obs);
     }, false, { ...searchOptions, clock: expireAfter(t, 4) });
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.deepEqual(device.actions, changed === 'unchanged' ? ['input', 'tap'] : ['input']);
     assert.deepEqual(records, []);
   }
@@ -1567,12 +1567,12 @@ test('an unresolved edit survives navigation and changed refs while another app 
         assert.notEqual(target.ref, firstRef);
         return typeQuery(target);
       case 6:
-        return ['ask_user', { message: '已返回搜索页，请核对搜索框。' }];
+        return ['stop_task', { message: '已返回搜索页，请核对搜索框。' }];
       default:
         assert.fail('Expected the model to finish after the suppressed repeat');
     }
   });
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.deepEqual(writes, [originalApp, 'example.notes']);
   assert.ok(events.includes('INPUT_ALREADY_ATTEMPTED'));
   assert.deepEqual(records.filter((s) => s.action === 'input').map((s) => s.id), ['note']);
@@ -1606,7 +1606,7 @@ test('repeated attempts at an unverified edit stop early with only one device wr
   };
   const { result, records, events } = await run(device, (obs) => typeQuery(obs.controls[0]),
     false, { clock: expireAfter(t, 7) });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'INPUT_ALREADY_ATTEMPTED');
   assert.equal(result.modelCalls, 6);
   assert.equal(writes, 1);
@@ -2017,7 +2017,7 @@ test('layout jitter alone does not authorize a second identical swipe on an unch
   device.perform = async () => { moves++; device.view.controls[0].bounds.y++; };
   const { result } = await run(device, () => ['swipe', { direction: 'up' }], false, { clock: expireAfter(t, 7) });
   assert.equal(moves, 1);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'NO_PROGRESS');
   assert.equal(result.modelCalls, 7);
 });
@@ -2087,7 +2087,7 @@ test('a write to a different editable field cannot settle a rejected input to an
     if (++decisions <= 2) return typeQuery(obs.controls.find(c => c.id === (decisions === 1 ? 'first' : 'second')));
     return ['finish', { evidence: obs.controls.find(c => c.id === 'second').ref, message: '已完成输入。' }];
   }, false, { clock: expireAfter(t, 4) });
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'INPUT_TARGET_CHANGED');
   assert.ok(events.includes('INPUT_TARGET_CHANGED'));
   assert.deepEqual(records.map(r => r.id), ['second']);

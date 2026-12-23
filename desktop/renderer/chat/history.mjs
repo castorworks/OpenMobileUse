@@ -3,7 +3,6 @@ import { element } from '../components/dom.mjs';
 import { renderButtons } from '../components/buttons.mjs';
 import { chatIsBusy, runActive } from '../state.mjs';
 import { updateTurn } from './timeline.mjs';
-import { awaitingReply } from './continuation.mjs';
 import { chatTitle, createBulkManagement } from './bulk-management.mjs';
 
 const overview = ({ turns, nextCursor, recordingId, revision, ...row }) => row;
@@ -355,11 +354,7 @@ export function createHistory(ui, { message }) {
     const last = turns.at(-1);
     $('prompt').placeholder = s.active
       ? t('draftNextMessage')
-      : awaitingReply(last)
-        ? t('promptReply')
-        : last
-          ? t('continueChat')
-          : t('prompt');
+      : t(last ? 'continueChat' : 'prompt');
     $('chat-empty-hint').textContent = ui.selected
       ? t('describeTask')
       : t('chooseDeviceToChat');

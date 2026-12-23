@@ -71,7 +71,7 @@ export async function runAgent(
   let seq = 0,
     initial: boolean | undefined,
     final: boolean | undefined;
-  const result = (status: 'succeeded' | 'needs_review' | 'failed', reason?: string) => ({
+  const result = (status: 'succeeded' | 'failed', reason?: string) => ({
     status,
     reason,
     decisions: turn.decisions,
@@ -156,7 +156,7 @@ export async function runAgent(
       let next = fresh;
       if (!sameView(screen, fresh)) action.outcome = 'STALE_OBSERVATION';
       else if (!rejected) {
-        if (name === 'request_help') return result('needs_review', 'MODEL_REQUESTED_HELP');
+        if (name === 'stop_task') return result('failed', 'MODEL_STOPPED');
         if (name === 'finish') action.outcome = 'MISSING_CHECKPOINTS';
         if (name === 'wait') await sleep(200);
         if (name === 'tap' || name === 'back') {
@@ -205,7 +205,7 @@ export async function runAgent(
       const stall = sameView(screen, next)
         ? JSON.stringify([name, action.target, action.outcome, next.page, missing()])
         : '';
-      if (stall && stall === lastStall) return result('needs_review', 'NO_PROGRESS');
+      if (stall && stall === lastStall) return result('failed', 'NO_PROGRESS');
       lastStall = stall;
       decision.commit({
         outcome: action.outcome,
@@ -221,16 +221,6 @@ export async function runAgent(
     const code = reason(err);
     const last = actions.at(-1);
     if (last && !last.after && last.outcome !== 'dispatched') last.outcome = code;
-    return result(
-      [
-        'UNRECOGNIZED_SETTINGS_PAGE',
-        'UNSUPPORTED_ROUTE',
-        'PAGE_NOT_OBSERVED',
-        'BLUETOOTH_STATE_UNREADABLE',
-      ].includes(code) || isTargetUnavailable(code) || isTransientObservation(code)
-        ? 'needs_review'
-        : 'failed',
-      code,
-    );
+    return result('failed', code);
   }
 }

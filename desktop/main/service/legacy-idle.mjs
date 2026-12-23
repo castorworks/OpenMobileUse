@@ -4,14 +4,15 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 // The pre-versioned API committed the run and its conversation together. Only
-// these states were terminal. An unrecognised state must block replacement.
-const terminal = "('succeeded','needs_review','failed','cancelled')";
+// active states keep the legacy process busy; every terminal state released so far
+// is allowed to finish the upgrade.
+const active = "('queued','starting','running','cancelling')";
 const busy = `
   SELECT 1 WHERE
     EXISTS (SELECT 1 FROM service_owned_sessions) OR
     EXISTS (SELECT 1 FROM api_conversations WHERE active_run IS NOT NULL) OR
-    EXISTS (SELECT 1 FROM service_runs WHERE finishedAt IS NULL OR status IS NULL OR status NOT IN ${terminal}) OR
-    EXISTS (SELECT 1 FROM api_turns WHERE status IS NULL OR status NOT IN ${terminal})
+    EXISTS (SELECT 1 FROM service_runs WHERE finishedAt IS NULL OR status IS NULL OR status IN ${active}) OR
+    EXISTS (SELECT 1 FROM api_turns WHERE status IS NULL OR status IN ${active})
 `;
 
 function openLegacyDatabase(directory, readOnly) {

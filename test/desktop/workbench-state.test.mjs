@@ -151,7 +151,7 @@ test('a stale video refresh clears manual targets without reporting a failed dev
   });
   ui.setDevice({ platform: 'android' });
   ui.state().chat = { id: 'history', revision: 'etag',
-    turns: [{ status: 'needs_review', reason: 'STALE_OBSERVATION', replyRequested: true }] };
+    turns: [{ status: 'failed', reason: 'STALE_OBSERVATION', replyRequested: true }] };
   ui.show({ observationId: 'old', visualFallback: true });
   await ui.button('refresh').onclick();
   assert.equal(ui.state().frame, null);
@@ -166,7 +166,7 @@ test('a moving carousel frame enables only manual system Back and only while cur
     actions.push(args);
     return { result: { status: 'succeeded', action: 'back' } };
   });
-  ui.state().chat = { id: 'dialogue', revision: 'etag', turns: [{ status: 'needs_review' }] };
+  ui.state().chat = { id: 'dialogue', revision: 'etag', turns: [{ status: 'failed' }] };
   const frame = formatFrame('image', {}, {
     stable: false, backObservationId: 'back-only', actionWidth: 360, actionHeight: 640, controls: [],
   });
@@ -292,9 +292,9 @@ test('Take over waits for the terminal event and a new capture before manual con
 test('Reopened and interrupted chats resume once on the same revision while preserving the draft', async t => {
   const page = { documentElement: {}, querySelectorAll: () => [] };
   t.after(() => translatePage('en', page));
-  for (const [language, command, status] of [
-    ['en', 'Continue', 'cancelled'], ['zh-CN', '继续', 'needs_review'], ['zh-CN', '继续', 'failed'],
-    ['en', 'Continue', 'failed'],
+  for (const [language, command, status, reason] of [
+    ['en', 'Continue', 'cancelled', 'CANCELLED'], ['zh-CN', '继续', 'failed', 'NO_PROGRESS'],
+    ['zh-CN', '继续', 'failed', 'RUN_INTERRUPTED'], ['en', 'Continue', 'failed', 'RUN_TIMEOUT'],
   ]) {
     translatePage(language, page);
     const submissions = [];
@@ -302,7 +302,6 @@ test('Reopened and interrupted chats resume once on the same revision while pres
       async start(...args) { submissions.push(args); },
     });
     const s = ui.state();
-    const reason = status === 'failed' ? (language === 'en' ? 'RUN_TIMEOUT' : 'RUN_INTERRUPTED') : 'NO_PROGRESS';
     s.chat = { id: 'history', revision: 'etag', turns: [{ status, reason }] };
     s.draft = 'Keep this draft';
     ui.show({ observationId: 'locked', blockedReason: 'DEVICE_AUTH_REQUIRED' });
@@ -344,7 +343,7 @@ test('a paused chat can continue without a preview while manual controls still r
       async refresh() { calls.push('refresh'); }, async start(...args) { calls.push(args); },
     });
     const s = ui.state();
-    const status = reason === 'RUN_TIMEOUT' ? 'failed' : 'needs_review';
+    const status = 'failed';
     s.chat = { id: 'saved', revision: 'current', turns: [{ reason, status, replyRequested: true }] };
     ui.show(frame);
     s.point = { x: 0.5, y: 0.5 };
@@ -369,7 +368,7 @@ test('continuing a collection checks pending actions, connection, authentication
   const calls = [];
   const ui = desktop(undefined, undefined, undefined, { async start(...args) { calls.push(args); } });
   const s = ui.state();
-  const last = { status: 'needs_review', reason: 'FINDINGS_INCOMPLETE', replyRequested: true };
+  const last = { status: 'failed', reason: 'FINDINGS_INCOMPLETE', replyRequested: true };
   s.chat = { id: 'saved', revision: 'etag', turns: [last] };
   const resume = ui.button('chat-resume');
   const blocked = async () => {
@@ -476,7 +475,7 @@ test('Expanding old turns coalesces requests, keeps outcomes and survives cleanu
     assert.equal(runId, 'old');
     return pending.promise;
   });
-  const turn = { runId: 'old', status: 'needs_review', reason: 'NO_PROGRESS' };
+  const turn = { runId: 'old', status: 'failed', reason: 'NO_PROGRESS' };
   const chat = { turns: [turn] };
   const first = ui.load(chat, turn);
   await ui.load(chat, turn);
@@ -486,7 +485,7 @@ test('Expanding old turns coalesces requests, keeps outcomes and survives cleanu
   assert.equal(requests, 1);
   assert.equal(turn.historyError, 'RUN_DETAILS_EXPIRED');
   assert.equal(turn.reason, 'NO_PROGRESS');
-  assert.equal(turn.status, 'needs_review');
+  assert.equal(turn.status, 'failed');
 });
 
 test('An unrecoverable watcher failure leaves no phantom run, even during history load', async t => {
@@ -529,7 +528,7 @@ test('Locked and protected screens remain readable while writes are disabled unt
   ui.show({ ...frame, observedAt: '2020-01-01T00:00:00Z' });
   assert.equal(ui.canAct(), false);
   ui.show(frame);
-  ui.emit({ type: 'run', device: 'phone', record: { ...record, status: 'needs_review', reason: 'DEVICE_LOCKED' } });
+  ui.emit({ type: 'run', device: 'phone', record: { ...record, status: 'failed', reason: 'DEVICE_LOCKED' } });
   assert.equal(ui.canAct(), false);
   assert.equal(ui.button('refresh').disabled, false);
 });
@@ -597,7 +596,7 @@ test('Preparation sends only an unrecorded step and preserves a verification cha
     async submitRun(body) { sent.push(body); return { id: 'prepare' }; },
     async waitRun() {
       return {
-        id: 'prepare', status: 'needs_review', reason: 'DEVICE_AUTH_REQUIRED',
+        id: 'prepare', status: 'failed', reason: 'DEVICE_AUTH_REQUIRED',
         artifacts: [{ id: 'preview', mediaType: 'image/png', kind: 'screenshot' }],
         result: { action: 'ensureDeviceReady', frame: {
           stable: true, observationId: 'new', screenState: { power: 'awake', lock: 'authentication' },
@@ -611,7 +610,7 @@ test('Preparation sends only an unrecorded step and preserves a verification cha
   const step = { action: 'ensureDeviceReady' };
   const receipt = await bench.action('phone', step, 'old', 'conversation', 'version');
   assert.deepEqual(sent, [{ deviceId: 'phone', kind: 'step', preview: true, input: { step } }]);
-  assert.equal(receipt.result.status, 'needs_review');
+  assert.equal(receipt.result.status, 'failed');
   assert.equal(receipt.frame.blockedReason, 'DEVICE_AUTH_REQUIRED');
   assert.equal(receipt.frame.observationId, 'new');
 });
@@ -639,7 +638,7 @@ test('ordinary lock pauses can continue on the same chat without a separate unlo
     });
     ui.setDevice({ platform });
     const s = ui.state();
-    s.chat = { id: 'saved', revision: 'etag', turns: [{ status: 'needs_review', reason, replyRequested: true }] };
+    s.chat = { id: 'saved', revision: 'etag', turns: [{ status: 'failed', reason, replyRequested: true }] };
     ui.show({ ...locked, screenState: { power, lock }, availableSkills: skills,
       observationId: 'expired', observationTtlMs: 1, observedAt: new Date(0).toISOString() });
     assert.deepEqual(sent, []);
@@ -660,7 +659,7 @@ test('a swipe indication cannot override verification, missing capability or pen
     async start() { sent.push('resume'); }, async acknowledgeAction() { sent.push('ack'); },
   });
   const s = ui.state();
-  const last = { status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true };
+  const last = { status: 'failed', reason: 'DEVICE_LOCKED', replyRequested: true };
   s.chat = { id: 'saved', revision: 'v', turns: [last] };
   const resume = ui.button('chat-resume');
   for (const frame of [
@@ -694,12 +693,12 @@ test('a swipe indication cannot override verification, missing capability or pen
 
 test('a failed preparation never reports success or asks to accept an unconfirmed action', async () => {
   for (const [status, frame] of [['failed', unlocked], ['cancelled', unlocked],
-    ['needs_review', locked], ['succeeded', locked]]) {
+    ['failed', locked], ['succeeded', locked]]) {
     const sent = [];
     const ui = desktop(undefined, undefined, async (_, step) => {
       sent.push(step);
       return { frame, result: { status, action: 'ensureDeviceReady',
-        ...(status === 'needs_review' && { reason: 'DEVICE_LOCKED' }) } };
+        ...(status === 'failed' && { reason: 'DEVICE_LOCKED' }) } };
     });
     ui.show(locked);
     await ui.button('prepare-device').onclick();
@@ -719,7 +718,7 @@ test('a changing lock screen offers preparation without asking for another refre
     },
   });
   ui.state().chat = { id: 'chat', revision: 'etag',
-    turns: [{ status: 'needs_review', reason: 'DEVICE_LOCKED', replyRequested: true }] };
+    turns: [{ status: 'failed', reason: 'DEVICE_LOCKED', replyRequested: true }] };
   await ui.button('refresh').onclick();
   assert.equal(captures, 1);
   assert.equal(ui.button('notice').hidden, true);
@@ -733,7 +732,7 @@ function prepareFixture(t, preview, { capture = unlocked, reason, failDownload =
     async submitRun(body) { sent.push(body); return { id: body.kind }; },
     async waitRun(id) {
       return {
-        id, status: reason ? 'needs_review' : 'succeeded', reason,
+        id, status: reason ? 'failed' : 'succeeded', reason,
         artifacts: [{ id: 'screen', kind: 'screenshot', mediaType: 'image/png' }],
         result: id === 'step' ? { action: 'ensureDeviceReady', ...preview } : { kind: 'capture', ...capture },
       };

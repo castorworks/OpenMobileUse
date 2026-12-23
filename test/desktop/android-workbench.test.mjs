@@ -1,3 +1,4 @@
+import { intentReply } from '../helpers/intent.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'node:http';
@@ -185,6 +186,8 @@ test('HTTP chat refuses a second up request after only the playback timer change
     const chunks = [];
     for await (const c of req) chunks.push(c);
     const body = JSON.parse(Buffer.concat(chunks));
+    const classification = intentReply(body);
+    if (classification) return res.end(JSON.stringify(classification));
     const obs = JSON.parse(body.messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
     const name = ++decisions <= 2 ? 'swipe' : 'finish';
     const args = name === 'swipe' ? { direction: 'up' } :
@@ -210,7 +213,7 @@ test('HTTP chat refuses a second up request after only the playback timer change
   await wb.watchers.get(runId)?.done;
   const run = await api.getRun(runId);
   assert.equal(run.status, 'succeeded');
-  assert.equal(run.result.modelCalls, 3);
+  assert.equal(run.result.modelCalls, 4);
   assert.equal(sends, 1);
   assert.match(run.result.answer, /作品信息相同/);
   assert.ok((await wb.events(api, runId)).some(e => e.data.status === 'SWIPE_LIMIT_REACHED'));

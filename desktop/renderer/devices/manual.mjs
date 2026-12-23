@@ -121,7 +121,7 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
           else if (!s.notice && !s.pendingActions.length) message(id, () => t('outcomeRefreshed'), 'warning');
           return;
         }
-        if (r.result.status === 'needs_review' || (preparing && r.result.status !== 'succeeded')) {
+        if (r.result.status === 'failed' || (preparing && r.result.status !== 'succeeded')) {
           markFrame(id, r.frame || null);
           applyBlockedStatus(s, r.result.reason, r.frame);
           const reason = r.result.reason;

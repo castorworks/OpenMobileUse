@@ -1,8 +1,7 @@
 import { canAct, preparation } from '../devices/access.mjs';
 
-// Older turns sometimes used replyRequested for both a question and a
-// resumable pause. Only explicit host reasons distinguish the latter.
 const paused = new Map([
+  ['RUN_TIMEOUT', 'turnTimeLimit'],
   ['FINDINGS_INCOMPLETE', 'collectionIncomplete'],
   ['FINDING_UNVERIFIED', 'collectionIncomplete'],
   ['DUPLICATE_FINDING', 'collectionIncomplete'],
@@ -19,13 +18,8 @@ const paused = new Map([
 ]);
 
 export function pauseLabel(turn) {
-  if (turn?.status === 'needs_review' && turn.reason === 'DEVICE_LOCKED') return 'turnLocked';
-  if (turn?.status === 'needs_review') return paused.get(turn.reason);
-  if (turn?.status === 'failed' && turn.reason === 'RUN_TIMEOUT') return 'turnTimeLimit';
-}
-
-export function awaitingReply(turn) {
-  return !!turn?.replyRequested && !pauseLabel(turn);
+  if (turn?.status === 'failed' && turn.reason === 'DEVICE_LOCKED') return 'turnLocked';
+  if (turn?.status === 'failed') return paused.get(turn.reason);
 }
 
 const cannotResume = new Set([
@@ -40,8 +34,7 @@ const cannotResume = new Set([
 export function resumeState(ui) {
   const s = ui.state(), last = s.chat?.turns?.at(-1);
   if (!s.chat?.id || !s.chat.revision || s.lastChatRun || s.active || !last ||
-      !(['needs_review', 'cancelled'].includes(last.status) ||
-        (last.status === 'failed' && ['RUN_INTERRUPTED', 'RUN_TIMEOUT'].includes(last.reason))) ||
+      !['failed', 'cancelled'].includes(last.status) ||
       cannotResume.has(last.reason)) return;
   const device = ui.devices.find(d => d.id === ui.selected);
   if (!device?.available || ['offline', 'connecting'].includes(ui.model?.connectionStatus) || s.watchError)

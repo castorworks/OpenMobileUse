@@ -8,7 +8,7 @@ const summary = turn => ({
   id: 'run-' + turn, kind: 'chat', status: 'running', conversationId: 'chat', deviceId: 'phone',
 });
 const timeout = turn => ({
-  ...summary(turn), status: 'needs_review', reason: 'TIME_BUDGET', artifacts: [],
+  ...summary(turn), status: 'failed', reason: 'TIME_BUDGET', artifacts: [],
   result: { kind: 'chat', conversationId: 'chat', turn, replyRequested: false, autoContinuable: true },
 });
 
@@ -150,7 +150,7 @@ test('handoff keeps the desktop busy, retains a draft and transfers takeover to 
   run('run-1', 'running');
   s.takeoverRun = 'run-1';
   s.stopping = true;
-  run('run-1', 'needs_review', 'run-2');
+  run('run-1', 'failed', 'run-2');
   assert.ok(s.active);
   assert.equal(s.takeoverRun, 'run-2');
   run('run-2', 'running');
@@ -174,7 +174,7 @@ test('cancellation remains available if the service rejected a stop during hando
   const run = (id, status, continuedBy) => emit({ type: 'run', device: 'phone', record: { id, mode: 'chat', status }, continuedBy });
   run('run-1', 'running');
   const pending = ui.$('chat-stop').onclick();
-  run('run-1', 'needs_review', 'run-2');
+  run('run-1', 'failed', 'run-2');
   run('run-2', 'running');
   stop.reject(Error('API_UNREACHABLE'));
   await pending;

@@ -184,14 +184,14 @@ test('on a changed observation the crop is withdrawn and finish cannot bypass th
     return view;
   };
   const { requests, decide } = provider(
-    [['request_view', { action: 'select' }]], [['finish']], [['request_help']],
+    [['request_view', { action: 'select' }]], [['finish']], [['stop_task']],
   );
   const result = await runTask(phone.device, 'android:test', task, decide, true, signal);
   assert.notEqual(current(requests[0]).observationId, current(requests[1]).observationId);
   assert.equal(schema(requests[1], 'tap_visual'), undefined);
   assert.doesNotMatch(JSON.stringify(requests[1]), /image_url/);
   assert.equal(current(requests[2]).lastOutcome, 'MISSING_CHECKPOINTS');
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.deepEqual(result.missing, ['confirmed']);
   assert.deepEqual(phone.writes, []);
 });
@@ -214,13 +214,13 @@ test('a locator suggests a point for one crop only and never replaces the agent 
       return { role: 'assistant', content: mode === 'missing' ? '[-1,-1]' : '[250,750]', tool_calls: [] };
     };
     const { requests, decide } = provider(
-      [['request_view', { action: 'select' }]], [['finish']], [['request_help']],
+      [['request_view', { action: 'select' }]], [['finish']], [['stop_task']],
     );
     const result = await runTask(phone.device, 'harmony:test', task, decide, true, signal, undefined,
       { locator, locatorFormat: 'point-1000' });
     assert.equal(result.modelCalls, 4);
     assert.equal(result.decisions, 3);
-    assert.equal(result.status, 'needs_review');
+    assert.equal(result.status, 'failed');
     assert.deepEqual(phone.writes, []);
     if (mode === 'stale') {
       assert.equal(schema(requests[1], 'tap_visual'), undefined);

@@ -220,12 +220,12 @@ export class RunSubmission {
   // Called synchronously after publishing the terminal turn in the SAME transaction.
   // Only the scheduler can see the child after both the link and job commit.
   continueChat(id: string, request: RunRequest, principal: ServicePrincipal, job: Job) {
-    const remaining = request.input.maxContinuations;
+    const remaining = request.input.maxContinuations ?? 2;
     if (request.kind !== 'chat' || typeof remaining !== 'number' || ![1, 2].includes(remaining) ||
         !job.conversation || !job.modelProfile) return;
     const { data, store, resources, devices } = this.options;
     const row = store.runRow(id);
-    if (row.status !== 'needs_review' || row.reason !== 'TIME_BUDGET' || row.cancelRequestedAt ||
+    if (row.status !== 'failed' || row.reason !== 'TIME_BUDGET' || row.cancelRequestedAt ||
         row.cleanupError || !row.result) return;
     const receipt = JSON.parse(row.result);
     const { id: conversationId, turn } = job.conversation;

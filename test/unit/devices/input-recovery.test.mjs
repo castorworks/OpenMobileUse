@@ -250,7 +250,7 @@ test('named task reevaluates scope after a stale target and stops on a sensitive
   };
   const result = await namedTask(device, () => ['act', 'open']);
   assert.equal(result.reason, 'SENSITIVE_OR_BLOCKED_SCREEN');
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.modelCalls, 1);
   assert.equal(attempts, 1);
 });
@@ -268,7 +268,7 @@ test('a named wait checks scope on every poll before accepting a matching select
     { step: { action: 'waitFor', id: 'result', timeoutMs: 2500 } },
   );
   assert.equal(result.reason, 'APP_OUT_OF_SCOPE');
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.deepEqual(result.evidence, []);
 });
 
@@ -285,6 +285,6 @@ test('persistent read failures return the observation error without dispatching 
   );
   assert.equal(reads, 3);
   assert.equal(result.modelCalls, 0);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'HDC_LAYOUT_UNAVAILABLE');
 });

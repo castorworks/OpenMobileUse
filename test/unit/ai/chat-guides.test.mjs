@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import { conversationContext } from '../../../dist/ai/conversation/context.js';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { resolveChatGuide } from '../../../dist/service/runs/submission.js';
 
 const ref = { id: '29062fbb-462d-412d-832d-57f9cf3b2558', version: 3 };
@@ -92,9 +92,9 @@ test('a guided turn rejects an attempted run_skill and uses only current evidenc
 });
 
 test('the model can request clarification before a search, and sensitive screens still block inference', async () => {
-  const ask = () => ['ask_user', { message: '需要在哪个应用搜索？' }];
+  const ask = () => ['stop_task', { message: '需要在哪个应用搜索？' }];
   const search = await chat('搜索张三', [control('search', '搜索', 8, true), control('submit', '搜索', 120)], ask);
-  assert.equal(search.result.replyRequested, true, search.result.reason);
+  assert.equal(search.result.replyRequested, false, search.result.reason);
   assert.equal(search.prompts[0].input.guidance.name, guidance.name);
   assert.ok(search.prompts[0].tools.some(t => t.function.name === 'verified_search'));
   assert.deepEqual(search.steps, []);

@@ -309,7 +309,6 @@ export class RunService {
       const target = this.devices.transport(row.deviceId);
       if (request.kind === 'diagnose' && !target.available) {
         this.store.claim(row.id);
-        this.store.markRunning(row.id);
         result = this.offlineDiagnosis(row, target);
       } else {
         if (!target.available) throw Error(connectionError(target));
@@ -362,7 +361,7 @@ export class RunService {
     // A chat may have collected verified evidence up to the service deadline.
     // Preserve its timeout report even if the expiry timer fired during cleanup.
     const timedOutChat = request.kind === 'chat' && signal.aborted && reason(signal.reason) === 'RUN_TIMEOUT' &&
-      result.reason === 'TIME_BUDGET' && result.status === 'needs_review';
+      result.reason === 'TIME_BUDGET' && result.status === 'failed';
     const previewTimeout = result.completedBeforePreview && signal.aborted && reason(signal.reason) === 'RUN_TIMEOUT';
     if (signal.aborted && !timedOutChat && !previewTimeout && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
       result = { ...result, ...failed(signal, result.reason), cleanupError: result.cleanupError };
@@ -388,7 +387,7 @@ export class RunService {
   ): Promise<Result> {
     const activeClaim = this.db.prepare(`
       SELECT deadlineAt FROM service_runs
-      WHERE id=? AND status IN ('starting','running') AND cancelRequestedAt IS NULL
+      WHERE id=? AND status='running' AND cancelRequestedAt IS NULL
     `);
     const check = () => {
       signal.throwIfAborted();
@@ -439,7 +438,6 @@ export class RunService {
       if (!cached) this.sessions.rememberDriverSession(row.id, row.deviceId, opened.owned);
       check();
       probes.push({ stage, ok: true });
-      this.store.markRunning(row.id);
       stage = 'observation';
       const device = target.platform === 'android' ? withObservationChecks(opened.device, {
         report: (code, check) => {

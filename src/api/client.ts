@@ -5,8 +5,8 @@ import { previewMediaType } from './preview.js';
 export const defaultApiURL = 'http://127.0.0.1:18765';
 export type RunKind = 'capture' | 'diagnose' | 'step' | 'chat' | 'agent';
 export type RunStatus =
-  | 'queued' | 'starting' | 'running' | 'cancelling'
-  | 'succeeded' | 'needs_review' | 'failed' | 'cancelled';
+  | 'queued' | 'running' | 'cancelling'
+  | 'succeeded' | 'failed' | 'cancelled';
 export type RunSummary = {
   id: string;
   deviceId: string;
@@ -63,8 +63,7 @@ type RequestOptions = {
 type EventOptions = { after?: number; signal?: AbortSignal };
 
 export function terminalRunStatus(status: RunStatus) {
-  return status === 'succeeded' || status === 'needs_review' ||
-    status === 'failed' || status === 'cancelled';
+  return status === 'succeeded' || status === 'failed' || status === 'cancelled';
 }
 
 export class ApiError extends Error {
@@ -213,8 +212,8 @@ export class ApiClient {
       await options.onRun?.(run);
       if (terminalRunStatus(run.status)) {
         const next = run.result?.continuedBy;
-        if (!options.followContinuations || !next) return run;
-        if (run.kind !== 'chat' || run.status !== 'needs_review' || run.reason !== 'TIME_BUDGET' ||
+        if (options.followContinuations === false || !next) return run;
+        if (run.kind !== 'chat' || run.status !== 'failed' || run.reason !== 'TIME_BUDGET' ||
             run.result?.autoContinuable !== true || run.result.replyRequested !== false || run.cleanupError ||
             !run.conversationId || typeof next !== 'string' || visited.has(next) || visited.size >= 3)
           throw new ApiError('API_INVALID_RESPONSE', 200);

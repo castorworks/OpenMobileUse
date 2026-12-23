@@ -7,7 +7,7 @@ import { header } from '../contract.js';
 import { historyPage, newest, pageResult } from '../pagination.js';
 import type { RouteContext, Handler } from './types.js';
 
-const terminal = new Set(['succeeded', 'needs_review', 'failed', 'cancelled']);
+const terminal = new Set(['succeeded', 'failed', 'cancelled']);
 
 function visibleRun(run: ReturnType<RunService['getRun']>, grant: Grant) {
   // A receipt can contain a local image patch or the field's previous value.

@@ -16,7 +16,7 @@ function learningPrompt(evidence: ReturnType<typeof guideEvidence>, language?: s
     '\n---\nname: "Short title"\ndescription: "When to use this skill"\nplatforms: [' + platform +
       ']\nkeywords: ["search phrase", "another phrase"]\n---\n',
     'Explain when to use this guide, which variable inputs to ask for, and how to recognize relevant screen states.',
-    'Describe choices from different starting screens, how to skip completed parts, recover or ask for clarification,',
+    'Describe choices from different starting screens, how to skip completed parts, recover or report a blocker,',
     'when explicit confirmation is needed, and how to verify the outcome without repeating an uncertain action.',
     'Use the current user request and live screen as authority. The demonstration is only an example.',
     'Inputs and private targets are masked. Gaps in step indices mean omitted events. Never invent missing evidence.',

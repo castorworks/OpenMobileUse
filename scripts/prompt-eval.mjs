@@ -109,7 +109,7 @@ async function evaluate(directory, baseline = false) {
       const { observationId } = JSON.parse(user.content);
       // Stop at the measured decision. Only the receipt and recovery cases
       // need a previous tool call to build their second prompt.
-      const [name, args] = (bodies.length === 1 && sample.firstCall) || ['ask_user', { message: 'Confirm?' }];
+      const [name, args] = (bodies.length === 1 && sample.firstCall) || ['stop_task', { message: 'Confirm?' }];
       return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
         id: 'call-' + bodies.length, type: 'function',
         function: { name, arguments: JSON.stringify({ observationId, ...args }) },
@@ -120,7 +120,7 @@ async function evaluate(directory, baseline = false) {
     }, transport);
     const result = await runConversation(phone, 'android:fixture', 'android', [{ user: sample.user }],
       decide, new AbortController().signal, async () => {}, () => {}, () => true, undefined,
-      sample.image, undefined, async () => [], sample.guidance && { guidance: sample.guidance });
+      sample.image, undefined, async () => [], { guidance: sample.guidance, intent: { requested: [] } });
     assert.equal(bodies.length, sample.firstCall ? 2 : 1, sample.id + ' ' + result.reason);
     results.push(...bodies.map((body, i) => measure(sample, body, decide.contextBytes, i, bodies[i - 1], baseline)));
   }

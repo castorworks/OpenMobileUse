@@ -24,7 +24,7 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-Choose the command for the requested operation. Do not execute this list as a sequence. The service keeps running after the submitting client exits. `--detach` returns the initial run `id`. Without it, chat waits for the final result. Allow up to two additional safe timeout turns with `--max-continuations 2` when the time and cost budget permits. The default is zero. Use `omu runs --json` to recover recent IDs after a disconnect. Check `result.continuedBy` or wait on the initial ID. Never submit another message while a linked run is pending. Use cancellation only when requested. Check the final answer, evidence, remaining work and any request for intervention. A manual follow-up requires the correct conversation and device.
+Choose the command for the requested operation. Do not execute this list as a sequence. The service keeps running after the submitting client exits. `--detach` returns the initial run `id`. Without it, chat waits for the final result. Allow up to two additional safe timeout turns with `--max-continuations 2` when the time and cost budget permits. The default is two. Set zero to disable continuation. Use `omu runs --json` to recover recent IDs after a disconnect. Check `result.continuedBy` or wait on the initial ID. Never submit another message while a linked run is pending. Use cancellation only when requested. Report the final answer, evidence, remaining work and failure reason. The service does not wait for user input.
 
 Use `devices --monitor` for a fresh status sample. Change screen settings only on request. A device override persists until changed. Use `inherit` to restore the global policy. Only omit `--device` on writes for an explicit global request. Check the returned status before claiming the display is kept awake. This does not unlock the phone.
 
@@ -52,6 +52,6 @@ For input, pipe the exact intended non-sensitive text via stdin and close the st
 ## Stop and recovery
 
 - On an unstable frame, `STALE_OBSERVATION` or `INVALID_CONTROL_REF`, observe again and reassess. Stop if the problem persists.
-- On `needs_review`, a timeout, lost connection or an uncertain effect, do not resend the action. Inspect the current state and report the run ID if available. Never acknowledge pending actions automatically.
+- On `failed`, a timeout, lost connection or an uncertain effect, do not resend the action. Inspect the current state and report the run ID if available. Never acknowledge pending actions automatically.
 - Ask the user to unlock, sign in or complete authentication on the phone. Never request PINs, passwords or verification codes.
 - Obtain explicit authorization for the exact target and effect before sending, deleting, purchasing or making other consequential changes. Minimize private data in the answer.

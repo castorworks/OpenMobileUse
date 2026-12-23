@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import timers from 'node:timers/promises';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { InputEvidence } from '../../../dist/ai/conversation/input-evidence.js';
 
 const text = '字'.repeat(160) + '甲';
@@ -50,7 +50,7 @@ async function run(ending) {
     undefined, false, undefined, undefined, undefined, undefined, deadline);
   assert.equal(writes, 1);
   assert.equal(events[0], 'INPUT_NOT_VERIFIED');
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'INPUT_NOT_VERIFIED');
   assert.ok(Date.now() < deadline);
   assert.equal(result.modelCalls, 4);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { intentReply } from '../helpers/intent.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -78,6 +79,8 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks));
+    const classification = intentReply(body);
+    if (classification) return response.end(JSON.stringify(classification));
     if (!body.tools?.length) {
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: {
@@ -175,7 +178,7 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
   assert.deepEqual(preparation, ['wake', 'swipe']);
   screenState = { power: 'awake', lock: 'authentication' };
   const challenge = await workbench.action(device.id, prepare);
-  assert.equal(challenge.result.status, 'needs_review');
+  assert.equal(challenge.result.status, 'failed');
   assert.equal(challenge.frame.blockedReason, 'DEVICE_AUTH_REQUIRED');
   assert.deepEqual(preparation, ['wake', 'swipe']);
   screenState = undefined;

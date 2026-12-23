@@ -1,3 +1,4 @@
+import { intentReply } from '../helpers/intent.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -44,6 +45,8 @@ async function fixture(t, draftReply) {
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (String(url) !== baseURL + '/chat/completions') return original(url, init);
     const body = JSON.parse(init.body);
+    const classification = intentReply(body);
+    if (classification) return Response.json(classification);
     requests.push(body);
     if (!body.tools && draftReply) return draftReply();
     if (!body.tools) return Response.json({ choices: [{

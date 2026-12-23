@@ -125,6 +125,7 @@ export class ApiData {
     this.transaction(() => {
       const columns = this.db.prepare('PRAGMA table_info(api_turns)').all().map(row => row.name);
       if (!columns.includes('guide_ref')) this.db.exec('ALTER TABLE api_turns ADD COLUMN guide_ref TEXT');
+      this.db.exec("UPDATE api_turns SET status='failed' WHERE status IS NOT NULL AND status NOT IN ('succeeded','failed','cancelled')");
       if (columns.includes('finished_at')) return;
       this.db.exec('ALTER TABLE api_turns ADD COLUMN reason TEXT; ALTER TABLE api_turns ADD COLUMN finished_at TEXT');
       // Only backfill evidence still on disk. A conversation can outlive its runs.
@@ -367,7 +368,7 @@ export class ApiData {
         AND name IN ('service_runs','service_events')`).get()?.n !== 2) return false;
     const run = this.db.prepare(`
       SELECT request, result, lastEventId FROM service_runs WHERE id=? AND conversationId=? AND deviceId=? AND owner=?
-        AND kind='chat' AND status='needs_review' AND reason='DEVICE_LOCKED' AND cancelRequestedAt IS NULL
+        AND kind='chat' AND status='failed' AND reason='DEVICE_LOCKED' AND cancelRequestedAt IS NULL
         AND cleanupError IS NULL AND NOT EXISTS (SELECT 1 FROM api_conversation_steps WHERE conversation_id=? AND turn=?)
     `).get(runId, item.id, item.device_id, item.owner, item.id, turn);
     if (!run) return false;
@@ -409,7 +410,7 @@ export class ApiData {
       ORDER BY t.turn
     `).all(id, turn, turn + 1, item.owner, item.device_id);
     const [first, next] = pair;
-    if (pair.length !== 2 || first.status !== 'needs_review' || first.reason !== 'TIME_BUDGET' ||
+    if (pair.length !== 2 || first.status !== 'failed' || first.reason !== 'TIME_BUDGET' ||
         next.status !== 'succeeded' || next.reason !== null || continuationReply(String(next.content)) !== 'resume' ||
         !(Date.parse(String(first.finishedAt)) <= Date.parse(String(next.startedAt)))) return false;
     // A device control run need not have been attached to this conversation.
@@ -457,7 +458,7 @@ export class ApiData {
       WHERE c.owner=? AND c.device_id=?
         AND EXISTS (SELECT 1 FROM api_messages m WHERE m.conversation_id=t.conversation_id
           AND m.turn=t.turn AND m.run_id=t.run_id AND m.role='user')
-        AND (t.status='succeeded' OR (t.status='needs_review' AND t.reason='TIME_BUDGET'
+        AND (t.status='succeeded' OR (t.status='failed' AND t.reason='TIME_BUDGET'
           AND EXISTS (SELECT 1 FROM api_turns n WHERE n.conversation_id=t.conversation_id
             AND n.turn=t.turn+1 AND n.status='succeeded')))
         AND json_valid(s.document)
@@ -499,11 +500,10 @@ export class ApiData {
       .includes(String(row.reason))) return { request: String(row.content), review: true };
     // A hard service timeout can race the final turn deadline. Preserve the
     // same review gate as interruption, including a missing/in-flight snapshot.
-    if (row.status !== 'needs_review' && row.status !== 'cancelled' &&
-        row.reason !== 'RUN_INTERRUPTED' && row.reason !== 'RUN_TIMEOUT') return;
+    if (row.status !== 'failed' && row.status !== 'cancelled') return;
     if (row.body) {
       const state = JSON.parse(String(row.body)) as Checkpoint;
-      if (row.status === 'needs_review' && row.reason === 'DEVICE_LOCKED' && row.turn === turn - 1 &&
+      if (row.status === 'failed' && row.reason === 'DEVICE_LOCKED' && row.turn === turn - 1 &&
           row.content === state.request && this.lockedBeforeBack(item, String(row.run_id), row.turn, state))
         return { ...state, review: false };
       return state;
@@ -511,7 +511,8 @@ export class ApiData {
     // Preparation can pause before the first observation.
     if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(String(row.reason)))
       return { request: String(row.content) };
-    return { request: String(row.content), review: true };
+    if (row.status === 'cancelled' || ['RUN_TIMEOUT', 'RUN_INTERRUPTED', 'TIME_BUDGET', 'NO_PROGRESS'].includes(String(row.reason)))
+      return { request: String(row.content), review: true };
   }
 
   recordTouch(grant: Grant, device: { id: string; platform: Platform }, conversationId: string,

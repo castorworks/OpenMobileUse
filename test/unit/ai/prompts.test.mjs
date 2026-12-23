@@ -14,18 +14,18 @@ const state = { observationId, controls: [], screenText: [] };
 const context = { dialogue: [{ user: '打开日历' }], savedNotes: [] };
 const offer = (name, choices) => tool(observationId, name, name, choices);
 const finish = offer('finish', { evidence: ['foreground'] });
-const ask = offer('ask_user');
+const ask = offer('stop_task');
 const system = prompt => prompt.messages[0].content;
 const current = prompt => JSON.parse(prompt.messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
 const goal = prompt => JSON.parse(prompt.messages[1].content);
 const size = ({ messages, tools }) => Buffer.byteLength(JSON.stringify([messages, tools]));
 const row = (ref, label) => ({ ref, id: 'field' + ref, label, role: 'Button', enabled: true });
 
-test('Generic screen pauses ask the user to check the phone without inferring a specific challenge', () => {
+test('Generic screen failures report the blocker without asking for intervention', () => {
   for (const language of ['en', 'zh-CN']) {
     const message = conversationText(language, 'blockedScreen');
-    assert.match(message, language === 'en' ? /safe.*phone.*continue/i : /安全操作.*手机.*继续/);
-    assert.doesNotMatch(message, /protected screen|password|dialog|受保护|密码|弹窗/i);
+    assert.match(message, language === 'en' ? /safely/i : /安全操作/);
+    assert.doesNotMatch(message, /reply|continue|protected screen|password|dialog|回复|继续|受保护|密码|弹窗/i);
     assert.match(conversationText(language, 'verificationGate'), language === 'en' ? /verification/i : /验证/);
   }
 });
@@ -114,7 +114,7 @@ test('a single gesture limits its direction and count without selecting a route 
     assert.deepEqual(before.find(t => t.function.name === 'swipe').function.parameters.properties.direction.enum, [direction]);
     const after = offer(true);
     assert.ok(!after.some(t => t.function.name === 'swipe'));
-    for (const name of ['finish', 'ask_user', 'back']) assert.ok(after.some(t => t.function.name === name));
+    for (const name of ['finish', 'stop_task', 'back']) assert.ok(after.some(t => t.function.name === name));
   }
 });
 

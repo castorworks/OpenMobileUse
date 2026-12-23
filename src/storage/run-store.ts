@@ -7,12 +7,12 @@ export interface RunData {
 }
 export const kinds = ['capture', 'diagnose', 'step', 'chat', 'agent'] as const;
 export type RunKind = typeof kinds[number];
-export type RunStatus = 'queued' | 'starting' | 'running' | 'cancelling' |
-  'succeeded' | 'needs_review' | 'failed' | 'cancelled';
-export type TerminalStatus = Extract<RunStatus, 'succeeded' | 'needs_review' | 'failed' | 'cancelled'>;
+export type RunStatus = 'queued' | 'running' | 'cancelling' |
+  'succeeded' | 'failed' | 'cancelled';
+export type TerminalStatus = Extract<RunStatus, 'succeeded' | 'failed' | 'cancelled'>;
 export const terminal = (status: RunStatus): status is TerminalStatus =>
-  ['succeeded', 'needs_review', 'failed', 'cancelled'].includes(status);
-export const active = "('queued','starting','running','cancelling')";
+  ['succeeded', 'failed', 'cancelled'].includes(status);
+export const active = "('queued','running','cancelling')";
 export const clock = () => new Date().toISOString();
 export class ServiceError extends Error {
   constructor(readonly status: number, readonly code: string, detail?: string) {
@@ -112,6 +112,14 @@ export class RunStore {
         id TEXT PRIMARY KEY, deviceId TEXT NOT NULL REFERENCES service_devices(id), principal TEXT NOT NULL,
         observationId TEXT NOT NULL, body TEXT NOT NULL
       );
+      UPDATE service_events SET data=json_set(data,'$.status','running')
+        WHERE type='run.status' AND json_extract(data,'$.status')='starting';
+      UPDATE service_runs SET status='running' WHERE status='starting';
+      UPDATE service_runs SET status='failed'
+        WHERE status IS NOT NULL AND status NOT IN ('queued','running','cancelling','succeeded','failed','cancelled');
+      UPDATE service_events SET data=json_set(data,'$.status','failed')
+        WHERE type='run.status' AND json_extract(data,'$.status') IS NOT NULL
+        AND json_extract(data,'$.status') NOT IN ('queued','running','cancelling','succeeded','failed','cancelled');
     `);
   }
 
@@ -210,7 +218,7 @@ export class RunStore {
       const when = cause === 'CANCELLED' ? clock() : null;
       const changed = this.db.prepare(`
         UPDATE service_runs SET status='cancelling',cancelRequestedAt=?
-        WHERE id=? AND (status IN ('starting','running') OR
+        WHERE id=? AND (status='running' OR
           (status='cancelling' AND cancelRequestedAt IS NULL AND ? IS NOT NULL))
       `).run(when, id, when).changes;
       if (changed) {
@@ -261,21 +269,11 @@ export class RunStore {
     this.tx(() => {
       const now = Date.now();
       const claimed = this.db.prepare(`
-        UPDATE service_runs SET status='starting', startedAt=?, deadlineAt=?
+        UPDATE service_runs SET status='running', startedAt=?, deadlineAt=?
         WHERE id=? AND status='queued' AND cancelRequestedAt IS NULL
           AND (queueUntil IS NULL OR queueUntil > ?)
       `).run(new Date(now).toISOString(), deadline ?? null, id, now).changes;
       if (!claimed) throw Error(this.head(id).status === 'queued' ? 'QUEUE_TIMEOUT' : 'CANCELLED');
-      this.event(id, 'run.status', { status: 'starting' });
-    });
-  }
-
-  markRunning(id: string) {
-    this.tx(() => {
-      const changed = this.db.prepare(`
-        UPDATE service_runs SET status='running' WHERE id=? AND status='starting' AND cancelRequestedAt IS NULL
-      `).run(id).changes;
-      if (!changed) throw Error('CANCELLED');
       this.event(id, 'run.status', { status: 'running' });
     });
   }

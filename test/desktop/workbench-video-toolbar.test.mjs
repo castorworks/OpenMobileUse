@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
-import { runConversation } from '../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../helpers/intent.mjs';
 import { harmonyView, xmlControls } from '../../dist/perception/layout/native.js';
 
 const width = 240;
@@ -150,7 +150,7 @@ async function checkToolbar(platform, byDescription = false) {
     } else if (!actions.length) {
       name = 'inspect_screen';
     } else {
-      name = 'ask_user';
+      name = 'stop_task';
       args = { message: '请手动打开视频号搜索框。' };
     }
     actions.push(name);
@@ -166,7 +166,7 @@ async function checkToolbar(platform, byDescription = false) {
     undefined, byDescription ? async () => [] : undefined, byDescription ? { locator } : undefined,
   );
   assert.equal(result.status, 'succeeded', result.reason || result.answer);
-  assert.ok(!actions.includes('ask_user'));
+  assert.ok(!actions.includes('stop_task'));
   assert.deepEqual(live.taps, [searchCenter]);
   if (byDescription) {
     assert.deepEqual(actions, ['locate', 'tap', 'input_text', 'finish']);

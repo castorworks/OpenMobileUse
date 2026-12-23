@@ -20,7 +20,8 @@ import type { CollectedItem } from './item-collection.js';
 import { nativeDispatcher, type PendingInput, type PendingLaunch, type SingleSwipe } from './dispatch.js';
 import { ActionReceipts } from './action-receipts.js';
 import { executeLocal, isRetiredInvocation, localOperation } from './local.js';
-import { ActionIntent, isWriteTarget, targetImpacts } from '../../execution/intent.js';
+import { isWriteTarget, targetImpacts } from '../../execution/intent.js';
+import { classifyIntent, type ActionIntent } from './intent.js';
 import { activeTaskDevice, checkTaskLock } from '../../skills/readiness.js';
 import { continuing, type Continuation } from './continuation.js';
 import { deviceCapabilities } from '../../perception/layout/native.js';
@@ -59,7 +60,7 @@ function observe(device: StepDevice, signal: AbortSignal) {
 
 type Dialogue = { user: string; assistant?: string; reason?: string };
 export type ConversationResult = {
-  status: string; reason?: string; answer?: string; modelCalls: number; replyRequested?: boolean;
+  status: string; reason?: string; answer?: string; modelCalls: number; stopRetry?: boolean; replyRequested?: false;
   items?: CollectedItem[]; partialItems?: CollectedItem[];
   completion?: Completion; evidence?: SavedEvidence[];
   replans?: number;
@@ -95,7 +96,7 @@ export async function runConversation(
   useImages = false,
   preview?: (image?: Buffer) => Promise<Buffer | void>,
   recognizeText?: ScreenTextRecognizer,
-  options?: LocatorOptions & { guidance?: ConversationGuide; initialView?: View },
+  options?: LocatorOptions & { guidance?: ConversationGuide; initialView?: View; intent?: ActionIntent },
   continuation?: Continuation,
   serviceDeadline?: number,
 ): Promise<ConversationResult> {
@@ -112,8 +113,8 @@ export async function runConversation(
   const request = context.at(-1)?.user ?? '';
   const guidance = options?.guidance;
   if (previous?.review)
-    return { status: 'needs_review', reason: 'RESUME_REVIEW_REQUIRED', modelCalls: 0,
-      answer: localizedText('resumeReview'), replyRequested: true };
+    return { status: 'failed', reason: 'RESUME_REVIEW_REQUIRED', modelCalls: 0,
+      answer: localizedText('resumeReview'), replyRequested: false };
   if (isRetiredInvocation(request))
     return { status: 'failed', reason: 'UNSUPPORTED_COMMAND', modelCalls: 0 };
   const direct = localOperation(request);
@@ -133,7 +134,9 @@ export async function runConversation(
   let rejectedFinish: { reason: string; count: number } | undefined;
   let pendingDecision: Decision | undefined;
   let iteration = -1;
-  const intent = new ActionIntent(request);
+  const intent = options?.intent ?? (direct
+    ? { observeOnly: direct.kind === 'locate', readOnly: false, forbidInput: true, hasForbiddenWrites: true, requested: [] }
+    : await classifyIntent(request, loop));
   const outstanding = new Set(intent.requested);
   if (platform === 'android') device = withObservationChecks(device, { signal: bounded });
   if (!intent.observeOnly) device = activeTaskDevice(device, platform, bounded, fresh => {
@@ -203,7 +206,7 @@ export async function runConversation(
     while (context.length > 1 && Buffer.byteLength(JSON.stringify(context)) > 18000) context.shift();
   let inspectTextInApp = '',
     lastDispatch = '';
-  function partial(reason: string, explanation?: string, replyRequested = false) {
+  function partial(reason: string, explanation?: string, stopRetry = false): ConversationResult {
     let stop = explanation;
     if (!stop) {
       if (reason === 'TIME_BUDGET') stop = localizedText(resumeNeedsReview ? 'resumeReview' : 'timeLimit');
@@ -220,9 +223,10 @@ export async function runConversation(
       ? localizedText('findings') + items.map((n) => '- ' + n).join('\n') + '\n\n'
       : '';
     return {
-      status: 'needs_review',
+      status: 'failed',
       reason,
-      replyRequested,
+      replyRequested: false,
+      ...(stopRetry && { stopRetry: true }),
       answer: findings + stop,
       ...(saved.items.length ? { partialItems: saved.items } : {}),
       ...(saved.evidence.length ? { evidence: saved.evidence } : {}),
@@ -278,7 +282,6 @@ export async function runConversation(
       const code = completion.state === 'partial' ? 'GOAL_INCOMPLETE' : 'GOAL_UNVERIFIED';
       const summary = completion.method === 'direct' && (assessment === 'partial' || assessment === 'unverified') ? answer :
         completion.missing || localizedText('goalUnverified');
-      let question: string | undefined;
       if (pendingDecision && !wroteState && !intent.requested.length && !receipts.pendingEvidence && !pendingInput &&
           !single.start && !insertion && !resumeNeedsReview && hasSpace()) {
         let repair;
@@ -299,10 +302,9 @@ export async function runConversation(
           progress(blocker.action, 'replanned');
           return;
         }
-        question = repair?.question;
       }
-      return { status: 'needs_review', reason: code, completion, answer: question ?? summary,
-        ...(question && { replyRequested: true }), modelCalls: loop.modelCalls,
+      return { status: 'failed', reason: code, completion, answer: summary,
+        replyRequested: false, modelCalls: loop.modelCalls,
         ...(saved.items.length ? { partialItems: saved.items } : {}) };
     }
     return { status: 'succeeded', completion, answer, modelCalls: loop.modelCalls,
@@ -562,8 +564,8 @@ export async function runConversation(
       const offered = conversationTools(token, platform, nativeControls, captured, decision);
       const modelTools = locationTools(token, offered, locationScope,
         canLocate && !locate && !useNativeView && !tryAlternative, location?.ref).filter(({ function: { name } }) => {
-        if (noEvidence) return ['inspect_screen', 'wait', 'ask_user', 'locate'].includes(name);
-        if (intent.observeOnly) return ['inspect_screen', 'read_screen_text', 'wait', 'ask_user', 'locate',
+        if (noEvidence) return ['inspect_screen', 'wait', 'stop_task', 'locate'].includes(name);
+        if (intent.observeOnly) return ['inspect_screen', 'read_screen_text', 'wait', 'stop_task', 'locate',
           'finish', 'finish_visual', 'save_item', 'save_finding'].includes(name);
         if (intent.forbidInput && ['verified_search', 'input_text', 'input_focused', 'focus_editor'].includes(name)) return false;
         return !keyboardUnavailable || name !== 'dismiss_keyboard';
@@ -649,7 +651,7 @@ export async function runConversation(
       }
       // Share the normal finish read with any outstanding checks. Before
       // navigating away, retain proof of a completed intermediate result.
-      const mayLeave = !choice.rejected && !['wait', 'ask_user', 'inspect_screen', 'read_screen_text', 'locate', 'save_finding', 'save_item'].includes(name);
+      const mayLeave = !choice.rejected && !['wait', 'stop_task', 'inspect_screen', 'read_screen_text', 'locate', 'save_finding', 'save_item'].includes(name);
       const launchTarget = receipts.unconfirmedApp;
       const cited = targets.get(a.evidence);
       const awaitingSwitch = cited && receipts.waitingForSwitch(view, cited.node);
@@ -789,7 +791,7 @@ export async function runConversation(
         else if (name === 'dismiss_keyboard') description = localizedText('dismissKeyboard');
         else if (name === 'swipe') description = localizedText(swipeDescriptions[a.direction]);
         else if (name === 'finish') description = localizedText('finish');
-        else if (name === 'ask_user') description = localizedText('ask');
+        else if (name === 'stop_task') description = localizedText('stopTask');
         else if (name === 'wait') description = localizedText('wait');
         activity?.(description);
         // Compound operations own their dispatches. Native commands mark
@@ -918,7 +920,7 @@ export async function runConversation(
               lastDispatch = signature;
               outcome = 'dispatched';
             }
-          } else if (name === 'ask_user' || name === 'finish' || name === 'wait') {
+          } else if (name === 'stop_task' || name === 'finish' || name === 'wait') {
             const fresh = finishView ?? await observe(device, bounded);
             bounded.throwIfAborted();
             guardObservation(
@@ -950,7 +952,7 @@ export async function runConversation(
                   checked: node?.checked,
                 }, round.token, page);
               }
-              return { status: 'needs_review', replyRequested: true, answer: a.message.trim(),
+              return { status: 'failed', reason: 'MODEL_STOPPED', replyRequested: false, answer: a.message.trim(),
                 ...(saved.items.length ? { partialItems: saved.items } : {}), modelCalls: loop.modelCalls };
             }
           } else {
@@ -988,18 +990,18 @@ export async function runConversation(
             let current;
             try { current = visibleSwipeItem(await observe(device, bounded), single.start); }
             catch { /* Preserve the unknown dispatch receipt even on cancellation. */ }
-            return { status: 'needs_review', reason: code, modelCalls: loop.modelCalls,
+            return { status: 'failed', reason: code, modelCalls: loop.modelCalls,
               answer: localizedText('swipeReceiptLost') + (current ? localizedText('currentlyReading', { text: current }) : '') };
           }
           if (code === 'COMMENT_PANEL_STILL_OPEN' || code === 'COMMENT_CLOSE_UNCONFIRMED') {
             progress(description, code);
-            return { status: 'needs_review', reason: code, modelCalls: loop.modelCalls,
+            return { status: 'failed', reason: code, modelCalls: loop.modelCalls,
               answer: localizedText(code === 'COMMENT_PANEL_STILL_OPEN' ? 'commentsStillOpen' : 'commentCloseUnconfirmed') };
           }
           if (name === 'pause_video_center' && code === 'VIDEO_PAUSE_UNCONFIRMED') {
             progress(description, code);
             return {
-              status: 'needs_review', reason: code, modelCalls: loop.modelCalls,
+              status: 'failed', reason: code, modelCalls: loop.modelCalls,
               answer: localizedText('pauseUnconfirmed'),
             };
           }
@@ -1101,7 +1103,7 @@ export async function runConversation(
     const result = await runConversationGraph<Round, Selection, ConversationResult>({
       checkTime, observe: observeRound, decide: decideRound, act,
       retryResult(result) {
-        if (result.status !== 'needs_review' || !result.reason || direct || result.replyRequested ||
+        if (result.status !== 'failed' || !result.reason || direct || result.stopRetry ||
             !pendingReceipts.has(result.reason)) return;
         const count = rejectedFinish?.reason === result.reason ? rejectedFinish.count + 1 : 1;
         rejectedFinish = { reason: result.reason, count };
@@ -1153,7 +1155,7 @@ export async function runConversation(
     if (isTransientObservation(code))
       return partial(code, localizedText('unstableScreen'), true);
     return {
-      status: code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'needs_review' : 'failed',
+      status: 'failed',
       reason: code,
       modelCalls: loop.modelCalls,
     };

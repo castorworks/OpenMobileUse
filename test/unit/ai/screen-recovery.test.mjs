@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 import { activeTaskDevice } from '../../../dist/skills/readiness.js';
 import { executeStep } from '../../../dist/execution/executor.js';
 
@@ -92,11 +92,11 @@ test('a stale Back after waking is reported and the model can ask without replay
   const seen = [];
   const { result, events, records, states } = await run(d, (obs, i, deadline) => {
     seen.push([obs.app, obs.lastBlocker?.outcome]);
-    if (i) return ['ask_user', { message: 'The current app changed. Continue?' }];
+    if (i) return ['stop_task', { message: 'The current app changed. Continue?' }];
     d.state = sleeping;
     return ['back', {}];
   });
-  assert.equal(result.replyRequested, true);
+  assert.equal(result.replyRequested, false);
   assert.deepEqual(seen, [
     [detail.app, undefined], ['other.app', 'STALE_OBSERVATION'],
   ]);

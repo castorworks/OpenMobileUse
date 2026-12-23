@@ -27,14 +27,14 @@ test('100 turns need two initial requests, with earlier turns and details loaded
         const turn = (first ? 100 : 50) - index;
         return {
           turn, runId: 'run-' + turn, user: 'Open the app.', assistant: 'Please check the phone.',
-          status: 'needs_review', reason: 'NO_PROGRESS', replyRequested: false,
+          status: 'failed', reason: 'NO_PROGRESS', replyRequested: false,
           startedAt: '2026-11-24T11:00:00Z', finishedAt: '2026-11-24T11:00:03Z',
         };
       });
       return Response.json({ items, nextCursor: first ? 'earlier=50' : undefined });
     }
     if (url.pathname === '/api/runs/run-100') return Response.json({
-      id: 'run-100', deviceId: 'phone', kind: 'chat', status: 'needs_review', reason: 'NO_PROGRESS',
+      id: 'run-100', deviceId: 'phone', kind: 'chat', status: 'failed', reason: 'NO_PROGRESS',
     });
     if (url.pathname === '/api/runs/run-100/events')
       return Response.json({ items: [{ sequence: 1, type: 'run.progress', data: { name: 'Opening' } }] });
@@ -58,7 +58,7 @@ test('100 turns need two initial requests, with earlier turns and details loaded
   assert.equal(details.events[0].name, 'Opening');
   const expired = await bench.runDetails('phone', 'run-1');
   assert.equal(expired.historyError, 'RUN_DETAILS_EXPIRED');
-  assert.equal(page.turns[0].status, 'needs_review');
+  assert.equal(page.turns[0].status, 'failed');
   assert.equal(page.turns[0].reason, 'NO_PROGRESS');
 });
 
@@ -75,7 +75,7 @@ test('Legacy replies do not imply success when the service has no turn endpoint'
   const { turns } = await bench.conversation('phone', 'chat');
   assert.equal(paths.length, 3);
   assert.equal(turns[0].status, 'unknown');
-  assert.equal(turns[1].status, 'needs_review');
+  assert.equal(turns[1].status, 'failed');
 });
 
 test('Conversations page through the library and rename or delete with a fresh revision', async t => {

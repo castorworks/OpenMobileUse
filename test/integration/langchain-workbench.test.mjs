@@ -12,7 +12,12 @@ class ReaderModel extends BaseChatModel {
   async _generate(messages, { tools }) {
     const { observationId, controls } = JSON.parse(messages.findLast(HumanMessage.isInstance).content);
     this.toolsSeen.push(tools.map(t => t.function.name));
-    const first = this.toolsSeen.length === 1;
+    if (observationId === 'intent') {
+      const args = { observationId, mode: 'read', input: 'deny', scope: 'restricted', effects: [] };
+      const message = new AIMessage({ content: '', tool_calls: [{ id: 'intent', name: 'classify_intent', args }] });
+      return { generations: [{ text: '', message }] };
+    }
+    const first = this.toolsSeen.length === 2;
     const args = first ? { target: controls[0].ref } : { completion: 'complete', message: 'Details', evidence: controls[0].ref };
     const message = new AIMessage({ content: '', tool_calls: [{
       id: observationId, name: first ? 'tap' : 'finish', args: { observationId, ...args },
@@ -45,7 +50,8 @@ test('a host-supplied LangChain profile drives desktop chat through HTTP with im
   const run = await api.getRun(runId);
   assert.equal(run.status, 'succeeded', run.reason);
   assert.deepEqual(actions, ['tap']);
-  assert.equal(model.toolsSeen.length, 2);
-  assert.ok(model.toolsSeen[0].includes('tap'));
-  assert.ok(model.toolsSeen[1].includes('finish'));
+  assert.equal(model.toolsSeen.length, 3);
+  assert.deepEqual(model.toolsSeen[0], ['classify_intent']);
+  assert.ok(model.toolsSeen[1].includes('tap'));
+  assert.ok(model.toolsSeen[2].includes('finish'));
 });

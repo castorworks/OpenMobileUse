@@ -45,7 +45,7 @@ for (const { name, png, targets } of await locatorScreens()) {
         m.role === 'user' && typeof m.content === 'string').content);
       const hit = screenText.find(item => item.source === 'located');
       const [action, args] = observationId === 't1' ? ['locate', { description }] :
-        hit ? ['tap', { target: hit.ref }] : ['ask_user', { message: 'End of simulation' }];
+        hit ? ['tap', { target: hit.ref }] : ['stop_task', { message: 'End of simulation' }];
       return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: observationId,
         function: { name: action, arguments: JSON.stringify({ observationId, ...args }) } }] };
     };

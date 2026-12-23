@@ -125,7 +125,7 @@ export function canReview(ui) {
 
 export function hasCurrentChatFrame(ui, run) {
   const s = ui.state(), frame = s.frame, final = run.result?.frame;
-  const review = run.status === 'needs_review' &&
+  const review = run.status === 'failed' &&
     (blockedScreens.has(run.reason) || run.reason === 'NO_PROGRESS' || (!run.reason && run.result?.replyRequested));
   if (run.mode !== 'chat' || (run.status !== 'succeeded' && !review) || run.cleanupError ||
       s.reviewAfterRun || s.pendingActions.length || !canReadFrame(ui) || !final?.stable ||

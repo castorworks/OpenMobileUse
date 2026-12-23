@@ -15,7 +15,7 @@ When the service advertises continuation support, Desktop requests up to two add
 ## Getting started
 
 1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.
-2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. Reply in the same chat when the model asks a question, or select **Stop** while a task is running.
+2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. A blocked task ends with a failure reason. Select **Stop** while a task is running.
 3. Select **Skills** → **Teach by example** to demonstrate a task. You can also write a new skill, import `SKILL.md` or select **Learn from chat** above a recorded conversation.
 
 [Skills](skills.md) help the model decide what to do from the current screen. Select **Use in chat** to reference a saved skill for one turn.

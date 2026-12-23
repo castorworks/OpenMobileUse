@@ -48,7 +48,7 @@ test('the last snapshot survives a restart and manual actions, then a successful
   store.save(first, { request });
   store.save(first, state);
   assert.equal(store.count(first.id), 1);
-  store.complete(first, 'needs_review', 'NO_PROGRESS');
+  store.complete(first, 'failed', 'NO_PROGRESS');
   store.restart();
   const manual = store.begin(undefined, first.id);
   store.complete(manual, 'succeeded');
@@ -88,7 +88,7 @@ test('conversation, owner and device scopes apply after restart and deletion cas
   const c = store.begin('third', undefined, other);
   for (const [run, request] of [[a, 'first'], [b, 'second'], [c, 'third']]) {
     store.save(run, { request });
-    store.complete(run, 'needs_review', 'NO_PROGRESS');
+    store.complete(run, 'failed', 'NO_PROGRESS');
   }
   store.restart();
   const next = run => ({ id: run.id, turn: run.turn + 1 });
@@ -107,15 +107,15 @@ test('conversation, owner and device scopes apply after restart and deletion cas
 test('a newer request without a checkpoint takes precedence over an older paused task', async t => {
   const store = await fixture(t);
   for (const [status, reason, expected] of [
-    ['needs_review', 'DEVICE_LOCKED', { request: 'new' }],
-    ['needs_review', 'NO_PROGRESS', { request: 'new', review: true }],
+    ['failed', 'DEVICE_LOCKED', { request: 'new' }],
+    ['failed', 'NO_PROGRESS', { request: 'new', review: true }],
     ['failed', 'RUN_TIMEOUT', { request: 'new', review: true }],
     ['failed', 'DEVICE_UNAVAILABLE', undefined],
     ['succeeded', undefined, undefined],
   ]) {
     const old = store.begin('old');
     store.save(old, { request: 'old', notes: ['old evidence'] });
-    store.complete(old, 'needs_review', 'NO_PROGRESS');
+    store.complete(old, 'failed', 'NO_PROGRESS');
     const newer = store.begin('new', old.id);
     store.complete(newer, status, reason);
     assert.deepEqual(store.previous(store.begin('continue', old.id)), expected, reason);
@@ -126,7 +126,7 @@ test('uncertain actions override earlier safe evidence and repeated continuation
   const store = await fixture(t);
   for (const [status, reason, inFlight] of [
     ['failed', 'ACTION_OUTCOME_UNKNOWN', false],
-    ['needs_review', 'ACTION_REVIEW_REQUIRED', false],
+    ['failed', 'ACTION_REVIEW_REQUIRED', false],
     ['failed', 'RUN_INTERRUPTED', true],
     ['failed', 'RUN_TIMEOUT', true],
     ['cancelled', 'CANCELLED', true],
@@ -146,7 +146,7 @@ test('uncertain actions override earlier safe evidence and repeated continuation
         [{ user }], unexpected, AbortSignal.timeout(2000), unexpected, unexpected, () => true,
         undefined, false, undefined, undefined, { discover: unexpected, run: unexpected }, { previous, save: unexpected },
       );
-      assert.equal(result.status, 'needs_review');
+      assert.equal(result.status, 'failed');
       assert.equal(result.reason, 'RESUME_REVIEW_REQUIRED');
       assert.equal(result.modelCalls, 0);
       assert.equal(unexpected.mock.callCount(), 0);
@@ -188,7 +188,7 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
   });
   const missing = store.begin(request);
   store.save(missing, checkpoint(request));
-  store.complete(missing, 'needs_review', 'DEVICE_LOCKED');
+  store.complete(missing, 'failed', 'DEVICE_LOCKED');
   assert.equal(store.previous(store.begin('继续', missing.id)).review, true);
 
   const runs = new RunStore(store.data);
@@ -224,7 +224,7 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
       availableSkills: scenario === 'not preparable' ? [] : ['wakeScreen', 'dismissLockScreen', 'ensureDeviceReady'] };
     db.prepare(`INSERT INTO service_runs
       (id,owner,deviceId,kind,status,reason,principal,request,job,createdAt,conversationId,result)
-      VALUES (?,?,?,'chat','needs_review','DEVICE_LOCKED','{}',?,'{}',?,?,?)`)
+      VALUES (?,?,?,'chat','failed','DEVICE_LOCKED','{}',?,'{}',?,?,?)`)
       .run(run.runId, owner.subject, phone.id, JSON.stringify({ kind: 'chat', input }), new Date().toISOString(),
         run.id, JSON.stringify({ kind: 'chat', conversationId: run.id, turn: run.turn, confirmedStepCount: 0, frame }));
     runs.event(run.runId, 'run.status', { status: 'running' });
@@ -232,10 +232,10 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
     runs.event(run.runId, 'run.progress', { name: 'read', status: scenario === 'dispatched' ? 'dispatched' :
       scenario === 'unknown outcome' ? 'ACTION_OUTCOME_UNKNOWN' : 'observed' });
     runs.event(run.runId, 'run.progress', { name: scenario === 'wrong action' ? 'tap' : 'back', status: 'DEVICE_LOCKED' });
-    runs.event(run.runId, 'run.status', { status: 'needs_review', reason: 'DEVICE_LOCKED' });
+    runs.event(run.runId, 'run.status', { status: 'failed', reason: 'DEVICE_LOCKED' });
     if (scenario === 'missing event') db.prepare('DELETE FROM service_events WHERE runId=? AND sequence=3').run(run.runId);
     if (scenario === 'confirmed step') db.prepare("INSERT INTO api_conversation_steps VALUES (?,1,?,'{}')").run(run.id, run.turn);
-    store.complete(run, 'needs_review', 'DEVICE_LOCKED');
+    store.complete(run, 'failed', 'DEVICE_LOCKED');
     const resumed = store.previous(store.begin('继续', run.id));
     assert.deepEqual(resumed, { ...state, review: !resumable.includes(scenario) }, scenario);
     const stored = db.prepare('SELECT body FROM api_checkpoints WHERE run_id=?').get(run.runId);
@@ -248,7 +248,7 @@ test('continue can resume an older pre-dispatch authorization pause', async t =>
   const request = '打开微信，给 ricl 发消息，说你好';
   const first = store.begin(request);
   store.save(first, { request, review: true, notes: ['微信'] });
-  store.complete(first, 'needs_review', 'ACTION_NOT_AUTHORIZED');
+  store.complete(first, 'failed', 'ACTION_NOT_AUTHORIZED');
   store.restart();
   assert.deepEqual(store.previous(store.begin('继续', first.id)), { request, review: false, notes: ['微信'] });
 });
@@ -326,7 +326,7 @@ test('a timeout yields navigation anchors only after an adjacent, fully accounte
     const steps = [{ action: 'launchApp', app: wechat, inApp: 'launcher' },
       imageStep('搜索', 1), imageStep('最近在搜匹配项', 2), imageStep('微信搜索视频分类', 3)];
     if (scenario === 'unsafe before') steps.push({ action: 'input', text: '私人输入', inApp: wechat });
-    finish(first, '查找视频', steps, 'needs_review', 'TIME_BUDGET', {
+    finish(first, '查找视频', steps, 'failed', 'TIME_BUDGET', {
       safe: scenario === 'missing safe receipt' ? undefined : true,
       count: scenario === 'missing step' ? 5 : undefined,
       record: scenario === 'recording off' ? false : true,

@@ -26,6 +26,11 @@ async function chat(message, { platform = 'android', controls = [], stale, failu
     requests.push({ messages, tools });
     count();
     const { observationId } = JSON.parse(messages.at(-1).content);
+    if (observationId === 'intent') return { role: 'assistant', content: null, tool_calls: [{
+      id: 'intent', type: 'function', function: { name: 'classify_intent', arguments: JSON.stringify({
+        observationId, mode: 'observe', input: 'deny', scope: 'restricted', effects: [],
+      }) },
+    }] };
     return { role: 'assistant', content: null, tool_calls: [{ id: 'finish', type: 'function',
       function: { name: 'finish', arguments: JSON.stringify({ observationId, completion: 'complete', evidence: 'foreground', message: 'Done' }) } }] };
   };

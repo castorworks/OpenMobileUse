@@ -18,6 +18,6 @@ export const bluetoothDefinition = {
     android: 'com.android.settings',
     harmony: 'com.huawei.hmos.settings',
   },
-  actions: ['tap', 'back', 'wait', 'finish', 'request_help'],
+  actions: ['tap', 'back', 'wait', 'finish', 'stop_task'],
   limits: { turns: 20, ms: 120000 },
 };

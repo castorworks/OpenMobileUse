@@ -23,7 +23,7 @@ export function planTool(token: string, repair = false) {
   params.properties.strategy = { type: 'string', maxLength: 300, pattern: '\\S' };
   params.properties.expected = { type: 'integer', minimum: 1, maximum: 1000000 };
   if (repair) {
-    params.properties.decision = { type: 'string', enum: ['continue', 'stop', 'ask_user'] };
+    params.properties.decision = { type: 'string', enum: ['continue', 'stop'] };
     params.required.push('decision');
   } else params.required.push('objectives', 'strategy');
   return t;
@@ -37,7 +37,7 @@ const instructions = [
   'If the evidence is sufficient but the answer omitted the deliverable, continue by composing the complete answer without further device actions.',
   'Use expected only for an explicit number of distinct records. Never lower the original requirement.',
   'Do not give raw tool calls, coordinates, screen references or secrets. Do not replay an action of uncertain effect.',
-  'For a needed user decision or authentication choose ask_user with a short question in strategy in the user language. Never ask for credentials or verification codes.',
+  'Choose stop if a required decision or authentication is missing. Never request user input.',
   'If further action is unsafe, disallowed or futile choose stop.',
 ].join(' ');
 
@@ -60,7 +60,6 @@ export class GoalPlanner {
         (this.lastAttempt?.page === page && this.lastAttempt.readings === readings)) return;
     const result = await loop.assess(instructions, { ...input, priorPlan: this.plan }, planTool(input.observationId, true));
     if (!result) return;
-    if (result.decision === 'ask_user' && result.strategy) return { question: result.strategy.trim() };
     if (result.decision !== 'continue' || !result.strategy || !result.objectives) return;
     const strategy = result.strategy.trim();
     if (strategy === this.plan?.strategy && this.lastAttempt?.readings === readings) return;

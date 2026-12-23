@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
-import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { runConversation } from '../../helpers/intent.mjs';
 
 const button = (id, label, x = 10) => ({
   id, role: 'Button', labels: [label], enabled: true, clickable: true, secret: false, editable: false,
@@ -41,7 +41,7 @@ async function exercise(user, controls, choices, { onTap, resume, clock } = {}) 
     calls.push({ obs, tools });
     clock?.(calls.length, deadline);
     const [name, args] = (typeof choices === 'function' ? choices(obs, calls.length, view) : choices[calls.length - 1])
-      ?? ['ask_user', { message: '请核对' }];
+      ?? ['stop_task', { message: '请核对' }];
     return { role: 'assistant', content: null, tool_calls: [{ id: obs.observationId, type: 'function',
       function: { name, arguments: chatArguments(name, obs.observationId, args) } }] };
   };
@@ -135,7 +135,7 @@ test('a request to report back in chat never forces or authorizes an external se
 
 test('a model cannot claim a send using an unrelated foreground receipt', async () => {
   const { result, writes, recorded } = await exercise('发送消息', [button('send', '发送')], [finish('foreground', '已发送。')]);
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'ACTION_NOT_VERIFIED');
   assert.doesNotMatch(result.answer, /已发送/);
   assert.deepEqual(writes, []);
@@ -149,7 +149,7 @@ test('neither a draft nor a search term authorizes an external action', async ()
     ['帮我下单，别支付', 'pay', '立即支付'],
   ]) {
     const { result, writes, recorded } = await exercise(user, [button(id, label)], [tap]);
-    assert.equal(result.status, 'needs_review', user);
+    assert.equal(result.status, 'failed', user);
     assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED', user);
     assert.deepEqual(writes, [], user);
     assert.deepEqual(recorded, [], user);
@@ -164,7 +164,7 @@ test('a consequential control disguised as Search cannot be submitted through th
       if (count === 2) return ['tap', { target: obs.controls.find(c => c.id === id).ref }];
     });
     assert.ok(!calls[0].tools.some(t => t.function.name === 'verified_search'), id);
-    assert.equal(result.status, 'needs_review', id);
+    assert.equal(result.status, 'failed', id);
     assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED', id);
     assert.deepEqual(writes, [], id);
     assert.deepEqual(recorded, [], id);
@@ -190,7 +190,7 @@ test('repeated navigation warns the model and stops if it continues the same cyc
     },
   });
   assert.equal(result.reason, 'NAVIGATION_LOOP');
-  assert.equal(result.status, 'needs_review');
+  assert.equal(result.status, 'failed');
   assert.equal(writes.length, 8);
   assert.match(calls[6].obs.nextDecision, /Repeated navigation/);
   assert.ok(calls[6].tools.some(tool => tool.function.name === 'tap'));
@@ -201,8 +201,8 @@ test('an unconfirmed clear stops ordinary input and both search paths before sen
   const field = { ...button('query', '搜索框'), role: 'TextInput', editable: true, value: 'old-private' };
   const submit = button('submit', '搜索', 100);
   for (const [user, choices, message] of [
-    ['输入「new-private」', [['input_text', { target: 'n1', text: 'new-private' }]], /清空旧内容.*原输入框.*未发送新文字.*手机上核对/],
-    ['Enter "new-private" and search', [search('new-private')], /clear the old text.*original field.*did not send the new text.*on your phone/],
+    ['输入「new-private」', [['input_text', { target: 'n1', text: 'new-private' }]], /清空旧内容.*原输入框.*未发送新文字/],
+    ['Enter "new-private" and search', [search('new-private')], /clear the old text.*original field.*did not send the new text/],
     ['搜索「new-private」', [search('new-private')], /未发送新文字/],
   ]) {
     let checkpoint;

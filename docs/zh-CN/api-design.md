@@ -104,8 +104,8 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 | `completion.state` | 调用方处理 |
 | --- | --- |
 | `complete` | 运行状态为 `succeeded` 时可读取最终答复和可选的 `items`。 |
-| `partial` | `needs_review` 和 `GOAL_INCOMPLETE` 表示仍有要求未满足。保留 `partialItems`，查看 `missing` 和答复。 |
-| `unverified` | `needs_review` 和 `GOAL_UNVERIFIED` 表示证据或复核结果不足。先核对实际状态，避免重复执行。 |
+| `partial` | `failed` 和 `GOAL_INCOMPLETE` 表示仍有要求未满足。保留 `partialItems`，查看 `missing` 和答复。 |
+| `unverified` | `failed` 和 `GOAL_UNVERIFIED` 表示证据或复核结果不足。先核对实际状态，避免重复执行。 |
 
 `result.evidence` 中每条记录有本任务内的 ID、应用、观察时间和来自原生控件或 OCR 的字段。`completion.cited` 引用这些 ID。复核模型给出所需条数 `expected` 时，服务会按首字段规范化去重后检查引用数量。模型工作笔记和旧断点中的自由文本不能用作引用。语义和条数由模型判断，同名条目可能需要人工核对。用户交接、提前中止、旧版记录和本地指令可能没有 `completion`，始终以运行状态和原因码为准。
 
@@ -126,19 +126,19 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 
 当模型仅完成部分要求或复核发现证据不足时，服务可以在同一个 `chat` 运行中调用只读的 `replan_goal`。模型根据原始目标、当前证据和缺口选择调整策略、停止或请求用户介入。采纳新策略后，服务重新观察手机，由模型选择下一步动作，随后按原目标复核。对于指定的不同记录数量，调整计划不能降低已确定的最低要求。
 
-`run.progress` 事件的 `data.status` 可为 `planned` 或 `replanned`。可选的 `result.replans` 表示已采纳的调整次数，初次制定计划不计入。计划和次数随断点恢复，最多采纳三次调整。页面和已核实记录均未变化时，服务不会在同一轮连续重新规划。模型调用共用时间预算并计入 `modelCalls`。操作结果未明、存在待核对的写入或模型复核响应无效时，不自动追加动作。若 `replyRequested` 为真，请把问题交给用户。
+`run.progress` 事件的 `data.status` 可为 `planned` 或 `replanned`。可选的 `result.replans` 表示已采纳的调整次数，初次制定计划不计入。计划和次数随断点恢复，最多采纳三次调整。页面和已核实记录均未变化时，服务不会在同一轮连续重新规划。模型调用共用时间预算并计入 `modelCalls`。操作结果未明、存在待核对的写入或模型复核响应无效时，不自动追加动作。新任务不等待用户回复，无法自主处理时返回失败原因。
 
 轮询 `GET /api/runs/{runId}` 至终态，检查状态和 `result.answer`。上例中，调用方可以把答复解析为 JSON，在使用前校验数组、元素类型和条数。若可读的名称少于五个，模型也可能在答复中说明缺项。
 
 模型调用、执行和重试共用本轮剩余时间，最长 10 分钟。API 省略 `timeoutMs` 时使用服务默认值，初始为 5 分钟。Desktop 请求 10 分钟或服务允许的上限，取较小值。可通过 `GET /api/capabilities` 查看 `limits.defaultTimeoutMs` 和 `limits.maximumTimeoutMs`。遇到临时网络故障、模型输出不完整或页面尚未稳定时，服务会在本轮内重试。`result.modelCalls` 包含恢复和重试的调用次数。取消、权限不足或需要人工核对的操作会中止自动重试。
 
-若时间用完仍未完成，服务可返回 `needs_review` 和 `TIME_BUDGET`。从旧版采集断点继续时，模型会收到原始指令和已保存的条目作为参考。服务不会自动重放旧采集计划。
+若时间用完仍未完成，服务可返回 `failed` 和 `TIME_BUDGET`。从旧版采集断点继续时，模型会收到原始指令和已保存的条目作为参考。服务不会自动重放旧采集计划。
 
-继续暂停的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
+主动重试已结束的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
 
-仅当 `chat` 运行以 `needs_review` 和 `TIME_BUDGET` 结束，且 `result.replyRequested` 为 `false`、`result.autoContinuable` 为 `true` 时，服务才可按请求额度自动续跑。服务只在保存了可安全恢复的检查点后才返回此标记。若标记缺失、动作结果不确定、需要人工核对、运行已取消或清理失败，服务将停止自动续跑。
+仅当 `chat` 运行以 `failed` 和 `TIME_BUDGET` 结束，且 `result.replyRequested` 为 `false`、`result.autoContinuable` 为 `true` 时，服务才可按请求额度自动续跑。服务只在保存了可安全恢复的检查点后才返回此标记。若标记缺失、动作结果不确定、需要人工核对、运行已取消或清理失败，服务将停止自动续跑。
 
-服务通过 `GET /api/capabilities` 返回 `maxContinuations: 2`。提交 chat 时在 input 中设置 `maxContinuations`（默认 0）。Desktop 默认请求两轮额度。每次续跑都重新校验权限、设备、断点以及对话版本，在同一事务中保存原轮结果和下一轮任务，不会插队。每轮沿用超时、录制、模型和识图选项，重新读取页面。
+服务通过 `GET /api/capabilities` 返回 `maxContinuations: 2`。提交 chat 时在 input 中设置 `maxContinuations`（默认 2，设为 0 可禁用续跑）。SDK 的 waitRun 默认跟随续跑，传入 followContinuations: false 可只等待指定轮次。每次续跑都重新校验权限、设备、断点以及对话版本，在同一事务中保存原轮结果和下一轮任务，不会插队。每轮沿用超时、录制、模型和识图选项，重新读取页面。
 
 `result.continuedBy` 指向已受理的下一轮运行。客户端只需读取该运行，切勿重复提交。SDK 可使用 `waitRun(id, { followContinuations: true })`。向初始 ID 的取消接口发送请求时，服务会沿关联取消当前一轮。客户端断开不影响服务续跑。
 
@@ -148,7 +148,7 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 
 基于静态截图的坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)
 
-带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `needs_review`，旧预览的点击在派发前取消并返回新画面。
+带 `preview` 的单步和对话运行可以在结果的 `frame` 中返回最终采集的控件和观测标识，对应 PNG 通过该运行的截图产物下载。抖音关闭评论经核对后才返回 `commentPanelClosed` 和实际像素落点 `tapPoint`。面板仍在时返回 `failed`，旧预览的点击在派发前取消并返回新画面。
 
 提交示例使用 `Authorization: Bearer <token>`、`Content-Type: application/json` 和 `Idempotency-Key: <key>`。
 
@@ -191,24 +191,19 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 ```mermaid
 stateDiagram-v2
     [*] --> queued
-    queued --> starting
+    queued --> running
     queued --> cancelled
     queued --> failed
-    starting --> running
-    starting --> cancelling
-    starting --> failed
     running --> succeeded
-    running --> needs_review
     running --> cancelling
     running --> failed
     cancelling --> cancelled
-    cancelling --> needs_review
     cancelling --> failed
 ```
 
 1. **受理。** 在一个短 SQLite 事务内按调用主体和 `Idempotency-Key` 查询原运行，校验请求摘要和当前权限，检查对话上下文，写入运行与首个事件。相同键和请求返回原运行。相同键、不同请求返回 `409 IDEMPOTENCY_CONFLICT`。重复请求先查已有映射，再判断对话是否已更新。
 2. **调度。** 同设备的队列按受理顺序出队。`reject` 使用同一事务检查并预留即时运行名额，避免并发受理绕过 `DEVICE_BUSY`。后台出队时检查期限、权限、设备连接及可用驱动端口。排队超时以 `failed` 和 `QUEUE_TIMEOUT` 结束。跨进程锁覆盖会话创建、实际调度及关闭。运行结果未知的设备先允许采集和诊断，暂停后续写操作。
-3. **取消与超时。** 排队中的运行可直接取消。已开始的运行改为 `cancelling`，通过 `AbortSignal` 停止后续调度。主动取消通常以 `cancelled` 和 `CANCELLED` 结束。运行超时通常以 `failed` 和 `RUN_TIMEOUT` 结束。若对话已生成超时报告，服务会保留 `needs_review`、`TIME_BUDGET` 和已核实的进度。设备动作可能已经发出，须等回执和清理。回执仍无法确认时，以 `failed` 和 `ACTION_OUTCOME_UNKNOWN` 结算，保留待核对标记。客户端断开 HTTP 或 SSE 连接时，已受理运行继续执行。设备资源释放后才提交终态。
+3. **取消与超时。** 排队中的运行可直接取消。已开始的运行改为 `cancelling`，通过 `AbortSignal` 停止后续调度。主动取消通常以 `cancelled` 和 `CANCELLED` 结束。运行超时通常以 `failed` 和 `RUN_TIMEOUT` 结束。若对话已生成超时报告，服务会保留 `failed`、`TIME_BUDGET` 和已核实的进度。设备动作可能已经发出，须等回执和清理。回执仍无法确认时，以 `failed` 和 `ACTION_OUTCOME_UNKNOWN` 结算，保留待核对标记。客户端断开 HTTP 或 SSE 连接时，已受理运行继续执行。设备资源释放后才提交终态。
 4. **恢复。** 重启可继续派发未被领取、仍在有效期内的排队运行。已领取的运行以 `failed` 和 `RUN_INTERRUPTED` 结算。发现待确认动作时使用 `ACTION_OUTCOME_UNKNOWN` 并保留记录。运行中的 Agent 任务、聊天和单步动作不会自动续跑。确认接口要求核对同一设备的新观测，将处理人和结果写入审计。需要操作时由调用方发起新的运行。
 5. **关闭。** 服务先停止受理，协作取消已开始运行，等待设备会话关闭后回收自管 Appium 和转发。超出关闭期限的会话标记为待恢复。重启先清理服务能够确认拥有的遗留会话，再允许设备进入可运行状态。 [现有动作流水](../../src/devices/session.ts)
 
