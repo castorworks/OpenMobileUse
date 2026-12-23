@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { visionHelper } from '../../dist/paths.js';
+import { visionHelper } from '../dist/paths.js';
 
 if (process.platform === 'darwin') {
   execFileSync(
