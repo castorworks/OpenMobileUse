@@ -36,8 +36,10 @@ export class RunResults {
     }
   }
 
-  finish(row: RunRow, result: Result) {
-    this.data.transaction(() => this.finishInTransaction(row, result));
+  finish(row: RunRow, result: Result, after?: () => void) {
+    this.data.transaction(() => {
+      if (this.finishInTransaction(row, result) && result.result?.autoContinuable) after?.();
+    });
   }
 
   finishInTransaction(row: RunRow, outcome: Result) {

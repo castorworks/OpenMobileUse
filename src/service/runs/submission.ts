@@ -144,6 +144,9 @@ export class RunSubmission {
     }
     if (kind === 'capture' || kind === 'diagnose') return {};
     if (kind === 'chat') {
+      if (input.maxContinuations !== undefined &&
+          (typeof input.maxContinuations !== 'number' || ![0, 1, 2].includes(input.maxContinuations)))
+        throw new ServiceError(422, 'INVALID_CONTINUATION_LIMIT');
       if (typeof input.message !== 'string' || !input.message.trim() || input.message.length > 2000)
         throw new ServiceError(422, 'INVALID_MESSAGE');
       if (isRetiredInvocation(input.message)) throw new ServiceError(422, 'UNSUPPORTED_COMMAND');
@@ -187,7 +190,7 @@ export class RunSubmission {
   }
 
   async submit(request: RunRequest, principal: ServicePrincipal, idempotencyKey: string) {
-    const { data, store, devices, resources, limits, checkAuthorization, accepting, hasPending, schedule } = this.options;
+    const { data, store, devices, limits, checkAuthorization, accepting, schedule } = this.options;
     if (!accepting()) throw new ServiceError(503, 'SERVICE_UNAVAILABLE');
     checkAuthorization(principal, request);
     const checksum = digest(request);
@@ -208,57 +211,101 @@ export class RunSubmission {
       throw new ServiceError(422, 'RUN_TIMEOUT_LIMIT');
     const job = await this.prepare(request, principal, device.platform);
     // The HTTP contract validates the shape. The service repeats the checks that can change during prepare.
-    let inlineId: string | undefined;
-    const accepted = data.transaction(() => {
-      checkAuthorization(principal, request);
-      const prior = this.existingRequest(principal, idempotencyKey, checksum);
-      if (prior) return prior;
-      if (!accepting()) throw new ServiceError(503, 'SERVICE_UNAVAILABLE');
-      if (this.options.touching(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
-      if (input.livePreview !== undefined) {
-        if (kind !== 'step') throw new ServiceError(422, 'INVALID_STEP');
-        this.options.controls.check(request, principal, devices.transport(deviceId));
-      }
-      const count = Number(data.db.prepare(
-        `SELECT COUNT(*) AS n FROM service_runs WHERE deviceId = ? AND status IN ${active}`,
-      ).get(deviceId)?.n);
-      if (request.onBusy !== 'queue' && count > 0) throw new ServiceError(409, 'DEVICE_BUSY');
-      if (request.onBusy === 'queue' && count > limits.queuePerDevice)
-        throw new ServiceError(429, 'DEVICE_QUEUE_FULL');
-      if (!['capture', 'diagnose'].includes(kind) && hasPending(deviceId))
-        throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
-      const id = randomUUID();
-      const message = kind === 'chat' ? String(input.message) : undefined;
-      if (kind === 'chat' || (kind === 'step' && typeof input.conversationId === 'string')) {
-        if (!resources.beginConversation) throw new ServiceError(503, 'CONVERSATION_STORAGE_UNAVAILABLE');
-        job.conversation = resources.beginConversation(principal, request, id);
-        if (message && !job.modelProfile && continuationReply(message)) {
-          const { id, turn, dialogue } = job.conversation;
-          const last = (dialogue ?? resources.conversationDialogue?.(principal, id, turn))?.at(-1);
-          const previous = continuing(message, last?.reason) && resources.previousCheckpoint?.(principal, id, turn);
-          if (!previous || !localOperation(previous.request))
-            throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
-        }
-        if ((kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)
-          throw new ServiceError(422, 'RECORDING_FULL');
-      }
-      const queued = request.onBusy === 'queue';
-      const queueUntil = queued ? Date.now() + (request.startWithinMs ?? 0) : null;
-      if (kind === 'step' && input.recordSkill === true) inlineId = id;
-      const title = message?.trim().slice(0, 64);
-      data.db.prepare(`
-        INSERT INTO service_runs(id,owner,deviceId,kind,status,title,principal,request,job,createdAt,queueUntil,conversationId)
-        VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?)
-      `).run(id, principal.subject, deviceId, kind, title ?? null, JSON.stringify(principal),
-        JSON.stringify(inlineId ? { ...request, input: { recordSkill: true } } : request),
-        JSON.stringify(job), clock(), queueUntil, job.conversation?.id ?? null);
-      data.db.prepare('INSERT INTO service_idempotency(subject,key,digest,runId) VALUES(?,?,?,?)')
-        .run(principal.subject, idempotencyKey, checksum, id);
-      store.event(id, 'run.status', { status: 'queued' });
-      return store.summary(store.runRow(id));
-    });
-    if (inlineId) store.manualInputs.set(inlineId, input);
+    const { run: accepted, created } = data.transaction(() => this.enqueue(request, principal, job, idempotencyKey, checksum));
+    if (created && kind === 'step' && input.recordSkill === true) store.manualInputs.set(accepted.id, input);
     setImmediate(schedule);
     return accepted;
+  }
+
+  // Called synchronously after publishing the terminal turn in the SAME transaction.
+  // Only the scheduler can see the child after both the link and job commit.
+  continueChat(id: string, request: RunRequest, principal: ServicePrincipal, job: Job) {
+    const remaining = request.input.maxContinuations;
+    if (request.kind !== 'chat' || typeof remaining !== 'number' || ![1, 2].includes(remaining) ||
+        !job.conversation || !job.modelProfile) return;
+    const { data, store, resources, devices } = this.options;
+    const row = store.runRow(id);
+    if (row.status !== 'needs_review' || row.reason !== 'TIME_BUDGET' || row.cancelRequestedAt ||
+        row.cleanupError || !row.result) return;
+    const receipt = JSON.parse(row.result);
+    const { id: conversationId, turn } = job.conversation;
+    if (!receipt.autoContinuable || receipt.replyRequested !== false || receipt.turn !== turn ||
+        receipt.conversationId !== conversationId) return;
+    data.db.exec('SAVEPOINT continue_chat');
+    try {
+      const conversationETag = resources.continuationTag?.(principal, conversationId, turn);
+      const state = resources.previousCheckpoint?.(principal, conversationId, turn + 1);
+      if (!conversationETag || !state || state.review || !state.request || localOperation(state.request))
+        throw Error('RESUME_REVIEW_REQUIRED');
+      const device = devices.getDevice(row.deviceId);
+      if (device.state !== 'available' || device.needsReview) throw Error('DEVICE_UNAVAILABLE');
+      const next: RunRequest = {
+        deviceId: row.deviceId, kind: 'chat', preview: request.preview, timeoutMs: request.timeoutMs, onBusy: 'reject',
+        input: { message: /\p{Script=Han}/u.test(state.request) ? '继续' : 'Continue', conversationId, conversationETag,
+          modelProfile: job.modelProfile, useImages: request.input.useImages, record: request.input.record,
+          maxContinuations: remaining - 1 },
+      };
+      const { run: child } = this.enqueue(next, principal, { modelProfile: job.modelProfile, locatorProfile: job.locatorProfile },
+        randomUUID(), digest(next));
+      data.db.prepare("UPDATE service_runs SET result=json_set(result,'$.continuedBy',?) WHERE id=?").run(child.id, id);
+    } catch (error) {
+      // Never lose the completed turn if the device is busy or the grant changed.
+      data.db.exec('ROLLBACK TO continue_chat');
+      store.event(id, 'run.progress', { name: 'continuation.skipped',
+        status: error instanceof ServiceError ? error.code : reason(error) });
+    } finally {
+      data.db.exec('RELEASE continue_chat');
+    }
+  }
+
+  private enqueue(request: RunRequest, principal: ServicePrincipal, job: Job, idempotencyKey: string, checksum: string) {
+    const { data, store, devices, resources, limits, checkAuthorization, accepting, hasPending } = this.options;
+    const { deviceId, kind, input } = request;
+    const manual = kind === 'step' && input.recordSkill === true;
+    checkAuthorization(principal, request);
+    const prior = this.existingRequest(principal, idempotencyKey, checksum);
+    if (prior) return { run: prior, created: false };
+    if (!accepting()) throw new ServiceError(503, 'SERVICE_UNAVAILABLE');
+    if (this.options.touching(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
+    if (input.livePreview !== undefined) {
+      if (kind !== 'step') throw new ServiceError(422, 'INVALID_STEP');
+      this.options.controls.check(request, principal, devices.transport(deviceId));
+    }
+    const count = Number(data.db.prepare(
+      `SELECT COUNT(*) AS n FROM service_runs WHERE deviceId = ? AND status IN ${active}`,
+    ).get(deviceId)?.n);
+    if (request.onBusy !== 'queue' && count > 0) throw new ServiceError(409, 'DEVICE_BUSY');
+    if (request.onBusy === 'queue' && count > limits.queuePerDevice)
+      throw new ServiceError(429, 'DEVICE_QUEUE_FULL');
+    if (!['capture', 'diagnose'].includes(kind) && hasPending(deviceId))
+      throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
+    const id = randomUUID();
+    const message = kind === 'chat' ? String(input.message) : undefined;
+    if (kind === 'chat' || (kind === 'step' && typeof input.conversationId === 'string')) {
+      if (!resources.beginConversation) throw new ServiceError(503, 'CONVERSATION_STORAGE_UNAVAILABLE');
+      job.conversation = resources.beginConversation(principal, request, id);
+      if (message && !job.modelProfile && continuationReply(message)) {
+        const { id, turn, dialogue } = job.conversation;
+        const last = (dialogue ?? resources.conversationDialogue?.(principal, id, turn))?.at(-1);
+        const previous = continuing(message, last?.reason) && resources.previousCheckpoint?.(principal, id, turn);
+        if (!previous || !localOperation(previous.request))
+          throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
+      }
+      if ((kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)
+        throw new ServiceError(422, 'RECORDING_FULL');
+    }
+    const queued = request.onBusy === 'queue';
+    const queueUntil = queued ? Date.now() + (request.startWithinMs ?? 0) : null;
+    const title = message?.trim().slice(0, 64);
+    data.db.prepare(`
+      INSERT INTO service_runs(id,owner,deviceId,kind,status,title,principal,request,job,createdAt,queueUntil,conversationId)
+      VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?)
+    `).run(id, principal.subject, deviceId, kind, title ?? null, JSON.stringify(principal),
+      JSON.stringify(manual ? { ...request, input: { recordSkill: true } } : request),
+      JSON.stringify(job), clock(), queueUntil, job.conversation?.id ?? null);
+    data.db.prepare('INSERT INTO service_idempotency(subject,key,digest,runId) VALUES(?,?,?,?)')
+      .run(principal.subject, idempotencyKey, checksum, id);
+    store.event(id, 'run.status', { status: 'queued' });
+    return { run: store.summary(store.runRow(id)), created: true };
   }
 }

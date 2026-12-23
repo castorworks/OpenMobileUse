@@ -97,7 +97,14 @@ export function runRoutes(data: ApiData, runs: RunService, isDraining: () => boo
     async cancelRun({ grant, parameters, send }) {
       const id = String(parameters.runId);
       requireRunAccess(data, runs, grant!, id);
-      const run = await runs.cancelRun(id);
+      // A timeout may commit its follow-up while the stop request is in flight.
+      let current = runs.getRun(id);
+      for (let count = 0; count < 2 && typeof current.result?.continuedBy === 'string'; count++) {
+        const child = current.result.continuedBy;
+        requireRunAccess(data, runs, grant!, child);
+        current = runs.getRun(child);
+      }
+      const run = await runs.cancelRun(current.id);
       send(terminal.has(run.status) ? 200 : 202, visibleRun(run, grant!));
     },
     async getRunEvents(context) {

@@ -26,6 +26,7 @@ type ConversationLink = {
 };
 export interface RunResources {
   chatGuide?(principal: ServicePrincipal, platform: Platform, query: string, ref?: GuideRef): ConversationGuide | undefined;
+  continuationTag?(principal: ServicePrincipal, id: string, turn: number): string | undefined;
   beginConversation?(principal: ServicePrincipal, request: RunRequest, runId: string): ConversationLink;
   conversationDialogue?(principal: ServicePrincipal, id: string, turn: number, contextBytes?: number):
     NonNullable<ConversationLink['dialogue']>;

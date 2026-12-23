@@ -633,7 +633,8 @@ paths:
     post:
       operationId: cancelRun
       tags: [Runs]
-      summary: "Request cancellation of a run"
+      summary: "Request cancellation of the current linked run"
+      description: Follows service-created continuedBy links and returns the targeted run.
       x-omu-permission: runs:cancel
       parameters:
       - name: runId
@@ -1258,6 +1259,7 @@ components:
         protocolVersion: {type: integer, minimum: 1}
         desktopManaged: {type: boolean}
         antiIdle: {type: boolean}
+        maxContinuations: {type: integer, minimum: 0, maximum: 2, description: Maximum automatic follow-up runs per chat request.}
         deviceMonitor: {type: boolean}
         kinds:
           type: array
@@ -1747,6 +1749,12 @@ components:
         modelProfile: {type: string, minLength: 1}
         useImages: {type: boolean, default: false}
         record: {type: boolean, default: true}
+        maxContinuations:
+          type: integer
+          minimum: 0
+          maximum: 2
+          default: 0
+          description: Additional runs the service may start from a safe timeout checkpoint. Each uses the same timeoutMs.
       additionalProperties: false
       dependentRequired:
         conversationId: [conversationETag]
@@ -2119,8 +2127,8 @@ components:
             description: >-
               Present only for a needs_review chat with reason TIME_BUDGET, replyRequested false
               and a safe checkpoint. Stop automatic continuation if this flag is absent, the run
-              was canceled, cleanup failed or an action needs review. The desktop client rechecks the latest turn and
-              may submit up to two additional runs per user request. The service does not start them.
+              was canceled, cleanup failed or an action needs review. Follow continuedBy when present. Never submit a duplicate.
+          continuedBy: {type: string, format: uuid, description: Next chat run already accepted by the service.}
           modelCalls: {type: integer, minimum: 0}
           completion: {$ref: '#/components/schemas/TaskCompletion'}
           replans: {type: integer, minimum: 0, maximum: 3, description: Accepted changes to the task plan, including resumed attempts.}

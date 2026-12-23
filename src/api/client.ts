@@ -39,6 +39,11 @@ export type RunEvent = {
   at: string;
   data: Record<string, unknown>;
 };
+export type AntiIdleSettings = {
+  enabled: boolean; canEdit: boolean; canEditGlobal: boolean;
+  devices: { id: string; mode: 'inherit' | 'on' | 'off'; status: string }[];
+};
+
 export type RunRequest = {
   deviceId: string;
   kind: RunKind;
@@ -164,6 +169,14 @@ export class ApiClient {
     }
   }
 
+  getAntiIdle(signal?: AbortSignal) {
+    return this.json<AntiIdleSettings>('/api/anti-idle', { signal });
+  }
+
+  setAntiIdle(mode: 'on' | 'off' | 'inherit', deviceId?: string, signal?: AbortSignal) {
+    return this.json<AntiIdleSettings>('/api/anti-idle', { method: 'PUT', body: { mode, deviceId }, signal });
+  }
+
   submitRun(input: RunRequest, options: { idempotencyKey?: string; signal?: AbortSignal } = {}) {
     return this.json<RunSummary>('/api/runs', {
       method: 'POST',
@@ -181,8 +194,10 @@ export class ApiClient {
     return this.json<Run>('/api/runs/' + encodeURIComponent(id) + '/cancel', { method: 'POST', signal });
   }
 
-  async waitRun(id: string, options: { signal?: AbortSignal; onRun?: (run: Run) => unknown; intervalMs?: number } = {}) {
+  async waitRun(id: string, options: { signal?: AbortSignal; onRun?: (run: Run) => unknown; intervalMs?: number; followContinuations?: boolean } = {}) {
     let retries = 0;
+    const visited = new Set([id]);
+    let parent: Run | undefined;
     for (;;) {
       let run: Run;
       try {
@@ -193,8 +208,21 @@ export class ApiClient {
         continue;
       }
       retries = 0;
+      if (parent && (run.id !== id || run.kind !== 'chat' || run.deviceId !== parent.deviceId ||
+          run.conversationId !== parent.conversationId)) throw new ApiError('API_INVALID_RESPONSE', 200);
       await options.onRun?.(run);
-      if (terminalRunStatus(run.status)) return run;
+      if (terminalRunStatus(run.status)) {
+        const next = run.result?.continuedBy;
+        if (!options.followContinuations || !next) return run;
+        if (run.kind !== 'chat' || run.status !== 'needs_review' || run.reason !== 'TIME_BUDGET' ||
+            run.result?.autoContinuable !== true || run.result.replyRequested !== false || run.cleanupError ||
+            !run.conversationId || typeof next !== 'string' || visited.has(next) || visited.size >= 3)
+          throw new ApiError('API_INVALID_RESPONSE', 200);
+        parent = run;
+        id = next;
+        visited.add(id);
+        continue;
+      }
       await sleep(options.intervalMs ?? 250, undefined, { signal: options.signal });
     }
   }

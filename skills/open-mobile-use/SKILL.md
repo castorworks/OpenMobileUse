@@ -7,6 +7,27 @@ description: Inspect or operate an authorized Android, HarmonyOS or iOS device t
 
 Use the configured `omu` CLI. From a built source checkout, substitute `node dist/cli.js` for `omu`. The device host runs `omu serve`. The CLI uses `OMU_API_TOKEN` and optionally `OMU_API_URL`. Keep credentials out of commands and responses. Desktop and an internal model are optional.
 
+## Delegate a goal
+
+Prefer one service chat for a natural-language task when the host has a configured model. Include the full goal, scope, constraints, and desired answer in one message. Use image input only with authorization. Use direct observation and actions for explicit step-level requests or a model-free host.
+
+```text
+omu devices --monitor --json
+omu anti-idle --json
+omu anti-idle --device <uuid> --mode on --json
+omu anti-idle --device <uuid> --mode inherit --json
+omu chat --device <uuid> --message "<goal>" --max-continuations 2 --detach --json
+omu runs --device <uuid> --active --json
+omu runs --id <runId> --json
+omu runs --id <runId> --wait --json
+omu runs --id <runId> --cancel --json
+omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
+```
+
+Choose the command for the requested operation. Do not execute this list as a sequence. The service keeps running after the submitting client exits. `--detach` returns the initial run `id`. Without it, chat waits for the final result. Allow up to two additional safe timeout turns with `--max-continuations 2` when the time and cost budget permits. The default is zero. Use `omu runs --json` to recover recent IDs after a disconnect. Check `result.continuedBy` or wait on the initial ID. Never submit another message while a linked run is pending. Use cancellation only when requested. Check the final answer, evidence, remaining work and any request for intervention. A manual follow-up requires the correct conversation and device.
+
+Use `devices --monitor` for a fresh status sample. Change screen settings only on request. A device override persists until changed. Use `inherit` to restore the global policy. Only omit `--device` on writes for an explicit global request. Check the returned status before claiming the display is kept awake. This does not unlock the phone.
+
 ## Observe, act, verify
 
 1. Run `omu devices --json`. Select an available authorized device by its UUID. Ask which device to use if the target is ambiguous.

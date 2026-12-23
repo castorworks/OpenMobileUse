@@ -8,6 +8,8 @@ const english = {
   commands: {
     serve: 'Start the Open Mobile Use service.',
     auth: 'Create or revoke a service access token.',
+    runs: 'Inspect, wait for or cancel a run and its service continuations.',
+    'anti-idle': 'Read settings or set the global or per-device keep-awake policy.',
     devices: 'List devices known to the service.',
     guides: 'List chat guides or import a reviewed SKILL.md.',
     doctor: 'Check whether the device can be controlled.',
@@ -62,6 +64,8 @@ const chinese: typeof english = {
   commands: {
     serve: '启动 Open Mobile Use 服务。',
     auth: '创建或撤销服务访问令牌。',
+    runs: '查询、等待或取消运行和服务自动续跑的任务。',
+    'anti-idle': '读取亮屏状态，或设置全局和单台设备的保持亮屏策略。',
     devices: '列出服务发现的设备。',
     guides: '列出对话技能，或导入已审阅的 SKILL.md。',
     doctor: '检查设备能否被控制。',
@@ -148,7 +152,10 @@ const serveUsage = 'omu serve [--host <address>] [--port <port>] [--state-dir <d
 const authUsage = `omu auth token create --subject <id> [--permissions <csv>] [--devices <csv>] [--state-dir <dir>]
 omu auth token revoke <tokenId> [--state-dir <dir>]`;
 const deviceStepUsage = stepUsage.replaceAll('<platform:id>', '<deviceId>');
-const deviceUsage = `omu devices --json
+const deviceUsage = `omu devices [--monitor] --json
+omu runs [--device <deviceId>] [--active] [--cursor <cursor>] --json
+omu runs --id <runId> [--wait|--cancel] --json
+omu anti-idle [--device <deviceId>] [--mode on|off|inherit] --json
 omu guides [--import SKILL.md] --json
 omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
@@ -157,7 +164,7 @@ omu observe --device <deviceId> [--format compact|json] [--json]
 omu act <step> --device <deviceId> --observation <observationId> [step options] [--json]
 omu act tap --device <deviceId> --observation <observationId> --ref <ref>
 omu act input --device <deviceId> --observation <observationId> --ref <ref> --stdin
-omu chat --device <deviceId> --message <request> [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
+omu chat --device <deviceId> --message <request> [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 
 export function cliHelp(messages: CliMessages) {

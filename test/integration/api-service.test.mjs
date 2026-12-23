@@ -257,6 +257,146 @@ test('device monitoring reads only authorized idle screens and does not wait for
   assert.equal((await get(path + '&refresh=true')).items[0].state, 'offline');
 });
 
+test('standalone CLI controls screen policy, monitors devices and follows a detached chat', async t => {
+  const { url, device, drivers, actions } = await setup(t);
+  const cli = async (...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['dist/cli.js', ...args, '--json'], {
+      env: { ...process.env, OMU_API_URL: url, OMU_API_TOKEN: secret }, timeout: 15000,
+    });
+    return JSON.parse(stdout);
+  };
+  assert.equal((await cli('anti-idle', '--device', device.id, '--mode', 'off')).devices[0].mode, 'off');
+  assert.equal((await cli('anti-idle', '--device', device.id, '--mode', 'inherit')).devices[0].mode, 'inherit');
+  assert.equal((await cli('devices', '--monitor')).devices[0].id, device.id);
+  const open = drivers.open;
+  let first = true;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    if (first) {
+      session.device.snapshot = async () => { throw Error('TIME_BUDGET'); };
+      first = false;
+    }
+    return session;
+  };
+  const root = await cli('chat', '--device', device.id, '--message', 'Read settings', '--max-continuations', '1', '--detach');
+  const final = await cli('runs', '--id', root.id, '--wait');
+  assert.equal(final.status, 'succeeded');
+  assert.equal(final.result.turn, 2);
+  assert.equal((await cli('runs', '--id', root.id)).result.continuedBy, final.id);
+  assert.ok((await cli('runs', '--device', device.id)).items.some(run => run.id === root.id));
+  assert.equal((await cli('runs', '--active')).items.length, 0);
+  const reply = await cli('chat', '--device', device.id, '--message', 'Read again', '--conversation', root.conversationId);
+  assert.equal(reply.status, 'succeeded');
+  assert.deepEqual(actions, []);
+});
+
+test('cancelling the original run follows the committed link and prevents further continuations', async t => {
+  const { drivers, accepted, request, wait } = await setup(t);
+  const open = drivers.open;
+  let opens = 0;
+  const gate = Promise.withResolvers();
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    const index = ++opens;
+    session.device.snapshot = async () => {
+      if (index > 1) await gate.promise;
+      throw Error('TIME_BUDGET');
+    };
+    return session;
+  };
+  const root = await accepted('chat', { message: 'Read the page', maxContinuations: 2 });
+  try {
+    const next = (await wait(root.id)).result.continuedBy;
+    assert.ok(next);
+    const stop = await request('/api/runs/' + root.id + '/cancel', { method: 'POST' });
+    assert.equal((await stop.json()).id, next);
+    gate.resolve();
+    const child = await wait(next);
+    assert.equal(child.status, 'cancelled');
+    assert.equal(child.result?.continuedBy, undefined);
+  } finally { gate.resolve(); }
+});
+
+test('unsafe timeouts and default requests never schedule a following run', async t => {
+  const { drivers, accepted, wait } = await setup(t);
+  const open = drivers.open;
+  let opens = 0;
+  drivers.open = async (...args) => {
+    opens++;
+    const session = await open(...args);
+    session.device.snapshot = async () => { throw Error('TIME_BUDGET'); };
+    return session;
+  };
+  for (const input of [{ message: 'Read the screen' }, { message: 'Delete my draft', maxContinuations: 2 }]) {
+    const result = await wait((await accepted('chat', input)).id);
+    assert.equal(result.reason, 'TIME_BUDGET');
+    assert.equal(result.result.continuedBy, undefined);
+  }
+  assert.equal(opens, 2);
+});
+
+test('the actual service deadline resumes safely without jumping queued work', { timeout: 15000 }, async t => {
+  const { drivers, accepted, wait, actions, get } = await setup(t);
+  const open = drivers.open;
+  let delay = true;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    if (delay) {
+      delay = false;
+      session.device.snapshot = async () => {
+        await sleep(4000, undefined, { signal: args[3] });
+        throw Error('unexpected wait');
+      };
+    }
+    return session;
+  };
+  const start = () => accepted('chat', { message: 'Read settings', maxContinuations: 1 }, randomUUID(), { timeoutMs: 1000 });
+  const first = await wait((await start()).id);
+  assert.equal(first.reason, 'TIME_BUDGET');
+  assert.ok(first.result.continuedBy);
+  const child = await wait(first.result.continuedBy);
+  assert.equal(child.status, 'succeeded');
+  assert.equal(child.result.turn, 2);
+  delay = true;
+  const busy = await start();
+  const queued = await accepted('capture', {}, randomUUID(), { onBusy: 'queue', startWithinMs: 6000 });
+  const paused = await wait(busy.id);
+  assert.equal(paused.result.continuedBy, undefined);
+  const events = await get('/api/runs/' + busy.id + '/events');
+  assert.ok(events.items.some(event => event.data.name === 'continuation.skipped' && event.data.status === 'DEVICE_BUSY'));
+  assert.equal((await wait(queued.id)).status, 'succeeded');
+  assert.deepEqual(actions, []);
+});
+
+test('standalone chat schedules at most two linked safe continuations without a client', async t => {
+  const { drivers, accepted, get, wait, submit, actions, model } = await setup(t);
+  const open = drivers.open;
+  let opens = 0;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    if (++opens <= 3) session.device.snapshot = async () => { throw Error('TIME_BUDGET'); };
+    return session;
+  };
+  assert.equal((await get('/api/capabilities')).maxContinuations, 2);
+  const input = { message: 'Read current page', maxContinuations: 2, record: false };
+  assert.equal((await submit('chat', { ...input, maxContinuations: 3 })).status, 400);
+  const key = randomUUID();
+  const root = await accepted('chat', input, key);
+  const first = await wait(root.id);
+  assert.ok(first.result.continuedBy, JSON.stringify(first));
+  const second = await wait(first.result.continuedBy);
+  const third = await wait(second.result.continuedBy);
+  assert.deepEqual([first, second, third].map(r => [r.status, r.reason, r.result.turn, r.conversationId]),
+    [1, 2, 3].map(n => ['needs_review', 'TIME_BUDGET', n, root.conversationId]));
+  assert.equal(third.result.continuedBy, undefined);
+  assert.equal((await (await submit('chat', input, key)).json()).id, root.id);
+  assert.equal(opens, 3);
+  assert.deepEqual(actions, []);
+  const final = await wait((await accepted('chat', input)).id);
+  assert.equal(final.status, 'succeeded');
+  assert.equal(model.calls.length, 1);
+});
+
 test('anti-idle writes require control and cannot escape the authorized device scope', async t => {
   const { directory, get, request, device, drivers } = await setup(t);
   const path = '/api/anti-idle';

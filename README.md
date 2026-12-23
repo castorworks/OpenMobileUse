@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Control authorized phones through an independent HTTP service. An external agent can use the [Open Mobile Use Skill](skills/open-mobile-use/SKILL.md) and [CLI](docs/cli.md) to observe a screen, perform one action and verify the result without Desktop or an internal model.
+Control authorized phones through an independent HTTP service. An external agent can use the [Open Mobile Use Skill](skills/open-mobile-use/SKILL.md) and [CLI](docs/cli.md) to delegate a goal to the service agent, which plans, acts, verifies results and can resume after safe timeouts. Desktop is optional. Observation and single actions also work without a model.
 
 **Action permissions**  Chat and manual controls can tap Send, Delete, Pay and other buttons without a second confirmation in the workbench. Check the target and request carefully. Unlock the phone, sign in and enter sensitive information on the device.
 

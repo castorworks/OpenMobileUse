@@ -32,6 +32,11 @@ function commonArgs(args: string[]) {
     options: {
       device: { type: 'string' },
       guide: { type: 'string' },
+      'max-continuations': { type: 'string' },
+      monitor: { type: 'boolean' },
+      detach: { type: 'boolean' },
+      'timeout-ms': { type: 'string' },
+      conversation: { type: 'string' },
       import: { type: 'string' },
       task: { type: 'string' },
       message: { type: 'string' },
@@ -50,9 +55,10 @@ function commonArgs(args: string[]) {
 
 async function allPages<T>(api: ApiClient, path: string, firstQuery = '') {
   const items: T[] = [];
+  const monitor = firstQuery.includes('monitor=true');
   let cursor: string | undefined;
   do {
-    const query: string = cursor === undefined ? firstQuery : '?cursor=' + encodeURIComponent(cursor);
+    const query: string = cursor === undefined ? firstQuery : '?cursor=' + encodeURIComponent(cursor) + (monitor ? '&monitor=true' : '');
     const page: { items: T[]; nextCursor?: string } = await api.json(path + query);
     items.push(...page.items);
     cursor = page.nextCursor;
@@ -60,8 +66,8 @@ async function allPages<T>(api: ApiClient, path: string, firstQuery = '') {
   return items;
 }
 
-async function deviceList(api: ApiClient) {
-  const devices = await allPages<Device>(api, '/api/devices', '?refresh=true');
+async function deviceList(api: ApiClient, monitor = false) {
+  const devices = await allPages<Device>(api, '/api/devices', monitor ? '?monitor=true' : '?refresh=true');
   const { drivers } = await api.json<{ drivers: { platform: string; available: boolean }[] }>('/api/capabilities');
   return {
     devices: devices.map((device) => ({
@@ -94,6 +100,38 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   }
   const baseURL = process.env.OMU_API_URL ?? (await discoverLocalConnection())?.url;
   const api = new ApiClient({ baseURL, token: process.env.OMU_API_TOKEN ?? '' });
+  if (command === 'runs') {
+    const { values: { id, wait, cancel, device, active, cursor } } = parseArgs({ args, options: {
+      device: { type: 'string' }, active: { type: 'boolean' }, cursor: { type: 'string' },
+      id: { type: 'string' }, wait: { type: 'boolean' }, cancel: { type: 'boolean' }, json: { type: 'boolean' },
+    } });
+    if (id === undefined && !wait && !cancel) {
+      const query = new URLSearchParams();
+      if (device !== undefined) {
+        if (!uuid.test(device)) throw Error(messages.deviceRequired);
+        query.set('deviceId', device);
+      }
+      if (active) query.set('activeOnly', 'true');
+      if (cursor) query.set('cursor', cursor);
+      json(await api.json('/api/runs' + (query.size ? '?' + query : '')));
+      return;
+    }
+    if (device !== undefined || active || cursor !== undefined || !id || !uuid.test(id) || (wait && cancel)) throw Error(cliCommandHelp(messages, command));
+    json(cancel ? await api.cancelRun(id) : wait ? await api.waitRun(id, { followContinuations: true }) : await api.getRun(id));
+    return;
+  }
+  if (command === 'anti-idle') {
+    const { values: { device, mode } } = parseArgs({ args, options: {
+      device: { type: 'string' }, mode: { type: 'string' }, json: { type: 'boolean' },
+    } });
+    if (device !== undefined && !uuid.test(device)) throw Error(messages.deviceRequired);
+    if (mode !== undefined && (mode !== 'on' && mode !== 'off' && mode !== 'inherit' || mode === 'inherit' && !device))
+      throw Error(cliCommandHelp(messages, command));
+    const settings = mode === undefined ? await api.getAntiIdle() : await api.setAntiIdle(mode, device);
+    if (device) settings.devices = settings.devices.filter(row => row.id === device);
+    json(settings);
+    return;
+  }
   const act = command === 'act';
   const action = act ? args.shift() : command;
   if (act && (!action || !stepCommands.includes(action))) throw Error('INVALID_STEP');
@@ -102,6 +140,12 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     ? await readStepArguments(action, args, () => streamText(process.stdin), act)
     : undefined;
   const values = single || observe ? { device: single?.device ?? observe?.device } : commonArgs(args);
+  const timeout = values['timeout-ms'];
+  if (timeout !== undefined && (command !== 'chat' || !/^[1-9]\d{0,8}$/.test(timeout))) throw Error(messages.chatInvalidOptions);
+  const limit = values['max-continuations'];
+  if (limit !== undefined && (command !== 'chat' || !/^[012]$/.test(limit))) throw Error(messages.chatInvalidOptions);
+  if ((values.detach || values.conversation !== undefined) && command !== 'chat') throw Error(messages.chatInvalidOptions);
+  if (values.monitor && command !== 'devices') throw Error(cliHelp(messages));
   if (values.repeat !== undefined && command !== 'agent') throw Error(messages.repeatScope);
   if (values.import !== undefined && command !== 'guides') throw Error(messages.invalidGuide);
   let guideRef;
@@ -126,7 +170,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     return;
   }
   if (command === 'devices') {
-    json(await deviceList(api));
+    json(await deviceList(api, values.monitor));
     return;
   }
   const deviceId = values.device;
@@ -178,7 +222,22 @@ async function main([command, ...args]: string[], locale: CliLocale) {
       });
       if (existing) throw Error(messages.recordingExists);
     }
-    request = { deviceId, kind: 'chat', input: { message, modelProfile, useImages: !!values.vision, guideRef } };
+    if (values.detach && output) throw Error(messages.chatInvalidOptions);
+    const conversationId = values.conversation;
+    let conversationETag: string | undefined;
+    if (conversationId !== undefined) {
+      if (!uuid.test(conversationId)) throw Error(messages.chatInvalidOptions);
+      const response = await api.request('/api/conversations/' + conversationId);
+      conversationETag = response.headers.get('etag') ?? undefined;
+      const current = await response.json() as { deviceId: string };
+      if (!conversationETag || current.deviceId !== deviceId) throw new ApiError('CONVERSATION_DEVICE_MISMATCH', 409);
+    }
+    request = { deviceId, kind: 'chat', timeoutMs: timeout ? Number(timeout) : undefined, input: { message, modelProfile, useImages: !!values.vision, guideRef,
+      conversationId, conversationETag, maxContinuations: limit === undefined ? undefined : Number(limit) } };
+    if (values.detach) {
+      json(await api.submitRun(request));
+      return;
+    }
   } else if (command === 'agent') {
     const task = values.task;
     if (!task) throw Error(messages.agentTaskRequired);
@@ -191,11 +250,12 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     throw Error(cliHelp(messages));
   }
 
-  const { run, cancelError } = await runAndWait(api, request);
+  const { run, cancelError, runIds } = await runAndWait(api, request);
   const { kind, ...result }: Record<string, unknown> = run.result ?? {};
   const report = {
     ...result,
     runId: run.id,
+    ...(runIds.length > 1 && { runIds }),
     deviceId,
     status: run.status,
     started: run.startedAt,
@@ -232,7 +292,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
         if (typeof conversationId !== 'string' || !uuid.test(conversationId) ||
             typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 1)
           throw new ApiError('API_INVALID_RESPONSE', 200);
-        // CLI chat creates a new conversation. Stop at this turn even if a
+        // Stop at this turn even if a
         // different client has since continued it on the same account.
         const source = await api.json('/api/conversations/' + conversationId + '/recording?throughTurn=' + turn);
         const { requestGuideDraft } = await import('../guides/client.js');
@@ -248,7 +308,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     let events: Awaited<ReturnType<typeof progressEvents>> = [];
     let eventsError: string | undefined;
     try {
-      events = await progressEvents(api, run.id);
+      for (const id of runIds) events.push(...await progressEvents(api, id));
     } catch (error) {
       eventsError = error instanceof ApiError ? error.code : 'API_INVALID_RESPONSE';
     }
@@ -287,7 +347,7 @@ export async function runCli() {
     const options = readCliLanguage(process.argv.slice(2), locale);
     locale = options.locale;
     jsonOutput = options.args.includes('--json');
-    agentCommand = ['observe', 'act'].includes(options.args[0]);
+    agentCommand = ['observe', 'act', 'runs', 'anti-idle'].includes(options.args[0]);
     await main(options.args, locale);
   } catch (error) {
     if (error instanceof ApiError) {

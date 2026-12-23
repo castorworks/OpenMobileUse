@@ -104,6 +104,10 @@ export async function createApiServer(options: ApiServerOptions) {
       chatGuide(principal, platform, query, ref) {
         return guides.forChat(grantFor(principal), platform, query, ref);
       },
+      continuationTag(principal, id, turn) {
+        const { summary, etag } = data.getConversation(grantFor(principal), id);
+        if (summary.lastTurn === turn && !summary.activeRunId) return etag;
+      },
       beginConversation(principal, request, runId) {
         return data.beginConversation(grantFor(principal), request, runs.getDevice(request.deviceId), runId);
       },

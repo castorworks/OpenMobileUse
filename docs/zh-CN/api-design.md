@@ -136,9 +136,11 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 
 继续暂停的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
 
-仅当 `chat` 运行以 `needs_review` 和 `TIME_BUDGET` 结束，且 `result.replyRequested` 为 `false`、`result.autoContinuable` 为 `true` 时，客户端才可以自动续跑。服务只在保存了可安全恢复的检查点后才返回此标记。若标记缺失、动作结果不确定、需要人工核对、运行已取消或清理失败，客户端必须停止自动续跑。
+仅当 `chat` 运行以 `needs_review` 和 `TIME_BUDGET` 结束，且 `result.replyRequested` 为 `false`、`result.autoContinuable` 为 `true` 时，服务才可按请求额度自动续跑。服务只在保存了可安全恢复的检查点后才返回此标记。若标记缺失、动作结果不确定、需要人工核对、运行已取消或清理失败，服务将停止自动续跑。
 
-用户在桌面端每发起一次请求，工作台最多自动续跑两轮。每轮提交前，工作台都会确认设备和对话未变、上一轮仍是该对话的最新轮次，且该对话中没有其他任务正在执行。查看历史记录不会触发续跑。直接调用 API 时，客户端需自行提交新的运行。
+服务通过 `GET /api/capabilities` 返回 `maxContinuations: 2`。提交 chat 时在 input 中设置 `maxContinuations`（默认 0）。Desktop 默认请求两轮额度。每次续跑都重新校验权限、设备、断点以及对话版本，在同一事务中保存原轮结果和下一轮任务，不会插队。每轮沿用超时、录制、模型和识图选项，重新读取页面。
+
+`result.continuedBy` 指向已受理的下一轮运行。客户端只需读取该运行，切勿重复提交。SDK 可使用 `waitRun(id, { followContinuations: true })`。向初始 ID 的取消接口发送请求时，服务会沿关联取消当前一轮。客户端断开不影响服务续跑。
 
 `stable` 表示截图前后两次观察通过了稳定性检查。鸿蒙桌面的时钟图标会随时间更新。比较时，服务忽略图标内部不可交互的指针图层转动，仍检查图标本身的位置和其他控件。返回的控件边界和动作执行前的目标校验都使用原始坐标。
 

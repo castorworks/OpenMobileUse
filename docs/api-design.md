@@ -136,9 +136,11 @@ If the turn runs out of time, the service can return `needs_review` with reason 
 
 To continue a paused chat, submit a new `chat` run with the same `conversationId`, a fresh `conversationETag` and `message: "Continue"`. The service reloads eligible progress across intervening manual steps. If the previous action needs review, inspect the phone and explicitly describe the remaining work. See [goals and handover](architecture.md#goals-permissions-and-handover).
 
-Only continue automatically when a `chat` run ends with `needs_review`, reason `TIME_BUDGET`, `result.replyRequested: false` and `result.autoContinuable: true`. The service sets this flag only after saving a safe checkpoint. Stop if the flag is absent, an action has an uncertain outcome, human review is needed, the run was canceled or cleanup failed.
+The service may continue automatically only when a `chat` run ends with `needs_review`, reason `TIME_BUDGET`, `result.replyRequested: false` and `result.autoContinuable: true`. The service sets this flag only after saving a safe checkpoint. Stop if the flag is absent, an action has an uncertain outcome, human review is needed, the run was canceled or cleanup failed.
 
-The desktop client may submit up to two additional runs per user request. Before each submission it verifies that the same device and conversation still have this run as the latest turn and no run is active in the conversation. Opening history never starts a continuation. The API service leaves submission to the client.
+Check `GET /api/capabilities` for `maxContinuations: 2`. Set `input.maxContinuations` on a chat request to authorize up to two further runs. The API defaults to zero. Desktop requests two. The service checks current grants, device availability, checkpoint and conversation revision. It commits the completed turn and the next job atomically, without jumping an existing queue. Each turn inherits the timeout, recording, model and image settings and observes the screen again.
+
+Follow `result.continuedBy` to the accepted child. Never post a duplicate. SDK callers can use `waitRun(id, { followContinuations: true })`. Cancel the root to stop the current linked run. Disconnecting a client does not cancel the task.
 
 `stable` indicates that the observations before and after the screenshot passed the stability check. On the HarmonyOS home screen, the comparison ignores rotating, noninteractive hands inside the clock icon. It still checks the icon's position and other controls. Returned bounds and pre-dispatch target checks use the original coordinates.
 

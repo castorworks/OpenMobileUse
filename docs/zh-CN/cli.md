@@ -4,6 +4,27 @@
 
 CLI 通过 Open Mobile Use 服务发现设备、管理技能、执行对话、单步操作和 Agent 任务，结果以 JSON 输出。`node dist/cli.js --help` 列出所有命令，`node dist/cli.js <命令> --help` 显示该命令的用法。
 
+## 独立服务运行与亮屏
+
+下面是独立命令示例。用实际 ID 替换占位符。只有要停止任务时才执行取消命令。
+
+```text
+omu devices --monitor --json
+omu anti-idle --json
+omu anti-idle --device <uuid> --mode on --json
+omu anti-idle --device <uuid> --mode inherit --json
+omu chat --device <uuid> --message "<goal>" --max-continuations 2 --detach --json
+omu runs --device <uuid> --active --json
+omu runs --id <runId> --json
+omu runs --id <runId> --wait --json
+omu runs --id <runId> --cancel --json
+omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
+```
+
+`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 0。每轮有独立的时间预算和模型用量。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
+
+`devices --monitor` 读取一次设备状态。亮屏设置保存在服务端，支持 Android 和鸿蒙。单机 `on` 或 `off` 优先于全局，`inherit` 恢复跟随。仅设置全局时省略设备 ID，需具备全部设备权限。已熄屏的设备不会被自动解锁。
+
 ## 界面语言
 
 CLI 的帮助、参数错误和诊断建议支持英文和简体中文。用 `--lang en` 或 `--lang zh-CN` 指定当前命令的语言。未指定时使用 `OMU_LANG`，再根据系统区域设置选择，默认回退到英文。

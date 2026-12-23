@@ -30,9 +30,18 @@ export async function runAndWait(api: ApiClient, request: RunRequest) {
     });
     runId = accepted.id;
     if (interrupted && !terminalRunStatus(accepted.status)) cancel();
-    const run = await api.waitRun(runId);
+    const runIds = [runId];
+    const run = await api.waitRun(runId, {
+      followContinuations: request.kind === 'chat',
+      onRun(current) {
+        if (current.id !== runId) {
+          runId = current.id;
+          runIds.push(runId);
+        }
+      },
+    });
     await cancellation;
-    return { run, cancelError };
+    return { run, cancelError, runIds };
   } catch (error) {
     if (runId && error instanceof ApiError) Object.assign(error, { runId });
     throw error;

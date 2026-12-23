@@ -4,6 +4,27 @@ English · [简体中文](zh-CN/cli.md)
 
 The CLI connects to the Open Mobile Use service to discover devices, manage skills, send chat requests, perform single-step actions, and run Agent tasks. Results are returned as JSON. Run `node dist/cli.js --help` for the full command list or `node dist/cli.js <command> --help` for a specific command.
 
+## Standalone tasks and screen policy
+
+Select one command and replace the placeholders. Use cancellation only to stop a task.
+
+```text
+omu devices --monitor --json
+omu anti-idle --json
+omu anti-idle --device <uuid> --mode on --json
+omu anti-idle --device <uuid> --mode inherit --json
+omu chat --device <uuid> --message "<goal>" --max-continuations 2 --detach --json
+omu runs --device <uuid> --active --json
+omu runs --id <runId> --json
+omu runs --id <runId> --wait --json
+omu runs --id <runId> --cancel --json
+omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
+```
+
+Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0 (default), 1 or 2. Each safe follow-up has its own time and model budget. Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
+
+Monitoring samples device status once. The service persists Android and HarmonyOS screen policies. A device override takes precedence until reset to `inherit`. Omit the device only to set a global default with all-device access. Keeping a display awake does not unlock the device.
+
 ## Interface Language
 
 The CLI supports English and Simplified Chinese for help, argument errors, and diagnostic hints. Use `--lang en` or `--lang zh-CN` to select a language for the current command. Without a flag, the CLI checks `OMU_LANG` and the system locale, with English as the fallback.

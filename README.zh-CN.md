@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-通过独立 HTTP 服务操作已授权的手机。外部 Agent 可使用 [Open Mobile Use Skill](skills/open-mobile-use/SKILL.md) 和 [CLI](docs/zh-CN/cli.md) 观察页面、执行单步动作并验证结果。无需启动 Desktop 或配置内置模型。
+通过独立 HTTP 服务操作已授权的手机。外部 Agent 可使用 [Open Mobile Use Skill](skills/open-mobile-use/SKILL.md) 和 [CLI](docs/zh-CN/cli.md) 直接提交自然语言任务，服务端智能体负责规划、执行、核验和安全续跑。无需启动 Desktop。未配置模型时也可观察页面、执行单步动作并核验结果。
 
 **操作权限**　对话和手动操作可以直接点击发送、删除、付款等按钮，无需在工作台二次确认。请仔细核对操作对象和请求。设备解锁、登录验证和敏感输入仍需在手机上处理。
 

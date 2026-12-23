@@ -188,6 +188,7 @@ export class RunService {
     return {
       ...serviceVersion,
       antiIdle: true,
+      maxContinuations: 2,
       deviceMonitor: true,
       kinds: [...kinds],
       drivers: this.devices.statuses(),
@@ -366,7 +367,9 @@ export class RunService {
     if (signal.aborted && !timedOutChat && !previewTimeout && result.reason !== 'ACTION_OUTCOME_UNKNOWN') {
       result = { ...result, ...failed(signal, result.reason), cleanupError: result.cleanupError };
     }
-    if (!terminal(this.store.head(row.id).status)) this.results.finish(row, result);
+    if (!terminal(this.store.head(row.id).status)) {
+      this.results.finish(row, result, () => this.submissions.continueChat(row.id, request, principal, job));
+    }
   }
 
   private offlineDiagnosis(row: RunRow, target: Target): Result {

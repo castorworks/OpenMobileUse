@@ -210,8 +210,9 @@ export class RunStore {
       const when = cause === 'CANCELLED' ? clock() : null;
       const changed = this.db.prepare(`
         UPDATE service_runs SET status='cancelling',cancelRequestedAt=?
-        WHERE id=? AND status IN ('starting','running')
-      `).run(when, id).changes;
+        WHERE id=? AND (status IN ('starting','running') OR
+          (status='cancelling' AND cancelRequestedAt IS NULL AND ? IS NOT NULL))
+      `).run(when, id, when).changes;
       if (changed) {
         this.event(id, 'run.status', { status: 'cancelling', reason: when ? undefined : cause });
       } else if (onQueued && when && this.db.prepare(`
