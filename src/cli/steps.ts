@@ -32,15 +32,16 @@ const cliArgumentNames: Partial<Record<string, StepArgument>> = {
   'card-y': 'cardY',
 };
 
-export async function readStepArguments(kind: string, args: string[], stdin: () => Promise<string>) {
+export async function readStepArguments(kind: string, args: string[], stdin: () => Promise<string>, act = false) {
   const str = { type: 'string' } as const,
     flag = { type: 'boolean' } as const;
   const {
-    values: { device, stdin: useStdin, json: _json, ...values },
+    values: { device, stdin: useStdin, json: _json, ref, ...values },
   } = parseArgs({
     args,
     options: {
       device: str,
+      ref: str,
       observation: str,
       json: flag,
       id: str,
@@ -79,12 +80,16 @@ export async function readStepArguments(kind: string, args: string[], stdin: () 
     }),
   );
   checkStepArguments(kind, options);
+  if (act && !values.observation) throw Error('OBSERVATION_REQUIRED');
+  if (ref !== undefined && (!act || !/^e[1-9]\d*-[0-9a-f]{8}$/.test(ref) ||
+      !['tap', 'input'].includes(kind) || Object.keys(options).some(k => !['observation', 'text', 'replace'].includes(k))))
+    throw Error('INVALID_CONTROL_REF');
   if (!device) throw new Error('INVALID_DEVICE_OR_OBSERVATION');
   if (useStdin) {
     if (values.text !== undefined) throw new Error('SPECIFY_TEXT_OR_STDIN');
     options.text = await stdin();
   }
-  return { device, options, kind };
+  return { device, options, kind, ref };
 }
 
 export async function parseStep(kind: string, args: string[], stdin: () => Promise<string>) {

@@ -7,7 +7,7 @@
   "bin": {
     "omu": "./dist/cli.js"
   },
-  "files": ["dist/", "!dist/skill-examples/", "docs/", "examples/tasks/", "examples/benchmarks/"],
+  "files": ["dist/", "!dist/skill-examples/", "docs/", "skills/open-mobile-use/", "examples/tasks/", "examples/benchmarks/"],
   "scripts": {
     "build": "tsc --noEmitOnError && node scripts/prepare-dist.mjs",
     "test": "npm run build && node --test \"test/**/*.test.mjs\"",

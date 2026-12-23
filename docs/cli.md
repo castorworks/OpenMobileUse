@@ -52,6 +52,23 @@ node dist/cli.js doctor --device "$DEVICE" --json
 
 `doctor` checks whether the device can be controlled. [Diagnostics and recovery](#diagnostics-and-recovery)
 
+## External agent loop
+
+Install the [open-mobile-use folder](../skills/open-mobile-use/) in your agent's skill directory. For Codex, copy it to `~/.codex/skills/open-mobile-use/`. Configure the CLI environment as above. This external Skill calls the service directly through the CLI and is separate from chat guides imported with `omu guides`. No Desktop or model profile is required.
+
+Use the UUID from `devices`. Replace each placeholder with a value from the most recent response. Check the target before tapping.
+
+```sh
+node dist/cli.js devices --json
+node dist/cli.js observe --device <uuid> --json
+node dist/cli.js act tap --device <uuid> --observation <observationId> --ref <ref> --json
+node dist/cli.js observe --device <uuid> --json
+```
+
+The default `--format compact` returns JSON with `elements`. Use `--format json` for full `controls` and bounds. Neither downloads screenshots. Only act on stable, unblocked observations. A ref identifies a unique enabled control, and does not guarantee the app will respond. For an editable target use `act input` with the same flags and pipe the intended text via `--stdin`. Other single-step commands also work after `act` with a required `--observation`.
+
+For HTTP clients, submit `kind: "capture"` with `input: {"includeRefs":true}` to `POST /api/runs`. Read the completed run's `result.observationId` and `result.controls[].ref`. Submit `kind: "step"` with `input: {"observationId":"<id>","step":{"action":"tap","ref":"<ref>"}}` for the same device. On `STALE_OBSERVATION` or `INVALID_CONTROL_REF`, observe and reassess. If dispatch is uncertain, check the outcome before any further action.
+
 ## Single-Step Commands
 
 Single-step commands control the foreground app directly and run without a model.

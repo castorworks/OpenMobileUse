@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Operate authorized phones using natural language. The model observes the current screen, chooses one action and checks the result. Teach it a [skill](docs/desktop.md#skill-studio) by demonstrating a task and reviewing the resulting `SKILL.md`.
+Control authorized phones through an independent HTTP service. An external agent can use the [Open Mobile Use Skill](skills/open-mobile-use/SKILL.md) and [CLI](docs/cli.md) to observe a screen, perform one action and verify the result without Desktop or an internal model.
 
 **Action permissions**  Chat and manual controls can tap Send, Delete, Pay and other buttons without a second confirmation in the workbench. Check the target and request carefully. Unlock the phone, sign in and enter sensitive information on the device.
 

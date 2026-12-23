@@ -13,7 +13,7 @@ import { active, clock, kinds, ServiceError, type RunData, type RunStore } from 
 import { servicePlatforms } from '../devices/drivers.js';
 import type { DeviceRegistry } from '../devices/registry.js';
 import type { LiveControls } from '../devices/live-controls.js';
-import { requireObservation } from './capture.js';
+import { requireObservation, resolveControlRef } from './capture.js';
 import type { Job, ModelProfile, RunLimits, RunRequest, RunResources, ServicePrincipal } from './contracts.js';
 
 function canonical(value: unknown): string {
@@ -193,6 +193,11 @@ export class RunSubmission {
     const checksum = digest(request);
     const replay = this.existingRequest(principal, idempotencyKey, checksum);
     if (replay) return replay;
+    // Hash the caller's request first so retries still work after observation expiry.
+    if (request.kind === 'step' && object(request.input.step) && request.input.step.ref !== undefined) {
+      const step = resolveControlRef(data.db, request.deviceId, request.input.observationId, request.input.step);
+      request = { ...request, input: { ...request.input, step } };
+    }
     const { deviceId, kind, input } = request;
     const device = devices.getDevice(deviceId);
     if (kind !== 'diagnose' && device.state !== 'available')

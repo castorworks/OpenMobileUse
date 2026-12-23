@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-用自然语言操作已授权的手机。模型根据当前界面决定下一步，再观察结果。演示一次任务，审阅模型提炼的 `SKILL.md`，即可保存为[技能](docs/zh-CN/desktop.md#技能制作)，供后续对话参考。
+通过独立 HTTP 服务操作已授权的手机。外部 Agent 可使用 [Open Mobile Use Skill](skills/open-mobile-use/SKILL.md) 和 [CLI](docs/zh-CN/cli.md) 观察页面、执行单步动作并验证结果。无需启动 Desktop 或配置内置模型。
 
 **操作权限**　对话和手动操作可以直接点击发送、删除、付款等按钮，无需在工作台二次确认。请仔细核对操作对象和请求。设备解锁、登录验证和敏感输入仍需在手机上处理。
 

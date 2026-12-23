@@ -11,6 +11,33 @@ import type { LiveRun } from './contracts.js';
 
 type SavedObservation = { deviceId: string; at: number; expires: number; before: string; view: string };
 
+function controlRef(token: string, index: number) {
+  return 'e' + (index + 1) + '-' + token.slice(0, 8);
+}
+
+function referenceSelector(view: View, node: View['controls'][number]) {
+  // Input steps cannot use card-relative selectors.
+  if (node.enabled && !node.secret) return uniqueSelector(view, node, !node.editable);
+}
+
+export function resolveControlRef(db: RunData['db'], deviceId: string, token: unknown, step: Record<string, unknown>) {
+  if (typeof token !== 'string' || typeof step.ref !== 'string' ||
+      (step.action !== 'tap' && step.action !== 'input') ||
+      Object.keys(step).some(k => !['action', 'ref'].includes(k) &&
+        !(step.action === 'input' && (k === 'text' || k === 'replace'))))
+    throw new ServiceError(422, 'INVALID_STEP');
+  const saved = requireObservation(db, token, deviceId);
+  const view: View & { blockedReason?: string } = JSON.parse(saved.view);
+  const index = Number(step.ref.slice(1).split('-')[0]) - 1;
+  const node = view.controls[index];
+  if (!node || step.ref !== controlRef(token, index) || view.blockedReason ||
+      (step.action === 'input' && !node.editable)) throw new ServiceError(422, 'INVALID_CONTROL_REF');
+  const selector = referenceSelector(view, node);
+  if (!selector) throw new ServiceError(422, 'INVALID_CONTROL_REF');
+  const { ref, ...args } = step;
+  return { ...args, ...selector };
+}
+
 const minimumPreviewMs = 500;
 const intermediatePreviewMs = 1_500;
 const finalPreviewMs = 5_000;
@@ -140,9 +167,12 @@ export class RunCaptures {
       await this.artifacts.save(row.id, 'layout', xml ? 'application/xml' : 'application/json',
         xml ? layout : JSON.stringify(layout ?? null), { observedAt: metadata.observedAt });
     }
-    const controls = view.controls.map((control) => {
+    const refToken = request.input.includeRefs === true && !blockedReason ? token : undefined;
+    const controls = view.controls.map((control, index) => {
+      const target = refToken ? referenceSelector(view, control) : undefined;
       const selector = control.card && !control.secret ? uniqueSelector(view, control) : undefined;
       return {
+        ref: target && refToken ? controlRef(refToken, index) : undefined,
         id: control.secret ? undefined : control.id, role: control.role,
         labels: control.secret ? [] : control.labels, bounds: control.bounds,
         enabled: control.enabled, editable: control.editable && !control.secret,

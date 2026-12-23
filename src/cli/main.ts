@@ -11,6 +11,7 @@ import { discoverLocalConnection } from '../service/local-connection.js';
 import { readStepArguments } from './steps.js';
 import { saveCapture, uuid } from './artifacts.js';
 import { progressEvents, runAndWait } from './runs.js';
+import { compactObservation, observeArgs } from './observe.js';
 
 const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor', 'switchApp', 'dismissKeyboard',
   'longPress', 'doubleTap', 'drag', 'placeCursor', 'editMenu'];
@@ -93,10 +94,14 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   }
   const baseURL = process.env.OMU_API_URL ?? (await discoverLocalConnection())?.url;
   const api = new ApiClient({ baseURL, token: process.env.OMU_API_TOKEN ?? '' });
-  const single = stepCommands.includes(command)
-    ? await readStepArguments(command, args, () => streamText(process.stdin))
+  const act = command === 'act';
+  const action = act ? args.shift() : command;
+  if (act && (!action || !stepCommands.includes(action))) throw Error('INVALID_STEP');
+  const observe = command === 'observe' ? observeArgs(args) : undefined;
+  const single = action && stepCommands.includes(action)
+    ? await readStepArguments(action, args, () => streamText(process.stdin), act)
     : undefined;
-  const values = single ? { device: single.device } : commonArgs(args);
+  const values = single || observe ? { device: single?.device ?? observe?.device } : commonArgs(args);
   if (values.repeat !== undefined && command !== 'agent') throw Error(messages.repeatScope);
   if (values.import !== undefined && command !== 'guides') throw Error(messages.invalidGuide);
   let guideRef;
@@ -150,9 +155,11 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     const observationId = typeof observation === 'string' ? observation : undefined;
     if (observationId !== undefined && (!observationId || observationId.length > 200))
       throw Error('INVALID_DEVICE_OR_OBSERVATION');
-    if ((['swipe', 'drag', 'editMenu'].includes(command) || 'x' in args || 'y' in args) && !observationId)
+    if ((['swipe', 'drag', 'editMenu'].includes(single.kind) || 'x' in args || 'y' in args) && !observationId)
       throw Error(messages.coordinateObservationRequired);
-    request = { deviceId, kind: 'step', input: { step: { action: command, ...args }, observationId } };
+    request = { deviceId, kind: 'step', input: { step: { action: single.kind, ...args, ref: single.ref }, observationId } };
+  } else if (observe) {
+    request = { deviceId, kind: 'capture', input: { includeRefs: true } };
   } else if (command === 'prepare') {
     request = { deviceId, kind: 'step', input: { step: { action: 'ensureDeviceReady' } } };
   } else if (command === 'doctor') {
@@ -247,6 +254,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     }
     json({ ...report, stepCount: result.confirmedStepCount, events, eventsError, guideFile, guideError });
     succeeded &&= !guideError;
+  } else if (observe && succeeded && observe.format === 'compact') {
+    console.log(JSON.stringify(compactObservation(report)));
   } else if (command === 'inspect' && succeeded) {
     const metadata = { ...report, controlsChangedDuringCapture: result.stable === false };
     try {
@@ -273,10 +282,12 @@ async function main([command, ...args]: string[], locale: CliLocale) {
 export async function runCli() {
   let locale = defaultCliLocale(process.env);
   let jsonOutput = false;
+  let agentCommand = false;
   try {
     const options = readCliLanguage(process.argv.slice(2), locale);
     locale = options.locale;
     jsonOutput = options.args.includes('--json');
+    agentCommand = ['observe', 'act'].includes(options.args[0]);
     await main(options.args, locale);
   } catch (error) {
     if (error instanceof ApiError) {
@@ -286,7 +297,10 @@ export async function runCli() {
       process.exitCode = [400, 413, 415, 422].includes(error.status) ||
         ['API_INVALID_URL', 'API_TOKEN_REQUIRED', 'API_TOKEN_INVALID'].includes(error.code) ? 2 : 1;
     } else {
-      console.error(cliErrorMessage(error, locale));
+      if (agentCommand && jsonOutput) {
+        const code = (error as NodeJS.ErrnoException)?.code ?? (error as Error)?.message;
+        json({ status: 'failed', error: /^[A-Z][A-Z0-9_]+$/.test(code) ? code : 'INVALID_ARGUMENT' });
+      } else console.error(cliErrorMessage(error, locale));
       process.exitCode = 2;
     }
   }

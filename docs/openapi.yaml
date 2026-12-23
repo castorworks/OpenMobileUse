@@ -1534,6 +1534,7 @@ components:
     CaptureInput:
       type: object
       properties:
+        includeRefs: {type: boolean, default: false, description: Request native control references for use with this capture's observationId.}
         includeLayout: {type: boolean, default: false}
         reconcilePendingActions:
           type: boolean
@@ -1554,6 +1555,20 @@ components:
           oneOf:
           - {$ref: '#/components/schemas/NativeStep'}
           - type: object
+            required: [action, ref]
+            properties:
+              action: {const: tap}
+              ref: {$ref: '#/components/schemas/ControlRef'}
+            additionalProperties: false
+          - type: object
+            required: [action, ref, text]
+            properties:
+              action: {const: input}
+              ref: {$ref: '#/components/schemas/ControlRef'}
+              text: {type: string}
+              replace: {type: boolean}
+            additionalProperties: false
+          - type: object
             required: [action]
             properties:
               action: {const: ensureDeviceReady}
@@ -1572,6 +1587,10 @@ components:
         conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
       additionalProperties: false
       allOf:
+      - if:
+          properties: {step: {required: [ref]}}
+        then:
+          required: [observationId]
       - if:
           properties:
             step:
@@ -1926,10 +1945,15 @@ components:
         observationId: {type: string, minLength: 1, maxLength: 200}
         observedAt: {type: string, format: date-time}
       additionalProperties: false
+    ControlRef:
+      type: string
+      pattern: '^e[1-9][0-9]*-[0-9a-f]{8}$'
+      description: Opaque selector for tap or editable input. Use only with the original observationId.
     Control:
       type: object
       required: [role, labels, bounds, enabled, editable, secret]
       properties:
+        ref: {$ref: '#/components/schemas/ControlRef'}
         id: {type: string}
         role: {type: string}
         labels:

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { chatArguments } from '../helpers/chat-call.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -168,8 +170,55 @@ async function setup(t, configs = { default: {} }, serverOptions = {}) {
       await sleep(20, undefined, { signal });
     }
   };
-  return { directory, get, request, device, drivers, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
+  return { url: service.url, directory, get, request, device, drivers, submit, accepted, wait, image, actions, afterTap, blockUntil, model };
 }
+
+test('external agent observes, acts and verifies through separate CLI processes without a model', async t => {
+  const { url, device, actions, submit, get, model, afterTap } = await setup(t, {});
+  const cli = async (...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath,
+      ['dist/cli.js', ...args, '--device', device.id, '--json'], {
+        env: { ...process.env, OMU_API_URL: url, OMU_API_TOKEN: secret }, timeout: 15000,
+      });
+    return JSON.parse(stdout);
+  };
+  const before = await cli('observe');
+  const { ref, labels } = before.elements[0];
+  assert.ok(ref);
+  assert.deepEqual(labels, ['Settings']);
+  assert.equal((await get('/api/runs/' + before.runId)).result.controls[0].ref, ref);
+  const observationId = before.observationId;
+  const step = { action: 'tap', ref };
+  assert.equal((await submit('step', { step })).status, 400);
+  assert.equal((await submit('step', { observationId, step: { ...step, x: 0, y: 0 } })).status, 400);
+  assert.equal((await submit('step', { observationId, step: { ...step, action: 'input', text: 'x' } })).status, 422);
+  assert.equal((await submit('step', { observationId: randomUUID(), step })).status, 409);
+  await assert.rejects(cli('act', 'tap', '--ref', ref),
+    err => err.code === 2 && JSON.parse(err.stdout).error === 'OBSERVATION_REQUIRED');
+  await assert.rejects(cli('observe', '--format', 'xml'),
+    err => err.code === 2 && JSON.parse(err.stdout).error === 'INVALID_OBSERVE_FORMAT');
+  assert.deepEqual(actions, []);
+  const tap = ['act', 'tap', '--observation', observationId, '--ref', ref];
+  assert.equal((await cli(...tap)).status, 'succeeded');
+  const after = await cli('observe', '--format', 'json');
+  assert.ok(after.controls.some(c => c.labels.includes('Done')));
+  assert.equal((await submit('step', { observationId: after.observationId, step })).status, 422);
+  await assert.rejects(cli(...tap), err => JSON.parse(err.stdout).error === 'STALE_OBSERVATION');
+  assert.deepEqual(actions, ['tap']);
+  const editor = { ...after.controls[0], role: 'android.widget.EditText', editable: true, labels: ['Search'], id: 'search' };
+  delete editor.ref;
+  afterTap.controls = [editor];
+  const field = await cli('observe');
+  assert.equal(field.elements[0].editable, true);
+  assert.equal((await cli('act', 'input', '--observation', field.observationId,
+    '--ref', field.elements[0].ref, '--text', 'example')).status, 'succeeded');
+  afterTap.controls = [{ ...editor, secret: true, labels: ['private-value'] }];
+  const blocked = await cli('observe');
+  assert.equal(blocked.blockedReason, 'SENSITIVE_OR_BLOCKED_SCREEN');
+  assert.deepEqual(blocked.elements, []);
+  assert.deepEqual(actions, ['tap', 'input']);
+  assert.deepEqual(model.calls, []);
+});
 
 test('device monitoring reads only authorized idle screens and does not wait for iOS or start sessions', async t => {
   const { directory, get, request, device, drivers } = await setup(t);

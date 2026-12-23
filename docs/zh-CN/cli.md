@@ -52,6 +52,23 @@ node dist/cli.js doctor --device "$DEVICE" --json
 
 `doctor` 检查设备能否控制，见 [诊断与恢复](#诊断与恢复)。
 
+## 外部 Agent 操作闭环
+
+把 [open-mobile-use 目录](../../skills/open-mobile-use/) 复制到外部 Agent 的技能目录。以 Codex 为例，目标路径为 `~/.codex/skills/open-mobile-use/SKILL.md`。按上文为 Agent 配置 CLI 环境。这个 Skill 通过 CLI 调用服务，无需 Desktop 或内置模型，也无需用 `omu guides` 导入。
+
+从设备列表选取已授权手机的 UUID。把每个占位符替换为最近一次响应中的实际值，点击前核对目标。
+
+```sh
+node dist/cli.js devices --json
+node dist/cli.js observe --device <uuid> --json
+node dist/cli.js act tap --device <uuid> --observation <observationId> --ref <ref> --json
+node dist/cli.js observe --device <uuid> --json
+```
+
+默认 `--format compact` 返回含 `elements` 的精简 JSON。`--format json` 返回完整 `controls` 和边界。两者都不会下载截图。仅在页面稳定、没有 `blockedReason` 时执行动作。引用表示能唯一定位到启用的控件，点击效果仍须再次观察。对可编辑控件可将 `act tap` 换为 `act input`，追加 `--stdin` 并通过标准输入传入文本。其他单步命令也可跟在 `act` 后面，均须指定 `--observation`。
+
+直接调用 HTTP 时，向 `POST /api/runs` 提交 `kind: "capture"` 和 `input: {"includeRefs":true}`。运行完成后读取 `result.observationId` 和 `result.controls[].ref`，再对同一设备提交 `kind: "step"` 和 `input: {"observationId":"<id>","step":{"action":"tap","ref":"<ref>"}}`。遇到 `STALE_OBSERVATION` 或 `INVALID_CONTROL_REF` 时重新观察和判断。动作结果不确定时先核对，避免重复操作。
+
 ## 单步操作
 
 单步命令直接操作前台界面，无需配置模型。

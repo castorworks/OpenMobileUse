@@ -12,6 +12,8 @@ const english = {
     guides: 'List chat guides or import a reviewed SKILL.md.',
     doctor: 'Check whether the device can be controlled.',
     inspect: 'Capture the device screen and controls.',
+    observe: 'Read screen controls and temporary references as JSON.',
+    act: 'Execute one step against an observation. Use tap or input with --ref.',
     chat: 'Control the device with optional guidance. Export a SKILL.md draft for review.',
     agent: 'Run an Agent task on the device.',
     tap: 'Tap a control or a point on the device screen.',
@@ -64,6 +66,8 @@ const chinese: typeof english = {
     guides: '列出对话技能，或导入已审阅的 SKILL.md。',
     doctor: '检查设备能否被控制。',
     inspect: '采集设备截图和控件信息。',
+    observe: '以 JSON 返回页面控件和临时引用。',
+    act: '对指定观察执行一个步骤。tap 和 input 支持 --ref。',
     chat: '通过自然语言控制设备，可引用技能，导出 SKILL.md 草稿。',
     agent: '在设备上执行 Agent 任务。',
     tap: '点击设备屏幕上的控件或坐标。',
@@ -149,6 +153,10 @@ omu guides [--import SKILL.md] --json
 omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
 omu inspect --device <deviceId> --output <dir> [--include-layout]
+omu observe --device <deviceId> [--format compact|json] [--json]
+omu act <step> --device <deviceId> --observation <observationId> [step options] [--json]
+omu act tap --device <deviceId> --observation <observationId> --ref <ref>
+omu act input --device <deviceId> --observation <observationId> --ref <ref> --stdin
 omu chat --device <deviceId> --message <request> [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 
@@ -177,6 +185,9 @@ export function cliCommandHelp(messages: CliMessages, command: string) {
 }
 
 const chineseErrors: Record<string, string> = {
+  OBSERVATION_REQUIRED: '请传入 observe 返回的 --observation',
+  INVALID_CONTROL_REF: '请使用同一次 observe 返回的控件引用和观察 ID',
+  INVALID_OBSERVE_FORMAT: '--format 只能是 compact 或 json',
   OPTION_NOT_SUPPORTED_FOR_STEP: '该步骤不支持传入的选项，请查看 --help',
   INVALID_DEVICE_OR_OBSERVATION: '请检查 --device 或 --observation',
   INVALID_STEP_ARGUMENT: '步骤参数无效，请查看 --help',
