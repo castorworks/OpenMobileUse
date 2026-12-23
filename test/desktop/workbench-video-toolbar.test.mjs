@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../../dist/ai/conversation/conversation.js';
@@ -156,7 +157,7 @@ async function checkToolbar(platform, byDescription = false) {
     assert.ok(actions.length <= 6);
     return { role: 'assistant', content: null, tool_calls: [{
       id: obs.observationId, type: 'function',
-      function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) },
+      function: { name, arguments: chatArguments(name, obs.observationId, args) },
     }] };
   };
   const result = await runConversation(

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import timers from 'node:timers/promises';
 import { chatClient } from '../../../dist/ai/models/chat.js';
@@ -14,7 +15,7 @@ function action(observationId, name, args) {
       {
         id: observationId,
         type: 'function',
-        function: { name, arguments: JSON.stringify({ observationId, ...args }) },
+        function: { name, arguments: chatArguments(name, observationId, args) },
       },
     ],
   });
@@ -100,7 +101,17 @@ test('a usable reply after more than three malformed responses still completes t
   assert.deepEqual(records.map(step => [step.action, step.id]), [['check', 'updated']]);
 });
 
-test('persistently unusable replies preserve findings until the deadline', async t => {
+test('a series of malformed model replies stops before exhausting the turn', async t => {
+  t.mock.method(timers, 'setTimeout', async () => {});
+  const { result, records } = await run((obs, call) => call < 8
+    ? reply('length', { content: 'partial' }) : action(obs.observationId, 'finish', { evidence: 'foreground', message: 'done' }));
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.reason, 'MODEL_REPLY_TRUNCATED');
+  assert.equal(result.modelCalls, 6);
+  assert.deepEqual(records, []);
+});
+
+test('an earlier deadline during malformed replies does not promote a swipe note to a finding', async t => {
   t.mock.method(timers, 'setTimeout', async () => {});
   const { result, events, records } = await run((obs, call) => {
     if (call === 1) return action(obs.observationId, 'swipe', { direction: 'up', note: '第一条已读。' });
@@ -112,7 +123,7 @@ test('persistently unusable replies preserve findings until the deadline', async
   });
   assert.equal(result.status, 'needs_review');
   assert.equal(result.reason, 'TIME_BUDGET');
-  assert.match(result.answer, /第一条已读/);
+  assert.doesNotMatch(result.answer, /第一条已读/);
   assert.equal(result.modelCalls, 6);
   assert.ok(events.filter(code => code === 'MODEL_REPLY_TRUNCATED').length >= 4);
   assert.deepEqual(records.map(step => step.action), ['swipe']);

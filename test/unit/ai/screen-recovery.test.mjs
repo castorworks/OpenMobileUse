@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
@@ -38,7 +39,7 @@ async function run(d, plan, { platform = 'harmony', user = 'Go back', recognize 
     const [name, args] = plan(observation, decisions.length, deadline);
     decisions.push(name);
     return { role: 'assistant', content: null, tool_calls: [{ id: 'a' + decisions.length, type: 'function',
-      function: { name, arguments: JSON.stringify({ observationId: observation.observationId, ...args }) } }] };
+      function: { name, arguments: chatArguments(name, observation.observationId, args) } }] };
   };
   const result = await runConversation(d, 'test', platform, [{ user }], decide, d.controller.signal,
     async step => records.push(step.action), (name, code) => events.push(code), () => true,
@@ -85,20 +86,19 @@ test('a lock observed during OCR discards the old image and scans again after re
   assert.deepEqual(records, ['back', 'check']);
 });
 
-test('a different app after waking rejects the old Back and an unsupported finish until the deadline', async t => {
+test('a stale Back after waking is reported and the model can ask without replaying it', async () => {
   const d = phone();
   d.restored = { ...detail, app: 'other.app' };
   const seen = [];
   const { result, events, records, states } = await run(d, (obs, i, deadline) => {
     seen.push([obs.app, obs.lastBlocker?.outcome]);
-    if (i === 2) t.mock.method(Date, 'now', () => deadline + 1);
-    if (i) return finish;
+    if (i) return ['ask_user', { message: 'The current app changed. Continue?' }];
     d.state = sleeping;
     return ['back', {}];
   });
-  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.equal(result.replyRequested, true);
   assert.deepEqual(seen, [
-    [detail.app, undefined], ['other.app', 'STALE_OBSERVATION'], ['other.app', 'STALE_OBSERVATION'],
+    [detail.app, undefined], ['other.app', 'STALE_OBSERVATION'],
   ]);
   assert.ok(events.includes('STALE_OBSERVATION'));
   assert.deepEqual(d.writes, ['wake', 'dismiss']);
@@ -111,11 +111,11 @@ test('a fresh Back decision after a stale wake sends and records just one gestur
   d.restored = { ...detail, window: 'reloaded-story' };
   const { result, decisions, records, events } = await run(d, (_, i) => {
     if (!i) d.state = sleeping;
-    return i === 0 || i === 2 ? ['back', {}] : finish;
+    return i === 0 || i === 1 ? ['back', {}] : finish;
   });
   assert.equal(result.status, 'succeeded', result.reason);
   assert.ok(events.includes('STALE_OBSERVATION'));
-  assert.deepEqual(decisions, ['back', 'finish', 'back', 'finish']);
+  assert.deepEqual(decisions, ['back', 'back', 'finish']);
   assert.deepEqual(d.writes, ['wake', 'dismiss', 'back']);
   assert.deepEqual(records, ['back', 'check']);
 });

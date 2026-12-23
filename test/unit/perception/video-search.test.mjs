@@ -110,39 +110,42 @@ test('cancellation before reading or during OCR preserves the original abort rea
   }), e => e === reason);
 });
 
-test('the graph reobserves a settling list and refuses to finish on the combined tab', async () => {
+test('a settling combined list can answer a video query from OCR without enforcing an app-specific tab', async () => {
   const all = await screenshot({ marks: [460] });
-  const videos = await screenshot();
-  const { recognize } = reader();
-  const read = async (image, size, signal) => size.height < 120
-    ? recognize(image, size, signal)
-    : [{ ...line('搜索'), x: 0.8, y: 0.08 }];
+  const title = '视频：上海网约车清退原因解读';
+  const reads = [], events = [], checks = [], states = [];
+  const read = async (_image, size) => {
+    reads.push([size.width, size.height]);
+    return [{ ...line(query), y: .08 }, { ...line('综合'), y: .13 }, line(title)];
+  };
   let seq = 0;
-  const events = [], checks = [], states = [];
   const device = {
     async snapshot() {
-      // The page changes twice during OCR, followed by a stable "All" page.
-      const version = states.length ? 'videos' : String(Math.min(3, seq++));
-      return visualView({ ...view }, version, states.length ? videos : all);
+      // Two transient stale observations precede the stable combined list.
+      return visualView({ ...view }, String(Math.min(3, seq++)), all);
     },
-    async screenshot() { return states.length ? videos : all; },
+    screenshot: assert.fail,
     perform: assert.fail,
   };
   const decide = async (messages, _tools, _deadline, count) => {
     count();
     const obs = JSON.parse(messages.at(-1).content);
-    states.push(obs.videoSearch);
-    assert.ok(states.length <= 2);
-    const args = { observationId: obs.observationId, evidence: obs.screenText[0].ref, message: '已核实视频列表' };
+    states.push(obs);
+    assert.equal(states.length, 1);
+    assert.equal(obs.videoSearch, undefined);
+    const args = { observationId: obs.observationId, evidence: obs.screenText.find(t => t.text === title).ref,
+      message: '综合页可见' + title };
     return { role: 'assistant', content: null, tool_calls: [
-      { type: 'function', id: 'call' + states.length, function: { name: 'finish', arguments: JSON.stringify(args) } },
+      { type: 'function', id: 'call1', function: { name: 'finish', arguments: JSON.stringify({ ...args, completion: 'complete' }) } },
     ] };
   };
   const result = await runConversation(device, 'android:test', 'android', [{ user: '使用微信，搜索微信视频号的「' + query + '」内容' }],
     decide, AbortSignal.timeout(8000), async step => checks.push(step), (_, status) => events.push(status),
     () => true, undefined, false, undefined, read);
   assert.equal(result.status, 'succeeded', result.reason);
-  assert.deepEqual(states, [{ query, verified: false }, { query, verified: true }]);
+  assert.equal(result.answer, '综合页可见' + title);
+  assert.equal(states.length, 1);
+  assert.ok(reads.every(([width, height]) => width === view.width && height === view.height));
   assert.equal(events.filter(code => code === 'STALE_OBSERVATION').length, 2);
-  assert.equal(checks.length, 1);
+  assert.deepEqual(checks.map(c => c.action), ['checkScreenText']);
 });

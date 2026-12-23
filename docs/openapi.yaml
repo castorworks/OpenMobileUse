@@ -1622,6 +1622,37 @@ components:
       dependentRequired:
         conversationId: [conversationETag]
         conversationETag: [conversationId]
+    TaskCompletion:
+      type: object
+      additionalProperties: false
+      required: [state, method]
+      properties:
+        state: {enum: [complete, partial, unverified]}
+        method: {enum: [direct, review], description: Direct model assessment or isolated read-only evidence review.}
+        missing: {type: string, maxLength: 500}
+        expected: {type: integer, minimum: 1}
+        cited: {type: array, uniqueItems: true, items: {type: string}}
+    SavedEvidence:
+      type: object
+      additionalProperties: false
+      required: [id, app, observedAt, fields]
+      properties:
+        id: {type: string}
+        app: {type: string}
+        observedAt: {type: string, format: date-time}
+        detailCount: {type: integer, minimum: 0, maximum: 8}
+        pageLabel: {type: string, maxLength: 80, description: Stable native heading or nearby top text. A contextual hint only.}
+        afterAction: {type: integer, minimum: 0, description: Number of dispatched agent actions before the reading.}
+        fields:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [source, value]
+            additionalProperties: false
+            properties:
+              source: {enum: [native, ocr]}
+              value: {type: string}
     CollectedItem:
       type: object
       required: [title, details, reviews]
@@ -1690,7 +1721,7 @@ components:
           type: string
           minLength: 1
           maxLength: 2000
-          description: Describe the task in natural language. For ranked title searches, the model extracts a read-only plan and the service verifies results on the device.
+          description: Describe the full task, constraints and desired answer format. The model uses the request and current screen to decide how to proceed.
         conversationId: {type: string, format: uuid}
         conversationETag: {type: string, description: "Strong entity tag from the resource response's ETag header, including the double quotes."}
         guideRef: {$ref: '#/components/schemas/GuideRef'}
@@ -2067,15 +2098,18 @@ components:
               was canceled, cleanup failed or an action needs review. The desktop client rechecks the latest turn and
               may submit up to two additional runs per user request. The service does not start them.
           modelCalls: {type: integer, minimum: 0}
+          completion: {$ref: '#/components/schemas/TaskCompletion'}
+          replans: {type: integer, minimum: 0, maximum: 3, description: Accepted changes to the task plan, including resumed attempts.}
+          evidence: {type: array, items: {$ref: '#/components/schemas/SavedEvidence'}}
           confirmedStepCount: {type: integer, minimum: 0}
           guideRef: {$ref: '#/components/schemas/GuideReceipt'}
           items:
             type: array
-            description: Verified items in collection order, present when a ranked collection is complete.
+            description: Optional items saved from screen references. Read the answer for the model's response and check it for missing information.
             items: {$ref: '#/components/schemas/CollectedItem'}
           partialItems:
             type: array
-            description: Verified contiguous prefix from an incomplete ranked collection. May be empty. Check the run status and reason before resuming.
+            description: Items saved before the turn paused. Ranks may be missing. Check the run status and reason before resuming.
             items: {$ref: '#/components/schemas/CollectedItem'}
         additionalProperties: false
       - type: object

@@ -3,6 +3,8 @@ import test from 'node:test';
 import { conversationContext } from '../../../dist/ai/conversation/context.js';
 import { conversationText } from '../../../dist/ai/conversation/i18n.js';
 import { decisionHint, replyHint } from '../../../dist/ai/conversation/prompts.js';
+import { conversationTools, locationTools } from '../../../dist/ai/conversation/tools.js';
+import { ScreenLocator } from '../../../dist/ai/conversation/locate.js';
 import { tool, decode } from '../../../dist/ai/tools/definitions.js';
 import { AgentTurn } from '../../../dist/ai/loop/turn.js';
 import { chatClient } from '../../../dist/ai/models/chat.js';
@@ -60,6 +62,100 @@ test('the latest user language selects the policy and inactive tools do not leak
   }
 });
 
+test('ordinary goals use the same decision policy across apps, queries and prior milestones', () => {
+  const screen = { ...state, visualFallback: true, visualMotion: {}, screenText: [{ ref: 'v1', text: '标题' }] };
+  const tools = [offer('finish', { evidence: ['foreground', 'v1'] }), ask];
+  const ordinary = conversationContext(screen, context, tools, []);
+  const search = conversationContext({ ...screen, videoSearch: { query: '关键词', verified: false },
+    taskProgress: { remaining: ['历史目标'] } }, {
+    ...context, dialogue: [{ user: '打开微信搜索视频号，告诉我结果' }],
+  }, tools, []);
+  assert.equal(system(ordinary), system(search));
+  assert.match(system(search), /证据充分就结束/);
+  assert.match(system(search), /用户授权/);
+  assert.doesNotMatch(system(search), /微信|历史目标|视频号|taskProgress|关键词|放大镜/);
+  assert.equal(decode(search.tools, 'finish', JSON.stringify({ observationId, evidence: 'v1' })), null);
+});
+
+test('the search form adds an explicit query tool alongside the normal controls', () => {
+  const native = { targets: new Map([['n1', { node: { labels: [], editable: true } }],
+    ['n2', { node: { labels: ['搜索'] } }]]), fields: ['n1'], tappable: ['n2'], navigation: [] };
+  const tools = conversationTools(observationId, 'android', native, { screenText: new Map(), frame: {} },
+    { capabilities: {}, form: true });
+  const names = tools.map(t => t.function.name);
+  for (const name of ['verified_search', 'tap', 'tap_visual', 'input_text', 'finish', 'finish_visual'])
+    assert.ok(names.includes(name), name);
+  const search = (query, next) =>
+    decode(tools, 'verified_search', JSON.stringify({ observationId, query, next }));
+  for (const invalid of [undefined, '', '   ', 42, 'x'.repeat(201)])
+    assert.equal(search(invalid), 'INVALID_ARGUMENTS');
+  assert.equal(search('input'), null);
+  assert.equal(search('other text'), null);
+  assert.equal(search('input', 'report'), 'INVALID_ARGUMENTS');
+});
+
+test('optional saved items preserve swipe notes and never require a collection route', () => {
+  const native = { targets: new Map([['n1', { node: { labels: ['标题'] } }]]), fields: [], tappable: ['n1'], navigation: [] };
+  const tools = conversationTools(observationId, 'android', native, { screenText: new Map() }, { capabilities: {} });
+  const prompt = conversationContext({ ...state, controls: [row('n1', '标题')] }, context, tools, []);
+  assert.doesNotMatch(system(prompt), /taskProgress|activeItem|排名|点评价/);
+  assert.match(system(prompt), /无需保存/);
+  assert.equal(decode(prompt.tools, 'swipe', JSON.stringify({ observationId, direction: 'up', note: '内容' })), null);
+  for (const name of ['save_finding', 'save_item'])
+    assert.equal(decode(prompt.tools, name, JSON.stringify({ observationId, target: 'n1' })), null);
+});
+
+test('a single gesture limits its direction and count without selecting a route or forcing the answer', () => {
+  const native = { targets: new Map(), fields: [], tappable: [], navigation: [] };
+  for (const direction of ['up', 'down', 'left', 'right']) {
+    const offer = swipeSpent => conversationTools(observationId, 'android', native, { screenText: new Map() },
+      { capabilities: {}, swipeRequest: { direction }, swipeSpent });
+    const before = offer(false);
+    assert.deepEqual(before.find(t => t.function.name === 'swipe').function.parameters.properties.direction.enum, [direction]);
+    const after = offer(true);
+    assert.ok(!after.some(t => t.function.name === 'swipe'));
+    for (const name of ['finish', 'ask_user', 'back']) assert.ok(after.some(t => t.function.name === name));
+  }
+});
+
+test('small contexts prioritize live evidence over optional save tools and keep their refs scoped', () => {
+  const controls = Array.from({ length: 100 }, (_, i) => row('n' + i, '文本' + i));
+  const native = { targets: new Map(controls.map(c => [c.ref, { node: { labels: [c.label] } }])),
+    fields: ['n1'], tappable: controls.map(c => c.ref), navigation: [] };
+  const tools = locationTools(observationId, conversationTools(observationId, 'android', native,
+    { screenText: new Map() }, {
+      form: true, capabilities: { home: true, dismissKeyboard: true, installedApps: true, screenshot: true },
+    }), 'open', true);
+  const narrow = conversationContext({ ...state, controls }, context, tools, [], 6900);
+  assert.ok(size(narrow) <= 6900 && narrow.screen.controls.length >= 6);
+  assert.ok(!narrow.tools.some(t => t.function.name.startsWith('save_')));
+  assert.ok(narrow.tools.some(t => t.function.name === 'finish'));
+  const wide = conversationContext({ ...state, controls }, context, tools, [], 12000);
+  assert.ok(size(wide) <= 12000 && wide.screen.controls.length < controls.length);
+  const visible = wide.screen.controls.map(c => c.ref);
+  const params = wide.tools.find(t => t.function.name === 'save_item').function.parameters.properties;
+  assert.deepEqual(params.target.enum, visible);
+  assert.deepEqual(params.details.items.enum, visible);
+  assert.deepEqual(params.reviews.items.enum, visible);
+  for (const reviews of [['n999'], [visible[0], visible[0]], [42], visible.slice(0, 6)])
+    assert.equal(decode(wide.tools, 'save_item', JSON.stringify({
+      observationId, target: visible[0], reviews,
+    })), 'INVALID_ARGUMENTS');
+});
+
+test('a lookup needs a model request on the same page and expires on every new observation', () => {
+  const locator = new ScreenLocator({});
+  assert.equal(locator.begin('A', 'open').description, undefined);
+  locator.request('A', '日历');
+  assert.equal(locator.begin('A', 'open').description, '日历');
+  assert.equal(locator.begin('A', 'open').description, undefined);
+  locator.request('A', '日历');
+  assert.equal(locator.begin('B', 'open').description, undefined);
+  assert.equal(locator.begin('A', 'open').description, undefined);
+  locator.request('A', '日历');
+  assert.equal(locator.begin('A', undefined).description, undefined);
+});
+
 test('compact mode retains action constraints, the verified false state, and only usable references', () => {
   const controls = Array.from({ length: 150 }, (_, i) => row('n' + i, i === 149 ? '日历' : '行' + i));
   const refs = controls.map(item => item.ref);
@@ -74,7 +170,7 @@ test('compact mode retains action constraints, the verified false state, and onl
   assert.deepEqual(result.tools[0].function.parameters.properties.evidence.enum,
     ['foreground', ...obs.controls.map(c => c.ref)]);
   assert.equal(decode(result.tools, 'tap', JSON.stringify({ observationId, target: 'n148' })), 'INVALID_ARGUMENTS');
-  for (const rule of ['observationId', '忽略', '勿重输', 'singleSwipe.readback', 'unconfirmedApp'])
+  for (const rule of ['observationId', '忽略', '勿重输', 'singleSwipe.remaining', 'unconfirmedApp'])
     assert.ok(system(result).includes(rule), rule);
   assert.doesNotMatch(system(result), /run_skill/);
 });
@@ -102,6 +198,8 @@ test('recovery distinguishes text sent from focus failure, and gives one actiona
     wrappingUp: false, unchanged: 3, tryAlternative: false, visualPoint: false });
   assert.match(hint('INPUT_NOT_VERIFIED'), /Do not type/);
   assert.match(hint('INPUT_FOCUS_UNCONFIRMED'), /No text sent/);
+  assert.match(hint('SEARCH_RESULTS_UNVERIFIED'), /was dispatched.*visible result.*Do not resubmit/);
+  assert.match(hint('SEARCH_NOT_SUBMITTED'), /no explicit submit/);
   assert.match(replyHint('MODEL_REPLY_TRUNCATED'), /short/);
   assert.match(replyHint('MODEL_INVALID_JSON'), /JSON/);
   assert.equal(replyHint(), undefined);

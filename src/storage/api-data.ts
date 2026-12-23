@@ -4,10 +4,9 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { isDeepStrictEqual } from 'node:util';
 import type { Platform } from '../devices/types.js';
 import { continuationReply, type Checkpoint } from '../ai/conversation/continuation.js';
-import { ConversationGoals } from '../ai/conversation/goals.js';
+import { isLegacyInitialCollection } from '../ai/conversation/legacy-goals.js';
 import { maxDemonstrationSteps } from '../automation/recording/step.js';
 
 export class ApiError extends Error {
@@ -363,14 +362,7 @@ export class ApiData {
   // Only a first, native Back interrupted by an ordinary lock has a receipt
   // that rules out dispatch here. Missing or expired service data is unsafe.
   private lockedBeforeBack(item: Conversation, runId: string, turn: number, state: Checkpoint) {
-    if (state.collection || item.platform === 'ios' || state.review !== true || state.lastAction !== undefined ||
-        ('attempted' in state && !isDeepStrictEqual(state.attempted, [])) || !isDeepStrictEqual(state.notes, []) || !state.goals) return false;
-    const plan = new ConversationGoals(state.request, item.platform);
-    const initial = plan.snapshot();
-    if (!plan.allowAutomaticRows || !initial?.collection || initial.remaining.length !== 2 ||
-        state.goals.collectionApp?.name !== plan.collectionAppName ||
-        !isDeepStrictEqual({ ...initial, collectionApp: undefined }, { ...state.goals, collectionApp: undefined }))
-      return false;
+    if (item.platform === 'ios' || state.review !== true || !isLegacyInitialCollection(state, item.platform)) return false;
     if (this.db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type='table'
         AND name IN ('service_runs','service_events')`).get()?.n !== 2) return false;
     const run = this.db.prepare(`

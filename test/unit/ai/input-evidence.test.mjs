@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import timers from 'node:timers/promises';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
@@ -12,6 +13,7 @@ const field = (id, value = '') => ({
 const screen = (...controls) => ({
   app: 'example.notes', window: 'main', width: 200, height: 400, rotation: 0, controls,
 });
+const readOnly = (id, label) => ({ ...field(id), editable: false, focused: false, role: 'Text', labels: [label] });
 
 async function run(ending) {
   const view = screen(field('memo'));
@@ -33,7 +35,7 @@ async function run(ending) {
     const reply = (name, args) => ({
       role: 'assistant', content: null, tool_calls: [{
         id: obs.observationId, type: 'function',
-        function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) },
+        function: { name, arguments: chatArguments(name, obs.observationId, args) },
       }],
     });
     if (!writes) return reply('input_text', { target: ref, text });
@@ -49,18 +51,70 @@ async function run(ending) {
   assert.equal(writes, 1);
   assert.equal(events[0], 'INPUT_NOT_VERIFIED');
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'TIME_BUDGET');
-  assert.equal(Date.now(), deadline);
-  assert.ok(result.modelCalls > 3);
+  assert.equal(result.reason, 'INPUT_NOT_VERIFIED');
+  assert.ok(Date.now() < deadline);
+  assert.equal(result.modelCalls, 4);
   assert.doesNotMatch(result.answer, /已填写/);
   assert.deepEqual(records, []);
 }
 
-test('a matching short preview prompts new reads until timeout, without repeating the input', async t => {
+test('a matching short preview allows bounded readback without repeating the input or claiming success', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   t.mock.method(timers, 'setTimeout', async ms => { now += ms; });
   for (const ending of ['field', 'foreground', 'plain']) await run(ending);
+});
+
+test('a confirmed search box edit creates no obligation to submit or verify results', () => {
+  const original = field('query');
+  const edit = { before: screen(original), field: original, selector: { id: 'query' }, text };
+  const after = screen(field('query', text));
+  for (const written of [true, false]) {
+    const input = new InputEvidence();
+    input.defer(edit, written);
+    assert.equal(input.pendingCount, written ? 0 : 1);
+    assert.equal(input.observe(after), false);
+    assert.equal(input.pendingSearch, undefined);
+    assert.equal(input.blocksFinish(after), false);
+    assert.deepEqual(input.settle(after, structuredClone(after)), []);
+  }
+});
+
+test('pending search edits keep separate submit guards for each app', () => {
+  const input = new InputEvidence();
+  const original = field('query');
+  const before = screen(original);
+  const second = { ...before, app: 'example.reader' };
+  for (const [view, text] of [[before, '甲'], [second, '乙']])
+    input.defer({ before: view, field: original, selector: { id: original.id }, text }, false);
+  assert.equal(input.pendingSearchFor(before.app).text, '甲');
+  assert.equal(input.pendingSearchFor(second.app).text, '乙');
+  assert.equal(input.pendingSearchFor('other.app'), undefined);
+  input.observe({ ...second, controls: [field('query', '乙')] });
+  assert.equal(input.pendingSearchFor(second.app), undefined);
+  assert.equal(input.pendingSearchFor(before.app).text, '甲');
+  assert.equal(input.pendingCount, 1);
+});
+
+test('a delayed edit can be verified by results but a submit receipt requires an actual matching tap', () => {
+  const original = field('query');
+  const submit = { ...readOnly('submit', '搜索'), role: 'Button', bounds: { x: 130, y: 10, width: 60, height: 30 } };
+  const before = screen(original, submit);
+  const edited = screen(field('new-id', text), submit);
+  const empty = { ...readOnly('empty', '暂无搜索结果'), bounds: { x: 20, y: 90, width: 120, height: 30 } };
+  const results = screen(readOnly('header', text), empty);
+  for (const tapped of [false, true]) {
+    const input = new InputEvidence();
+    input.defer({ before, field: original, selector: { id: 'query' }, text }, false);
+    assert.equal(input.selected(before, submit), false);
+    if (tapped) assert.equal(input.selected(edited, submit), true);
+    assert.equal(input.blocksFinish(edited), true);
+    assert.deepEqual(input.settle(edited, results), []);
+    assert.equal(input.pendingCount, 1);
+    assert.deepEqual(input.settle(results, structuredClone(results)), [{ query: text, recordSearch: tapped }]);
+    assert.equal(input.pendingCount, 0);
+    assert.equal(input.attempted(before.app, original, text), true);
+  }
 });
 
 test('a later full read can confirm the write but navigating and editing another app cannot', () => {
@@ -136,8 +190,6 @@ test('a replacement editor needs the same label, location, window and full value
   assert.equal(input.pendingCount, 0);
   assert.equal(input.attempted(ready.app, field('memo'), text), true);
 });
-
-const readOnly = (id, label) => ({ ...field(id), editable: false, focused: false, role: 'Text', labels: [label] });
 
 test('a saved detail needs one new exact value and a save confirmation or the original id', () => {
   const value = readOnly('detail', text), saved = readOnly('status', '保存成功');

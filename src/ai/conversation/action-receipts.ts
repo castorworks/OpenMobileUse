@@ -3,7 +3,7 @@ import { InputEvidence } from './input-evidence.js';
 
 // An acknowledgement and a visible effect can arrive in different observations.
 // Keep each pending target separate, even when a later action succeeds.
-export class GoalVerifier {
+export class ActionReceipts {
   readonly inputs = new InputEvidence();
   private readonly pending = new Set<string>();
   private switches: { app: string; window: string; selector: Selector; expected: boolean }[] = [];
@@ -43,11 +43,15 @@ export class GoalVerifier {
   // A switch may optimistically flip and immediately revert. Keep the
   // expectation through the model decision, until finish or another action.
   confirmSwitches(view: View) {
+    const confirmed: { node: Control; selector: Selector }[] = [];
     this.switches = this.switches.filter(s => {
       if (s.app !== view.app || s.window !== view.window) return true;
-      const matches = matchingControls(view, s.selector);
-      return matches.length !== 1 || matches[0].checked !== s.expected;
+      const [node, other] = matchingControls(view, s.selector);
+      if (!node || other || node.checked !== s.expected) return true;
+      confirmed.push({ node, selector: s.selector });
+      return false;
     });
+    return confirmed;
   }
 
   get pendingSwitch() { return this.switches.length > 0; }

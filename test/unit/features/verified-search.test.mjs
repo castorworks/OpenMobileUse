@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
+import { requestedSearch } from '../../../dist/ai/conversation/legacy-goals.js';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 import { harmonyView, xmlControls } from '../../../dist/perception/layout/native.js';
 import {
-  asksToSubmitQuery, confirmedSearchResult, executeVerifiedSearch, firstSearchResult,
-  requestedSearch, searchBaseline, searchForm, searchResultHeader,
+  confirmedSearchResult, executeVerifiedSearch, firstSearchResult,
+  searchBaseline, searchForm, searchResultHeader,
 } from '../../../dist/features/search/verified-search.js';
 
 const app = 'example.search', id = 'android:search-test';
@@ -250,28 +252,37 @@ function phone({ refuseInput = false, staleResults = false } = {}) {
     },
   };
 }
-async function conversation(device, choose, task = request, useImages = false, timeout = 2500) {
+async function conversation(device, choose, task = request, useImages = false, timeout = 6000) {
   const records = [];
   const progress = [];
+  const outcomes = [];
   const decide = async (messages, tools, _deadline, count) => {
     count();
     const obs = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
-    const choice = choose(obs, tools.map(t => t.function.name));
+    const choice = choose(obs, tools.map(t => t.function.name), messages);
     if (typeof choice === 'string') return { role: 'assistant', content: choice, tool_calls: [] };
     const [name, args] = choice;
     return { role: 'assistant', content: null, tool_calls: [{ id: obs.observationId, type: 'function',
-      function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) } }] };
+      function: { name, arguments: chatArguments(name, obs.observationId, args) } }] };
   };
   const dialogue = typeof task === 'string' ? [{ user: task }] : task;
   const result = await runConversation(device, id, 'android', dialogue, decide, new AbortController().signal,
-    async s => records.push(s), (name) => progress.push(name), () => true, undefined, useImages,
+    async s => records.push(s), (name, status) => { progress.push(name); outcomes.push(status); }, () => true, undefined, useImages,
     undefined, undefined, undefined, undefined, Date.now() + timeout);
-  return { result, records, progress };
+  return { result, records, progress, outcomes };
 }
 const finish = () => ['finish', { evidence: 'foreground', message: '已完成。' }];
-const search = (_obs, tools) => tools.includes('verified_search') ? ['verified_search', { next: 'report' }] : finish();
+const submit = () => ['verified_search', { query: '橘猫' }];
+function search(obs) {
+  if (obs.observationId === 't1') return submit();
+  const field = obs.controls.find(c => c.editable);
+  const card = obs.controls.find(c => c.label === '左上角的橘猫打哈欠');
+  return field?.value === '橘猫' && card
+    ? ['finish', { evidence: card.ref, message: `实际搜索词为「${field.value}」，第一条是「${card.label}」。` }]
+    : ['ask_user', { message: `搜索框显示「${field?.value}」，请核对当前页面。` }];
+}
 
-test('only an explicitly requested submit binds a literal target, independently of the example words', () => {
+test('legacy checkpoints preserve explicitly requested search terms', () => {
   assert.deepEqual(requestedSearch(request), { query: '橘猫', firstResult: true });
   assert.deepEqual(requestedSearch('先在搜索框实际输入咖啡，再点搜索提交。'), { query: '咖啡', firstResult: false });
   assert.deepEqual(requestedSearch('Replace "tea" with "iced coffee" and click Search. Read the first result.'),
@@ -279,9 +290,6 @@ test('only an explicitly requested submit binds a literal target, independently 
   assert.equal(requestedSearch('把搜索框改成「橘猫」，不要点搜索。'), undefined);
   assert.equal(requestedSearch('把搜索框改成「橘猫」，读出框里的词。'), undefined);
   assert.equal(requestedSearch('不要把搜索框里的「咖啡」改成「奶茶」再搜索。'), undefined);
-  assert.equal(asksToSubmitQuery('填入「橘猫」后点击搜索。', '猫'), false);
-  assert.equal(asksToSubmitQuery('填入「橘猫」，不要点击搜索。', '橘猫'), false);
-  assert.equal(asksToSubmitQuery('不要填入「橘猫」再搜索。', '橘猫'), false);
 });
 
 test('equivalent replacement verbs require the same verified submission and respect a request not to submit', () => {
@@ -291,9 +299,8 @@ test('equivalent replacement verbs require the same verified submission and resp
   }
 });
 
-test('an unverified write to the search box cannot turn into a successful old-query search', async () => {
-  const fallback = '搜索框原来是「猫咪」，请填入「橘猫」后点击搜索，读出第一条结果。';
-  for (const [task, expectedActions] of [[request.replace('改成', '换为'), ['input', 'input']], [fallback, ['input']]]) {
+test('an unverified ordinary edit cannot be followed by submission of the old query', async () => {
+  for (const task of [request.replace('改成', '换为'), '搜索框原来是「猫咪」，请填入「橘猫」后点击搜索，读出第一条结果。']) {
     const d = phone();
     const perform = d.perform.bind(d);
     d.perform = async (step, view, control) => {
@@ -303,17 +310,16 @@ test('an unverified write to the search box cannot turn into a successful old-qu
       }
       return perform(step, view, control);
     };
-    const { result, records } = await conversation(d, (obs, tools) => {
-      if (tools.includes('verified_search')) return ['verified_search', { next: 'report' }];
+    const { result, records, outcomes } = await conversation(d, obs => {
       if (!d.actions.length) return ['input_text', { target: obs.controls.find(c => c.editable).ref, text: '橘猫' }];
-      if (!d.actions.includes('tap')) return ['tap', { target: obs.controls.find(c => c.id.endsWith('/submit')).ref }];
+      if (obs.observationId === 't2') return ['tap', { target: obs.controls.find(c => c.id.endsWith('/submit')).ref }];
       return finish();
     }, task);
     assert.equal(result.status, 'needs_review');
-    assert.equal(result.reason, 'TIME_BUDGET');
+    assert.equal(result.reason, 'INPUT_NOT_VERIFIED');
+    assert.ok(outcomes.includes('INPUT_NOT_VERIFIED'));
     assert.ok(result.modelCalls > 1);
-    assert.match(result.answer, /猫咪/);
-    assert.deepEqual(d.actions, expectedActions);
+    assert.deepEqual(d.actions, ['input']);
     assert.deepEqual(records, []);
   }
 });
@@ -342,70 +348,136 @@ test('a failed ordinary edit still allows choosing the requested suggestion and 
   assert.deepEqual(d.actions, ['input', 'suggestion', 'tap']);
 });
 
-test('a finish without the requested search cannot mark the old query successful', async () => {
+test('a model may report the actual visible query without the host inventing a submission', async () => {
   const d = phone();
-  const { result } = await conversation(d, finish);
-  assert.equal(result.status, 'needs_review');
-  assert.match(result.answer, /猫咪/);
+  const { result, records } = await conversation(d, obs => {
+    const current = obs.controls.find(c => c.editable);
+    return ['finish', { evidence: current.ref, message: `当前是「${current.value}」，未提交新词。` }];
+  });
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.answer, '当前是「猫咪」，未提交新词。');
+  assert.deepEqual(records.map(r => r.action), ['check']);
   assert.deepEqual(d.actions, []);
 });
 
-test('search verifies the replacement and reads the refreshed first card', async () => {
+test('the model can inspect a refreshed first card after a verified search', async () => {
   const d = phone();
   const { result, records } = await conversation(d, search);
   assert.equal(result.status, 'succeeded');
   assert.match(result.answer, /橘猫/);
   assert.match(result.answer, /左上角的橘猫打哈欠/);
   assert.deepEqual(d.actions, ['input', 'tap']);
-  assert.deepEqual(records.map(r => r.action), ['verifiedSearch']);
+  assert.equal(result.modelCalls, 2);
+  assert.deepEqual(records.map(r => r.action), ['verifiedSearch', 'check']);
 });
 
 test('when the field stays on the old word, search is not submitted and the conversation reports the actual value', async () => {
   const d = phone({ refuseInput: true });
-  const { result, records } = await conversation(d, search);
+  const { result, records, outcomes } = await conversation(d, search);
   assert.equal(result.status, 'needs_review');
+  assert.equal(result.replyRequested, true);
+  assert.ok(outcomes.includes('SEARCH_NOT_SUBMITTED'));
+  assert.equal(result.modelCalls, 2);
   assert.match(result.answer, /猫咪/);
-  assert.deepEqual(d.actions, ['input', 'input']);
+  assert.deepEqual(d.actions, ['input']);
   assert.equal(records.length, 0);
 });
 
-test('English search instructions localize progress and replies while preserving phone text and recordings', async () => {
+test('progress is localized and the host preserves the answer supplied by the model', async () => {
   const task = 'Replace "猫咪" with "橘猫" and click Search. Read the first result.';
-  const english = await conversation(phone(), search, task);
+  const english = await conversation(phone(), obs => {
+    const choice = search(obs);
+    if (choice[0] === 'finish') choice[1].message = 'I found “左上角的橘猫打哈欠” for “橘猫”.';
+    return choice;
+  }, task);
   const chinese = await conversation(phone(), search);
   assert.equal(english.result.status, 'succeeded');
-  assert.equal(english.result.answer, 'The search query was “橘猫”. The first result was “左上角的橘猫打哈欠”.');
+  assert.equal(english.result.answer, 'I found “左上角的橘猫打哈欠” for “橘猫”.');
   assert.ok(english.progress.includes('Verify the query and search for “橘猫”'));
+  assert.equal(english.result.modelCalls, 2);
+  assert.deepEqual(english.records.map(r => r.action), ['verifiedSearch', 'check']);
   assert.deepEqual(english.records, chinese.records);
-
-  const { result } = await conversation(phone({ refuseInput: true }), search, task);
-  assert.equal(result.reason, 'TIME_BUDGET');
-  assert.ok(result.answer.includes('The search field shows “猫咪”. I could not confirm that the search for “橘猫” was submitted.'));
 });
 
 test('a correct query and a successful search click cannot validate the previous results', async () => {
   const d = phone({ staleResults: true });
-  const { result } = await conversation(d, search);
+  const { result, records, outcomes } = await conversation(d, search);
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'TIME_BUDGET');
+  assert.equal(result.replyRequested, true);
+  assert.equal(result.modelCalls, 2);
+  assert.ok(outcomes.includes('SEARCH_RESULTS_UNVERIFIED'));
+  assert.deepEqual(records, []);
   assert.ok(d.reads > 5);
   assert.deepEqual(d.actions, ['input', 'tap']);
   assert.doesNotMatch(result.answer, /旧词的第一条/);
 });
 
-test('late results are verified against the original baseline without repeating the submission', async () => {
+test('after an inconclusive receipt the model can cite late results without repeating the submission', async () => {
   const d = phone({ staleResults: true });
   const read = d.snapshot.bind(d);
   d.snapshot = async () => {
-    if (d.reads === 6) d.title = '左上角的橘猫打哈欠';
+    if (d.reads === 5) d.title = '左上角的橘猫打哈欠';
     return read();
   };
-  const { result, records } = await conversation(d, search, request, false, 6000);
+  const { result, records, outcomes } = await conversation(d, search, request, false, 6000);
   assert.equal(result.status, 'succeeded');
   assert.match(result.answer, /左上角的橘猫打哈欠/);
   assert.deepEqual(d.actions, ['input', 'tap']);
-  assert.deepEqual(records.map(r => r.action), ['verifiedSearch']);
+  assert.ok(outcomes.includes('SEARCH_RESULTS_UNVERIFIED'));
+  assert.deepEqual(records.map(r => r.action), ['check']);
 });
+
+test('a repeated search tool call cannot resubmit the same query after an inconclusive read', async () => {
+  const d = phone({ staleResults: true });
+  const { result, records, outcomes } = await conversation(d, obs =>
+    ['t1', 't2'].includes(obs.observationId) ? submit() : ['ask_user', { message: '请核对当前搜索结果。' }]);
+  assert.equal(result.replyRequested, true);
+  assert.equal(result.modelCalls, 3);
+  assert.ok(outcomes.includes('SEARCH_RESULTS_UNVERIFIED'));
+  assert.ok(outcomes.includes('INPUT_ALREADY_ATTEMPTED'));
+  assert.deepEqual(records, []);
+  assert.deepEqual(d.actions, ['input', 'tap']);
+});
+
+test('observing an already matching editor cannot reset a previous submit receipt', async () => {
+  const d = phone({ staleResults: true });
+  const { result, records, outcomes } = await conversation(d, obs => {
+    if (obs.observationId === 't1') return submit();
+    if (obs.observationId === 't2') return ['input_text', { target: obs.controls.find(c => c.editable).ref, text: '橘猫' }];
+    if (obs.observationId === 't3') return ['tap', { target: obs.controls.find(c => c.id.endsWith('/submit')).ref }];
+    return ['ask_user', { message: '请核对搜索结果。' }];
+  });
+  assert.equal(result.replyRequested, true);
+  assert.equal(outcomes[0], 'SEARCH_RESULTS_UNVERIFIED');
+  assert.deepEqual(d.actions, ['input', 'tap']);
+  assert.ok(records.every(s => s.action === 'check'));
+});
+
+for (const [kind, settings, initial, expectedActions] of [
+  ['repeat input', { refuseInput: true }, 'SEARCH_NOT_SUBMITTED', ['input']],
+  ['submit old value', { refuseInput: true }, 'SEARCH_NOT_SUBMITTED', ['input']],
+  ['repeat submit', { staleResults: true }, 'SEARCH_RESULTS_UNVERIFIED', ['input', 'tap']],
+]) {
+  test('native tools honor a failed compound search receipt for ' + kind, async () => {
+    const d = phone(settings);
+    const { result, records, outcomes } = await conversation(d, obs => {
+      if (obs.observationId === 't1') return submit();
+      if (obs.observationId === 't2') {
+        assert.equal(obs.lastBlocker.outcome, initial);
+        if (kind === 'repeat input')
+          return ['input_text', { target: obs.controls.find(c => c.editable).ref, text: '橘猫' }];
+        return ['tap', { target: obs.controls.find(c => c.id.endsWith('/submit')).ref }];
+      }
+      return ['ask_user', { message: '请核对手机画面。' }];
+    });
+    assert.equal(result.replyRequested, true);
+    assert.equal(result.modelCalls, 3);
+    assert.equal(outcomes[0], initial);
+    assert.ok(['INPUT_ALREADY_ATTEMPTED', 'SEARCH_NOT_SUBMITTED'].includes(outcomes[1]));
+    assert.deepEqual(records, []);
+    assert.deepEqual(d.actions, expectedActions);
+  });
+}
 
 test('an autocomplete row is never the first search result', () => {
   const suggestions = page('橘猫', '橘猫领养', 'search_suggestions');
@@ -437,58 +509,75 @@ test('the exact field value is checked again at the point of dispatch', async ()
   const { result } = await conversation(d, search);
   assert.equal(result.status, 'needs_review');
   assert.match(result.answer, /猫咪/);
-  assert.deepEqual(d.actions, ['input', 'input']);
+  assert.deepEqual(d.actions, ['input']);
 });
 
-test('a changed query cannot be completed later by either finish route', async () => {
+test('a change of the active window invalidates stale native and visual finish evidence', async () => {
   for (const end of ['finish', 'finish_visual']) {
     const d = phone();
-    d.screenshot = () => sharp({ create: { width: 200, height: 400, channels: 3, background: 'white' } }).png().toBuffer();
-    const { result } = await conversation(d, (obs, tools) => {
-      if (tools.includes('verified_search')) return ['verified_search', { next: 'continue' }];
-      if (end === 'finish_visual' && tools.includes('inspect_screen')) return ['inspect_screen', {}];
+    const read = d.snapshot.bind(d);
+    let changed = false;
+    d.snapshot = async () => ({ ...await read(), window: changed ? 'other' : 'search' });
+    d.screenshot = () => sharp(Buffer.from('<svg width="200" height="400"><rect width="200" height="400" fill="white"/><circle cx="100" cy="200" r="9"/></svg>')).png().toBuffer();
+    const { result, records, outcomes } = await conversation(d, (obs, tools) => {
+      if (!d.actions.length) return submit();
+      if (changed) return ['ask_user', { message: `搜索框已变为「${obs.controls.find(c => c.editable).value}」，请核对。` }];
+      if (end === 'finish_visual' && !tools.includes(end)) return ['inspect_screen', {}];
+      changed = true;
       d.query = '猫咪';
       if (end === 'finish_visual') {
         assert.ok(tools.includes(end));
         return [end, { message: '已完成。', x: 0.5, y: 0.5 }];
       }
-      return finish();
+      return search(obs);
     }, request, end === 'finish_visual');
     assert.equal(result.status, 'needs_review');
+    assert.ok(outcomes.includes('STALE_OBSERVATION'), end);
+    assert.deepEqual(records.map(step => step.action), ['verifiedSearch']);
     assert.match(result.answer, /猫咪/);
     assert.deepEqual(d.actions, ['input', 'tap']);
   }
 });
 
-test('an unrelated tap cannot clear a missed input; a verified retry of that input can', async () => {
+test('a pre-dispatch stale input gives the model a choice to retry or report the unchanged value', async () => {
   for (const retry of [false, true]) {
     const d = phone();
     let window = 'initial', turn = 0;
     d.snapshot = async () => ({ ...page(d.query, d.title), window });
-    const { result } = await conversation(d, obs => {
-      const field = obs.controls.find(c => c.editable).ref;
-      const submit = obs.controls.find(c => c.id.endsWith('/submit')).ref;
+    const { result, records, outcomes } = await conversation(d, obs => {
+      const field = obs.controls.find(c => c.editable);
       turn++;
-      if (turn === 1) { window = 'updated'; return ['input_text', { target: field, text: '橘猫' }]; }
-      if (turn === 2 && retry) return ['input_text', { target: field, text: '橘猫' }];
-      if (turn === (retry ? 3 : 2)) return ['tap', { target: submit }];
-      return finish();
+      if (turn === 1) { window = 'updated'; return ['input_text', { target: field.ref, text: '橘猫' }]; }
+      if (turn === 2 && retry) return ['input_text', { target: field.ref, text: '橘猫' }];
+      if (turn === 3) return ['tap', { target: obs.controls.find(c => c.id.endsWith('/submit')).ref }];
+      return ['finish', { evidence: field.ref, message: `搜索框显示「${field.value}」。` }];
     }, '请执行约好的输入和点击操作。');
-    assert.equal(result.status, retry ? 'succeeded' : 'needs_review');
-    assert.deepEqual(d.actions, retry ? ['input', 'tap'] : ['tap']);
+    assert.equal(result.status, 'succeeded');
+    assert.equal(result.answer, retry ? '搜索框显示「橘猫」。' : '搜索框显示「猫咪」。');
+    assert.ok(outcomes.includes('STALE_OBSERVATION'));
+    assert.deepEqual(d.actions, retry ? ['input', 'tap'] : []);
+    assert.deepEqual(records.map(s => s.action), retry ? ['input', 'tap', 'check'] : ['check']);
   }
 });
 
-test('a retry can repair an initial unsuccessful replacement, with one submit', async () => {
-  const d = phone();
-  const perform = d.perform.bind(d);
-  d.perform = async (...args) => {
-    await perform(...args);
-    if (d.actions.length === 1) d.query = '猫咪';
+test('the model can submit a delayed exact field value once without repeating the write', async () => {
+  const d = phone({ refuseInput: true });
+  const read = d.snapshot.bind(d);
+  let afterEdit = 0;
+  d.snapshot = async () => {
+    if (d.actions.length && ++afterEdit === 2) d.query = '橘猫';
+    if (d.actions.includes('tap')) d.title = '左上角的橘猫打哈欠';
+    return read();
   };
-  const { result } = await conversation(d, search);
+  const { result, records, outcomes } = await conversation(d, obs => {
+    if (obs.observationId !== 't2') return search(obs);
+    assert.equal(obs.controls.find(c => c.editable).value, '橘猫');
+    return ['tap', { target: obs.controls.find(c => c.id.endsWith('/submit')).ref }];
+  });
   assert.equal(result.status, 'succeeded');
-  assert.deepEqual(d.actions, ['input', 'input', 'tap']);
+  assert.equal(outcomes[0], 'SEARCH_NOT_SUBMITTED');
+  assert.deepEqual(d.actions, ['input', 'tap']);
+  assert.deepEqual(records.map(s => s.action), ['tap', 'check']);
 });
 
 for (const [code, reads] of [['STALE_OBSERVATION', 5], ['OBSERVATION_TIMEOUT', 5], ['SENSITIVE_OR_BLOCKED_SCREEN', 1]]) {
@@ -527,11 +616,17 @@ for (const code of ['OBSERVATION_TIMEOUT', 'LAYOUT_UNAVAILABLE']) {
   });
 }
 
-test('continuing an unsubmitted search keeps the required term; an unrelated turn starts normally', async () => {
+test('a previous failed search supplies context without forcing a new submission', async () => {
   const prior = { user: request, assistant: '搜索框仍为猫咪。', reason: 'SEARCH_NOT_SUBMITTED' };
-  const retry = await conversation(phone(), finish, [prior, { user: '继续' }]);
-  assert.equal(retry.result.reason, 'TIME_BUDGET');
-  assert.ok(retry.result.modelCalls > 1);
+  const d = phone();
+  const retry = await conversation(d, (obs, _tools, messages) => {
+    const context = JSON.parse(messages.find(m => m.role === 'user').content);
+    assert.deepEqual(context.dialogue, [prior, { user: '继续' }]);
+    return ['ask_user', { message: '当前搜索框仍是猫咪。请确认搜索词。' }];
+  }, [prior, { user: '继续' }]);
+  assert.equal(retry.result.replyRequested, true);
+  assert.equal(retry.result.modelCalls, 1);
+  assert.deepEqual(d.actions, []);
   const other = await conversation(phone(), finish, [prior, { user: '只确认前台应用' }]);
   assert.equal(other.result.status, 'succeeded');
 });
@@ -539,12 +634,14 @@ test('continuing an unsubmitted search keeps the required term; an unrelated tur
 test('a continued search can finish with evidence after a plain-text model reply', async () => {
   const d = phone();
   let textSent = false;
-  const { result } = await conversation(d, (obs, tools) => {
-    if (tools.includes('verified_search')) return ['verified_search', { next: 'continue' }];
+  const { result, records } = await conversation(d, obs => {
+    if (!d.actions.length) return submit();
     if (!textSent) { textSent = true; return '搜索已完成。'; }
-    return finish();
+    return search(obs);
   });
   assert.equal(result.status, 'succeeded');
+  assert.equal(result.modelCalls, 3);
   assert.match(result.answer, /左上角的橘猫打哈欠/);
+  assert.deepEqual(records.map(step => step.action), ['verifiedSearch', 'check']);
   assert.deepEqual(d.actions, ['input', 'tap']);
 });

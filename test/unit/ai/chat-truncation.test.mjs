@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatClient, chatRequestTimeout, modelConfig } from '../../../dist/ai/models/chat.js';
 import { messagesFor, promptBytes } from '../../../dist/ai/loop/context.js';
+import { AgentTurn } from '../../../dist/ai/loop/turn.js';
+import { tool } from '../../../dist/ai/tools/definitions.js';
 
 const call = { id: 'call', type: 'function', function: { name: 'wait', arguments: '{}' } };
 const message = { role: 'assistant', tool_calls: [call] };
@@ -43,6 +45,27 @@ function client(replies, contextTokens, maxRetries = 0) {
     budgets: () => requests.map(request => request.max_tokens),
   };
 }
+
+test('only the read-only goal review retries truncation, with a bounded independent budget', async () => {
+  const schema = tool('t1', 'verify_goal', 'review');
+  const valid = { choices: [{ finish_reason: 'tool_calls', message: { ...message, tool_calls: [
+    { ...call, function: { name: 'verify_goal', arguments: '{"observationId":"t1"}' } },
+  ] } }] };
+  const c = client([truncated, valid, truncated, truncated, complete]);
+  const loop = new AgentTurn(c.decide, Date.now() + 5000, () => {});
+  let retries = 0;
+  const review = () => loop.assess('audit', { observationId: 't1' }, schema, () => retries++);
+  assert.deepEqual(await review(), { observationId: 't1' });
+  assert.deepEqual(c.requests[0].messages, c.requests[1].messages);
+  await assert.rejects(review(), /MODEL_REPLY_TRUNCATED/);
+  assert.equal(loop.modelCalls, 4);
+  assert.equal(retries, 2);
+  await c.run();
+  assert.deepEqual(c.budgets(), [4096, 8192, 4096, 8192, 1536]);
+  const limited = client([truncated, valid], 2304);
+  await new AgentTurn(limited.decide, Date.now() + 5000, () => {}).assess('audit', {}, schema);
+  assert.ok(limited.budgets().every(n => n >= 1536 && n < 2304));
+});
 
 test('a length stop rejects even a complete tool call and only boosts the next fresh decision', async () => {
   const c = client([truncated, truncated, complete, complete]);

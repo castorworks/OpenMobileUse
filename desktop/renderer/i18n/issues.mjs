@@ -77,7 +77,7 @@ export const issueMessages = {
   COMMENT_CLOSE_POINT_UNAVAILABLE: ["Could not find a point in the close button outside the system gesture area. No tap was sent.", "无法确定关闭按钮内避开系统手势区的落点，尚未点击。"],
   COMMENT_PANEL_STILL_OPEN: ["One tap was sent. The comments panel is still open.", "已点击一次，评论面板仍在。"],
   COMMENT_CLOSE_UNCONFIRMED: ["One tap was sent. Could not confirm that the comments panel closed and the original video returned.", "已点击一次，未能确认评论面板关闭并回到原作品。"],
-  SWIPE_RESULT_UNCONFIRMED: ["One upward swipe was sent. Whether the video changed still needs review.", "已上滑一次，换片结果待核对。"],
+  SWIPE_RESULT_UNCONFIRMED: ["The phone acknowledged one swipe. Check the screen to confirm the result.", "已收到一次滑动的手机回执，请查看画面核对结果。"],
   SWIPE_ITEM_UNCHANGED: ["One upward swipe was sent. The video details read before and after are the same.", "已上滑一次，前后读到的作品信息相同。"],
   SWIPE_LIMIT_REACHED: ["This turn’s single swipe has already been used.", "本轮的单次滑动已用完。"],
   SWIPE_NOT_DISPATCHED: ["The requested swipe has yet to be sent.", "本轮尚未下发所请求的滑动。"],

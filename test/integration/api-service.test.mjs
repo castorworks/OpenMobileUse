@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../helpers/chat-call.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -80,31 +81,24 @@ function mockDevices(image) {
 async function modelServer() {
   let dialogue;
   let choose;
-  let plan;
-  const plans = [];
+  const calls = [];
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const data of req) raw += data;
     const { messages, tools } = JSON.parse(raw);
     const message = messages.findLast((entry) => entry.role === 'user' && typeof entry.content === 'string');
     const observation = JSON.parse(message.content);
-    let name, args;
-    if (observation.observationId === 'plan') {
-      plans.push({ messages, tools, observation });
-      const selected = typeof plan === 'function' ? plan() : plan;
-      [name, args] = selected ? ['ranked_search', selected] : ['other_task', {}];
-    } else {
-      dialogue = JSON.parse(messages[1].content).dialogue;
-      const isTask = tools.some((tool) => tool.function.name === 'act');
-      [name, args] = choose?.(observation, tools) ?? (isTask ? ['act', { action: 'open' }] :
-        ['finish', { evidence: observation.controls[0]?.ref, message: 'Settings visible.' }]);
-    }
+    dialogue = JSON.parse(messages[1].content).dialogue;
+    const names = tools.map(tool => tool.function.name);
+    calls.push({ dialogue, observation, names });
+    const [name, args] = choose?.(observation, tools) ?? (names.includes('act') ? ['act', { action: 'open' }] :
+      ['finish', { evidence: observation.controls[0]?.ref, message: 'Settings visible.' }]);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ model: 'mock', choices: [{ finish_reason: 'tool_calls', message: {
       role: 'assistant',
       tool_calls: [{
         id: 'call', type: 'function', function: {
-          name, arguments: JSON.stringify({ observationId: observation.observationId, ...args }),
+          name, arguments: chatArguments(name, observation.observationId, args),
         },
       }],
     } }] }));
@@ -115,8 +109,7 @@ async function modelServer() {
     close: () => server.close(),
     get dialogue() { return dialogue; },
     set choose(handler) { choose = handler; },
-    plans,
-    set plan(value) { plan = value; },
+    calls,
   };
 }
 
@@ -280,7 +273,7 @@ test('an unlock reply resumes only the last host-reported lock, including before
   await reply('已解锁');
   assert.equal(model.dialogue.at(-1).user, message);
   assert.ok(seen[0].resumed);
-  assert.deepEqual(seen[0].taskProgress.remaining, ['搜索「羊肉粉」']);
+  assert.equal(seen[0].taskProgress, undefined);
   // Model-authored text alone is not a trusted lock signal.
   await reply('已解锁');
   assert.equal(model.dialogue.at(-1).user, '已解锁');
@@ -288,18 +281,19 @@ test('an unlock reply resumes only the last host-reported lock, including before
   assert.deepEqual(actions, []);
 });
 
-test('continue after manual navigation restores verified goals and reads the new phone state', async t => {
+test('continue after manual navigation gives the model the original request and fresh control state', async t => {
   const { accepted, wait, request, actions, model, afterTap, get } = await setup(t);
   const message = '打开 example.settings，然后只查看夜间模式';
   const seen = [];
   model.choose = (obs, tools) => {
     seen.push({ obs, tools });
-    return seen.length === 1 ? ['ask_user', { message: '请打开显示设置' }]
-      : ['finish', { evidence: 'foreground', message: '已开启' }];
+    const night = obs.controls.find(c => c.id === 'night');
+    return !night ? ['ask_user', { message: '请打开显示设置' }]
+      : ['finish', { evidence: night.ref, message: night.checked ? '已开启' : '夜间模式处于关闭状态。' }];
   };
   const paused = await wait((await accepted('chat', { message })).id);
   assert.equal(paused.status, 'needs_review', paused.reason);
-  assert.deepEqual(seen[0].obs.taskProgress.completed, ['打开example.settings']);
+  assert.equal(seen[0].obs.app, app);
   const conversationId = paused.conversationId;
   const path = '/api/conversations/' + conversationId;
   const link = async () => ({ conversationId, conversationETag: (await request(path)).headers.get('etag') });
@@ -313,13 +307,13 @@ test('continue after manual navigation restores verified goals and reads the new
   assert.equal(manual.status, 'succeeded', manual.reason);
   const resumed = await wait((await accepted('chat', { message: '继续', ...await link() })).id);
   assert.equal(resumed.status, 'succeeded', resumed.reason);
-  assert.match(resumed.result.answer, /夜间模式处于关闭/);
+  assert.equal(resumed.result.answer, '夜间模式处于关闭状态。');
   assert.equal(model.dialogue.at(-1).user, message);
   assert.equal(seen.length, 2);
   assert.ok(seen[1].obs.resumed);
   assert.equal(seen[1].obs.readOnly, true);
   assert.equal(seen[1].tools.some(t => t.function.name === 'tap'), true);
-  assert.deepEqual(seen[1].obs.taskProgress.remaining, []);
+  assert.equal(seen[1].obs.taskProgress, undefined);
   assert.deepEqual(actions, ['tap']);
   const recording = await get(path + '/recording');
   assert.deepEqual(recording.steps.map(s => s.action), ['tap', 'check']);
@@ -389,21 +383,42 @@ function bookstoreResults(afterTap, query = '书店', titles = ['东街书店', 
   return titles;
 }
 
-test('HTTP returns ordered verified items as JSON for a names-only search', async (t) => {
-  const { accepted, wait, afterTap, model } = await setup(t);
+function answerFromRows(obs) {
+  const titles = obs.controls.filter(c => c.id === 'result_title');
+  return ['finish', { evidence: titles[0]?.ref ?? 'foreground', message: JSON.stringify(titles.map(c => c.label)) }];
+}
+
+test('chat sends numbered, scoped and compound searches to the model with a live observation', async t => {
+  const { accepted, wait, afterTap, model, actions } = await setup(t);
   const titles = bookstoreResults(afterTap);
   assert.equal((await wait((await accepted('step', { step: action })).id)).status, 'succeeded');
-  const run = await wait((await accepted('chat', {
-    message: '搜索书店，列出前两家店铺的名称，返回 JSON 列表', record: false,
-  })).id);
-  assert.equal(run.status, 'succeeded', run.reason);
-  assert.equal(run.result.modelCalls, 1);
-  assert.equal(model.plans.length, 1);
-  assert.deepEqual(JSON.parse(run.result.answer), titles);
-  assert.deepEqual(run.result.items, titles.map(title => ({ title, details: [], reviews: [] })));
+  const requests = [
+    '搜索书店，列出前两家店铺的名称，返回 JSON 列表',
+    '在微信视频号搜书店，告诉我前 2 条视频的主题',
+    '在当前应用查「地铁5号线」，按评分排序，跳过已关门的店铺',
+    'Show me the first two shops rated above 4.2 and include the ratings.',
+  ];
+  const question = '请确认是否使用当前页面。';
+  for (const [index, message] of requests.entries()) {
+    model.choose = index === 0 ? answerFromRows : () => ['ask_user', { message: question }];
+    const run = await wait((await accepted('chat', { message, record: false })).id);
+    assert.equal(run.result.modelCalls, 1);
+    assert.equal(model.calls.length, index + 1);
+    const { dialogue, observation, names } = model.calls.at(-1);
+    assert.deepEqual(dialogue, [{ user: message }]);
+    assert.equal(observation.app, app);
+    assert.ok(observation.controls.some(c => c.label === titles[0]));
+    assert.equal(observation.rankedSearch, undefined);
+    assert.equal(observation.taskProgress, undefined);
+    assert.ok(names.includes('finish') && names.includes('ask_user'));
+    assert.ok(!names.includes('ranked_search') && !names.includes('other_task'));
+    assert.equal(run.status, index === 0 ? 'succeeded' : 'needs_review', run.reason);
+    assert.equal(run.result.answer, index === 0 ? JSON.stringify(titles) : question);
+  }
+  assert.deepEqual(actions, ['tap']);
 });
 
-test('HTTP plans a free-form ranked search once from the current message alone', async t => {
+test('HTTP preserves dialogue, JSON output and idempotency without an automatic search or swipe', async t => {
   const { accepted, submit, request, wait, afterTap, actions, model } = await setup(t);
   const query = '书店';
   const message = `去 ${app} 搜一下「${query}」，把排在最前面的 2 家叫什么按顺序给我，做成 JSON 数组`;
@@ -419,7 +434,7 @@ test('HTTP plans a free-form ranked search once from the current message alone',
   const input = { message, record: false, conversationId, conversationETag };
   const titles = bookstoreResults(afterTap, query);
   await wait((await accepted('step', { step: action })).id);
-  model.plan = { ...collection, format: 'json' };
+  model.choose = answerFromRows;
   const key = randomUUID();
   const first = await accepted('chat', input, key);
   const run = await wait(first.id);
@@ -427,27 +442,20 @@ test('HTTP plans a free-form ranked search once from the current message alone',
   assert.equal(run.result.modelCalls, 1);
   assert.equal(run.result.confirmedStepCount, 0);
   assert.equal(run.result.partialItems, undefined);
-  assert.deepEqual(run.result.items.map(item => item.title), titles);
   assert.deepEqual(JSON.parse(run.result.answer), titles);
   const replay = await submit('chat', input, key);
   assert.equal(replay.status, 200);
   assert.equal(checkJsonResponse(replay, 'POST', await replay.json()).id, first.id);
   assert.equal((await submit('chat', { ...input, message: message.replace('2', '3') }, key)).status, 409);
-  assert.deepEqual(actions, ['tap', 'swipe']);
-  assert.equal(model.plans.length, 1);
-  const [{ messages, tools, observation }] = model.plans;
-  assert.deepEqual(observation, { observationId: 'plan', message });
-  assert.deepEqual(tools.map(t => t.function.name).sort(), ['other_task', 'ranked_search']);
-  assert.ok(messages.every(m => typeof m.content === 'string'));
-  assert.ok(!JSON.stringify(messages).includes(history));
-  assert.ok(!JSON.stringify(messages).includes(titles[0]));
+  assert.deepEqual(actions, ['tap']);
+  assert.equal(model.calls.length, 2);
+  assert.deepEqual(model.dialogue, [{ user: history, assistant: prior.result.answer }, { user: message }]);
 });
 
-test('an unlock reply sends the original search request to the planner after preflight', async t => {
+test('an unlock reply resumes a numbered request without a separate planning round', async t => {
   const { accepted, request, wait, afterTap, drivers, model } = await setup(t);
   const query = '书店';
   const message = `在 ${app} 搜索${query}，告诉我前 2 家的店名`;
-  model.plan = { app, query, limit: 2, format: 'text' };
   const titles = bookstoreResults(afterTap, query);
   await wait((await accepted('step', { step: action })).id);
   let lock = 'authentication';
@@ -455,58 +463,169 @@ test('an unlock reply sends the original search request to the planner after pre
   const paused = await wait((await accepted('chat', { message })).id);
   assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
   assert.equal(paused.result.modelCalls, 0);
-  assert.deepEqual(model.plans, []);
+  assert.deepEqual(model.calls, []);
   const { conversationId } = paused;
   const conversationETag = (await request('/api/conversations/' + conversationId)).headers.get('etag');
   lock = 'unlocked';
+  model.choose = answerFromRows;
   const last = await wait((await accepted('chat', { message: '已解锁', conversationId, conversationETag })).id);
   assert.equal(last.status, 'succeeded', JSON.stringify(last));
-  assert.deepEqual(last.result.items.map(i => i.title), titles);
+  assert.deepEqual(JSON.parse(last.result.answer), titles);
   assert.equal(last.result.modelCalls, 1);
-  assert.deepEqual(model.plans.map(p => p.observation.message), [message]);
+  assert.equal(model.calls.length, 1);
+  assert.ok(model.calls[0].observation.resumed);
+  assert.deepEqual(model.dialogue.at(-1), { user: message });
 });
 
-test('an incomplete ranked search resumes with its verified prefix and saved plan', async t => {
-  const { accepted, wait, request, afterTap, model } = await setup(t);
+test('resuming an older ranked collection gives the model the saved findings without running its old route', async t => {
+  const { directory, accepted, wait, model, actions, device } = await setup(t);
+  const message = `在 ${app} 搜索书店，按顺序给我前 3 家的名称`;
+  const title = '旧页书店';
+  const grant = { subject: 'local-admin', permissions: ['*'], devices: ['*'] };
+  const data = new ApiData(join(directory, 'api'));
+  let conversationId, conversationETag;
+  try {
+    const runId = randomUUID();
+    const { id, turn } = data.beginConversation(grant, { kind: 'chat', input: { message } }, device, runId);
+    data.checkpoint(id, runId, {
+      request: message, collection: { app, query: '书店', limit: 3 }, review: false,
+      goals: { completed: [], remaining: ['搜索「书店」'], readings: [],
+        findings: { kind: 'items', app, items: [{ title, details: [], reviews: [] }] } },
+    });
+    data.completeConversation({ id, runId, turn, status: 'needs_review', reason: 'TIME_BUDGET', answer: '时间已用完。' });
+    conversationId = id;
+    conversationETag = data.getConversation(grant, id).etag;
+  } finally { data.close(); }
+  model.choose = () => ['ask_user', { message: '当前在设置页，是否继续？' }];
+  const resumed = await wait((await accepted('chat', { message: '继续', conversationId, conversationETag })).id);
+  assert.equal(resumed.status, 'needs_review');
+  assert.equal(resumed.result.replyRequested, true);
+  assert.equal(model.calls.length, 1);
+  assert.equal(model.dialogue.at(-1).user, message);
+  assert.ok(JSON.stringify(model.calls[0].observation).includes(title));
+  assert.deepEqual(actions, []);
+});
+
+test('optional save_item calls preserve screen references and never replace the model answer', async t => {
+  const { accepted, wait, model, afterTap, actions } = await setup(t);
+  const [title] = bookstoreResults(afterTap);
+  await wait((await accepted('step', { step: action })).id);
+  const answer = `第一家是${title}，评分为 4.2。`;
+  model.choose = obs => {
+    if (obs.evidence) return ['verify_goal', { delivery: 'included', state: 'complete', cited: ['f1'], expected: 1 }];
+    const target = obs.controls.find(c => c.label === title).ref;
+    const rating = obs.controls.find(c => c.label === '4.2').ref;
+    return model.calls.length === 1
+      ? ['save_item', { target, details: [rating] }]
+      : ['finish', { evidence: target, message: answer }];
+  };
+  const run = await wait((await accepted('chat', { message: '记录第一家店和评分，告诉我结果' })).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.modelCalls, 3);
+  assert.deepEqual(model.calls.at(-1).names, ['verify_goal']);
+  assert.deepEqual(run.result.completion, { state: 'complete', method: 'review', expected: 1, cited: ['f1'] });
+  assert.deepEqual(run.result.evidence[0].fields, [{ source: 'native', value: title }, { source: 'native', value: '4.2' }]);
+  assert.deepEqual(run.result.items, [{ title, details: ['4.2'], reviews: [] }]);
+  assert.equal(run.result.answer, answer);
+  assert.deepEqual(actions, ['tap']);
+});
+
+test('HTTP chat repairs a rejected finish in the same run without lowering the planned count', async t => {
+  const { accepted, wait, model, afterTap, actions, get } = await setup(t);
   const titles = bookstoreResults(afterTap);
   await wait((await accepted('step', { step: action })).id);
-  model.plan = { app, query: '书店', limit: 3, format: 'json' };
-  const message = `在 ${app} 搜索书店，按顺序给我前 3 家的名称，返回 JSON 数组`;
-  const run = await wait((await accepted('chat', { message }, randomUUID(), { timeoutMs: 2000 })).id);
-  assert.equal(run.status, 'needs_review', JSON.stringify(run));
-  assert.equal(run.reason, 'TIME_BUDGET');
-  assert.ok(run.result.modelCalls > 1);
-  assert.equal(run.result.items, undefined);
-  assert.deepEqual(run.result.partialItems.map(item => item.title), titles);
-  const { conversationId } = run;
-  const conversationETag = (await request('/api/conversations/' + conversationId)).headers.get('etag');
-  bookstoreResults(afterTap, '书店', [titles[1], '南街书店']);
-  const resumed = await wait((await accepted('chat', { message: '继续', conversationId, conversationETag })).id);
-  assert.equal(resumed.status, 'succeeded', JSON.stringify(resumed));
-  assert.equal(resumed.result.modelCalls, 0);
-  assert.deepEqual(resumed.result.items.map(i => i.title), [...titles, '南街书店']);
-  assert.deepEqual(JSON.parse(resumed.result.answer), [...titles, '南街书店']);
-  assert.equal(model.plans.length, 1);
+  const message = '按顺序列出两个不同的名称';
+  model.choose = (obs, tools) => {
+    const names = tools.map(t => t.function.name);
+    if (names.includes('plan_goal')) return ['plan_goal', {
+      objectives: 'Collect both entries in order', strategy: 'Read the first row', expected: 2,
+    }];
+    if (names.includes('replan_goal')) return ['replan_goal', {
+      decision: 'continue', objectives: 'Collect the missing entry', strategy: 'Inspect the other row', expected: 1,
+    }];
+    if (names.includes('verify_goal')) return ['verify_goal', {
+      delivery: 'included', state: 'complete', expected: 1, cited: obs.evidence.map(e => e.id),
+    }];
+    const i = obs.goalPlan?.replans ?? 0;
+    const target = obs.controls.find(c => c.label === titles[i]).ref;
+    return obs.savedNotes.length === i ? ['save_item', { target }] :
+      ['finish', { evidence: target, message: obs.savedNotes.join(', ') }];
+  };
+  const run = await wait((await accepted('chat', { message, record: false })).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.replans, 1);
+  assert.equal(run.result.modelCalls, 8);
+  assert.equal(run.result.completion.expected, 2);
+  assert.deepEqual(run.result.completion.cited, ['f1', 'f2']);
+  assert.equal(run.result.answer, titles.join(', '));
+  assert.deepEqual(actions, ['tap']);
+  const repair = model.calls.find(c => c.names.includes('replan_goal'));
+  assert.deepEqual(repair.names, ['replan_goal']);
+  assert.equal(repair.observation.request, message);
+  assert.equal(repair.observation.completion.state, 'partial');
+  const events = await get('/api/runs/' + run.id + '/events');
+  assert.deepEqual(events.items.filter(e => ['planned', 'replanned'].includes(e.data.status))
+    .map(e => e.data.status), ['planned', 'replanned']);
 });
 
-test('the planner can correct invented search terms before any search action is dispatched', async t => {
+test('review rejects missing fields and fabricated citations without losing the collected record', async t => {
+  const { accepted, wait, model, afterTap, actions } = await setup(t);
+  const [title] = bookstoreResults(afterTap);
+  await wait((await accepted('step', { step: action })).id);
+  for (const invalid of [false, true]) {
+    let saved = false;
+    model.choose = obs => {
+      if (obs.completion) return ['replan_goal', { decision: 'stop' }];
+      if (obs.evidence) return ['verify_goal', invalid
+        ? { delivery: 'included', state: 'complete', expected: 1, cited: ['made-up'] }
+        : { delivery: 'included', state: 'partial', expected: 1, cited: ['f1'], missing: '缺少评分' }];
+      const target = obs.controls.find(c => c.label === title).ref;
+      if (saved) return ['finish', { evidence: target, message: '全部核实' }];
+      saved = true;
+      return ['save_item', { target }];
+    };
+    const run = await wait((await accepted('chat', { message: '列出名称和评分', record: false })).id);
+    assert.equal(run.status, 'needs_review');
+    assert.equal(run.reason, invalid ? 'GOAL_UNVERIFIED' : 'GOAL_INCOMPLETE');
+    assert.equal(run.result.completion.state, invalid ? 'unverified' : 'partial');
+    assert.equal(run.result.partialItems[0].title, title);
+    assert.equal(run.result.items, undefined);
+    assert.notEqual(run.result.answer, '全部核实');
+    assert.equal(run.result.modelCalls, invalid ? 3 : 4);
+    assert.deepEqual(model.calls.at(-1).names, [invalid ? 'verify_goal' : 'replan_goal']);
+  }
+  assert.deepEqual(actions, ['tap']);
+});
+
+test('the model can report a short result set without the host retrying for the requested count', async t => {
+  const { accepted, wait, afterTap, model, actions } = await setup(t);
+  const titles = bookstoreResults(afterTap);
+  await wait((await accepted('step', { step: action })).id);
+  const message = `在 ${app} 搜索书店，按顺序给我前 3 家的名称`;
+  const answer = `当前页面仅显示两家：${titles.join('、')}。`;
+  model.choose = obs => obs.completion ? ['replan_goal', { decision: 'stop' }]
+    : ['finish', { evidence: obs.controls[0].ref, completion: 'partial', missing: '第三家', message: answer }];
+  const run = await wait((await accepted('chat', { message })).id);
+  assert.equal(run.status, 'needs_review');
+  assert.equal(run.reason, 'GOAL_INCOMPLETE');
+  assert.deepEqual(run.result.completion, { state: 'partial', method: 'direct', missing: '第三家' });
+  assert.equal(run.result.modelCalls, 2);
+  assert.equal(run.result.answer, answer);
+  assert.deepEqual(actions, ['tap']);
+});
+
+test('the model can choose to wait and recheck the page before reporting a numbered search', async t => {
   const { accepted, wait, model, actions, afterTap } = await setup(t);
   const titles = bookstoreResults(afterTap);
   await wait((await accepted('step', { step: action })).id);
-  const beforePlan = [];
-  model.plan = () => {
-    beforePlan.push(actions.slice());
-    return { app, query: beforePlan.length < 3 ? '咖啡店' : '书店', limit: 2, format: 'json' };
-  };
+  model.choose = obs => model.calls.length === 1 ? ['wait', {}] : answerFromRows(obs);
   const message = `在 ${app} 搜索书店，列出前 2 家店名，返回 JSON 数组`;
   const run = await wait((await accepted('chat', { message })).id);
   assert.equal(run.status, 'succeeded', JSON.stringify(run));
-  assert.equal(run.result.modelCalls, 3);
-  assert.deepEqual(beforePlan, [['tap'], ['tap'], ['tap']]);
-  assert.deepEqual(actions, ['tap', 'swipe']);
-  assert.deepEqual(run.result.items.map(item => item.title), titles);
-  assert.deepEqual(model.plans.map(p => p.observation.message), [message, message, message]);
-  assert.ok(model.plans.every(p => !JSON.stringify(p.messages).includes('咖啡店')));
+  assert.equal(run.result.modelCalls, 2);
+  assert.deepEqual(JSON.parse(run.result.answer), titles);
+  assert.deepEqual(actions, ['tap']);
+  assert.notEqual(model.calls[0].observation.observationId, model.calls[1].observation.observationId);
 });
 
 test('HTTP drives the shared device, conversation and agent services without Desktop', async (t) => {

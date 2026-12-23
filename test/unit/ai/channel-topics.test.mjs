@@ -1,37 +1,17 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
-import { topicCount } from '../../../dist/ai/conversation/channel-topics.js';
 import { visualView } from '../../../dist/perception/capture.js';
 import { imageTarget } from '../../../dist/perception/image/matching.js';
 
 const query = '城市风景';
 const request = '使用微信，搜索微信视频号的' + query + '内容，获取前五条视频的主题';
 const channelFirst = '使用微信，用视频号搜索codex，获取前五条视频的主题信息';
-test('the short visual route excludes extra instructions, unrelated terms and unsupported counts', () => {
-  assert.equal(topicCount(request, query), 5);
-  assert.equal(topicCount(request.replace('五', '3'), query), 3);
-  for (const other of [request + '并转发', '不要' + request, request.replace('五', '七'),
-    request.replace('主题', '作者'), request.replace(query, '别的关键词')])
-    assert.equal(topicCount(other, query), undefined);
-});
-
-test('the channel-first route requires the complete search and topic request', () => {
-  assert.equal(topicCount(channelFirst, 'codex'), 5);
-  assert.equal(topicCount('在微信视频号里搜索 codex，整理前3条主题', 'codex'), 3);
-  assert.equal(topicCount('使用微信，用视频号搜索优质内容，列出前五条主题', '优质内容'), 5);
-  for (const message of [
-    '不要' + channelFirst, channelFirst + '并转发', channelFirst.replace('codex', 'codex并打开相册'),
-    channelFirst.replace('用视频号', '用其他应用'), channelFirst.replace('五', '七'),
-    channelFirst.replace('主题信息', '主题和作者'), channelFirst.replace('codex', 'codex教程'),
-  ]) assert.equal(topicCount(message, 'codex'), undefined, message);
-});
-
 const topics = ['江边落日', '山城夜景', '湖畔晨雾', '公园花展', '旧街建筑'];
 const results = '.plugin.webview.ui.tools.fts.MMFTSSearchTabWebViewUI';
 const windows = ['.ui.LauncherUI', '.plugin.fts.ui.FTSMainUI', results, results, results];
-const words = ['微信', '发现', '最近在搜', query, '全部', '视频'];
 const word = (x, y, i) => `<g transform="translate(${x} ${y})">
   <rect x="-38" y="-18" width="76" height="36" fill="rgb(${32 + i * 16},32,32)"/>
   ${i === 3 ? '<path fill="white" d="M-31 -14h20v28h-20z M12 -14h20v12H12z"/>' : ''}
@@ -64,174 +44,164 @@ const pages = await Promise.all([
   frame(bar(false)), grid([1, 2, 3, 4], 250), grid([3, 4, 5, 6], 204),
 ]);
 
-async function run({ start = 0, wrongQuery, blocked, lastPage, anchors = [], message = request,
-  resume, feedChange, stayInFeed, backError, blockedAfterRead } = {}) {
-  const actions = [], records = [], calls = [], events = [], lookups = [], checkpoints = [];
-  let page = start, frames = 0, scans = 0;
+const line = (text, x, y) => ({ text, confidence: .97, x, y });
+const heading = [line(query, .35, .08), line('全部', .28, .15), line('视频', .75, .15)];
+const captions = from => topics.slice(from, from + 4).map((topic, i) =>
+  line(topic, i % 2 ? .7 : .25, i < 2 ? .55 : .88));
+const labels = [
+  [line('微信', .15, .95), line('发现', .65, .95), line('搜索', .83, .075)],
+  [line('最近在搜', .13, .17), line(query, .25, .205)],
+  heading, [...heading, ...captions(0)], [...heading, ...captions(2)],
+];
+
+async function run(choose, {
+  start = 0, blocked, anchors = [], message = request, resume, images = true, lines,
+} = {}) {
+  const actions = [], records = [], calls = [], checkpoints = [];
+  let page = start;
   const device = {
     async snapshot() {
-      if (page === -2) return {
-        app: 'com.huawei.android.launcher', window: '.Launcher', width: 1080, height: 2240, rotation: 0,
-        controls: [{ labels: ['微信'], id: 'wechat', role: 'android.widget.TextView', enabled: true,
-          bounds: { x: 100, y: 100, width: 90, height: 100 } }],
-      };
-      if (page === -1) return visualView({
-        app: 'com.tencent.mm', window: '.plugin.finder.ui.FinderHomeAffinityUI', windowIdentity: 'feed',
-        width: 1080, height: 2240, rotation: 0, controls: [], visualEditorInactive: true,
-        ...(frames >= 2 ? feedChange : {}),
-      }, 'playing-' + ++frames, pages[frames % 2]);
-      return visualView({ app: 'com.tencent.mm', windowIdentity: 'window-' + page, window: windows[page],
-        controls: [], width: 1080, height: 2240, rotation: 0 }, 'frame-' + page,
-      page === 4 && lastPage ? lastPage : pages[page]);
+      const window = page === -1 ? '.plugin.finder.ui.FinderHomeAffinityUI' : windows[page];
+      return visualView({ app: 'com.tencent.mm', windowIdentity: 'window-' + page, window,
+        controls: [], width: 1080, height: 2240, rotation: 0, visualEditorInactive: true },
+        'frame-' + page, pages[page] ?? pages[3]);
     },
-    async perform(step) { actions.push(step); page = page === -2 ? 0 : page + 1; },
-    async back() {
-      actions.push({ kind: 'back' });
-      if (backError) throw Error(backError);
-      if (!stayInFeed) page = 0;
-    },
+    async perform(step) { actions.push(step.kind); page++; },
+    async back() { actions.push('back'); page = 0; },
     screenshot: assert.fail,
   };
-  const recognize = async (png, { width, height }) => {
-    const x = width === 900 ? .2 : .5;
-    let text;
-    if (height > 200) text = blocked || (blockedAfterRead && ++scans > 2) ? '请完成安全验证' : '微信';
-    else {
-      const pixel = await sharp(png).extract({ left: Math.floor(x * width), top: Math.floor(height / 2),
-        width: 1, height: 1 }).raw().toBuffer();
-      text = words[(pixel[0] - 32) / 16];
-      if (text === query) text = wrongQuery ? query + '其他' : message === channelFirst ? 'codex' : query;
-    }
-    return text ? [{ text, confidence: .97, x, y: .5 }] : [];
+  const recognize = async (_png, { width, height }) => {
+    assert.deepEqual([width, height], [1080, 2240], 'no separate app-specific OCR checks');
+    if (page === blocked) return [line('请完成安全验证', .5, .5)];
+    return lines ?? labels[page] ?? [line('正在播放', .5, .5)];
   };
   const decide = async (messages, tools, _deadline, count) => {
     count();
-    calls.push({ messages, tools: tools.map(t => t.function.name) });
-    if (page === -2) {
-      const obs = JSON.parse(messages.at(-1).content);
-      assert.deepEqual(obs.videoSearch, { query: 'codex', verified: false });
-      return { role: 'assistant', content: null, tool_calls: [
-        { id: 'launcher', type: 'function', function: { name: 'tap',
-          arguments: JSON.stringify({ observationId: obs.observationId, target: obs.controls[0].ref }) } },
-      ] };
+    const obs = JSON.parse(messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
+    const names = tools.map(t => t.function.name);
+    if (names.includes('replan_goal')) {
+      calls.push('replan_goal');
+      const args = { observationId: obs.observationId, decision: 'stop' };
+      return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'repair',
+        function: { name: 'replan_goal', arguments: JSON.stringify(args) } }] };
     }
-    // The general planner must not be given a synthetic authorization to tap.
-    if (!calls.at(-1).tools.includes('report_topics')) throw Error('MODEL_REFUSED');
-    const args = { observationId: 'cards', ...Object.fromEntries(topics.map((topic, i) => ['topic' + (i + 1), topic])) };
+    if (names.includes('verify_goal')) {
+      calls.push('verify_goal');
+      const args = { observationId: obs.observationId, delivery: 'included', state: 'unverified', expected: 5, missing: '缺少其他页面的证据' };
+      return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'audit',
+        function: { name: 'verify_goal', arguments: JSON.stringify(args) } }] };
+    }
+    assert.equal(obs.videoSearch, undefined);
+    assert.equal(obs.taskProgress, undefined);
+    assert.ok(!names.includes('report_topics'));
+    assert.doesNotMatch(messages[0].content, /微信|视频号|放大镜/);
+    assert.equal(JSON.parse(messages[1].content).dialogue.at(-1).user, message);
+    const ref = label => obs.screenText.find(item => item.text === label && !item.source).ref;
+    const [name, args] = choose({ obs, names, ref, page, actions, index: calls.length });
+    calls.push(name);
+    assert.ok(names.includes(name), name);
     return { role: 'assistant', content: null, tool_calls: [
-      { id: 'summary', type: 'function', function: { name: 'report_topics', arguments: JSON.stringify(args) } },
+      { id: 'call-' + calls.length, type: 'function', function: {
+        name, arguments: chatArguments(name, obs.observationId, args),
+      } },
     ] };
   };
   const dialogue = resume ? [{ user: message, reason: 'STALE_OBSERVATION' }, { user: '继续' }] : [{ user: message }];
   const result = await runConversation(device, 'android:test', 'android', dialogue, decide,
-    AbortSignal.timeout(12000), async step => records.push(step), (name, status) => events.push({ name, status }),
-    () => true, undefined, true, undefined, recognize, undefined, {
+    AbortSignal.timeout(12000), async step => records.push(step), () => {}, () => true, undefined, images,
+    undefined, recognize, undefined, {
       previous: resume && { request: message, notes: [], lastAction: 'tap_visual', review: false, ...resume },
-      save(state) { checkpoints.push(state); }, navigationAnchors() { lookups.push(page); return anchors; },
+      save(state) { checkpoints.push(state); }, navigationAnchors() { return anchors; },
     });
-  return { result, actions, records, calls, events, lookups, checkpoints };
+  return { result, actions, records, calls, checkpoints };
 }
 
-test('five WeChat topics use verified navigation, a single swipe and one ordered image request', async () => {
-  const anchors = await Promise.all([['搜索', 895, 166], [query, 271, 459], ['视频', 807, 326]].map(
-    async ([label, x, y], i) => ({ label, anchor: await imageTarget(pages[i], { x: x / 1080, y: y / 2240 }) }),
-  ));
-  const { result, actions, records, calls, events, lookups } = await run({ anchors });
-  assert.equal(result.status, 'succeeded', JSON.stringify({ reason: result.reason, actions, events }));
-  assert.equal(result.answer, topics.map((topic, i) => (i + 1) + '. ' + topic).join('\n'));
-  assert.equal(result.modelCalls, 1);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(actions.map(step => step.kind), ['tap', 'tap', 'tap', 'swipe']);
-  assert.ok(actions[3].from.y > actions[3].to.y);
-  assert.deepEqual(lookups, [0, 2]);
-  assert.deepEqual(events.filter(e => e.name.includes('复用')).map(e => e.name),
-    ['复用已验证的导航，点击搜索', '复用已验证的导航，点击微信搜索视频分类']);
-  assert.deepEqual(records.map(s => s.action), ['tapImage', 'tapImage', 'tapImage', 'swipe', 'checkImage']);
-  assert.equal(records[1].label, '最近在搜匹配项');
-  assert.ok(!JSON.stringify(records).includes(query));
-  const images = calls[0].messages.flatMap(m => Array.isArray(m.content) ? m.content.filter(c => c.type === 'image_url') : []);
-  assert.equal(images.length, 1);
-  const sheet = Buffer.from(images[0].image_url.url.split(',')[1], 'base64');
-  const { data, info } = await sharp(sheet).raw().toBuffer({ resolveWithObject: true });
-  assert.deepEqual([info.width, info.height], [540, 1410]);
-  const shades = [50, 520, 990].flatMap(y => [70, 330].map(x => data[(info.width * y + x) * info.channels]));
-  assert.ok([20, 40, 60, 80, 100, 238].every((v, i) => Math.abs(shades[i] - v) < 4), JSON.stringify(shades));
-});
-
-test('a channel-first request from the Android launcher enters verified WeChat global search', async () => {
-  const { result, records } = await run({ start: -2, message: channelFirst });
-  assert.equal(result.status, 'succeeded', result.reason);
-  assert.equal(records[0].reading.label, '微信');
-  assert.deepEqual(records.slice(1, 4).map(s => s.label), ['搜索', '最近在搜匹配项', '微信搜索视频分类']);
-});
-
-test('continuing a stale Channels search leaves the moving feed once and rechecks the global search button', async () => {
-  const { result, records, actions, calls, checkpoints } = await run({ start: -1, message: channelFirst, resume: {} });
-  assert.equal(result.status, 'succeeded', result.reason);
-  assert.deepEqual(actions.map(s => s.kind), ['back', 'tap', 'tap', 'tap', 'swipe']);
-  assert.equal(records[0].action, 'back');
-  assert.equal(records[0].inApp, 'com.tencent.mm');
-  assert.equal(records[1].label, '搜索');
-  assert.equal(calls.length, 1);
-  assert.ok(calls[0].tools.includes('report_topics'));
-  assert.deepEqual(checkpoints.slice(0, 3).map(s => s.review), [false, true, false]);
-});
-
-test('leaving Channels refuses a new window, changed display, editor, verification or unsafe resumption', async () => {
-  for (const change of [
-    { windowIdentity: 'other' }, { window: '.plugin.finder.ui.FinderPostUI' }, { app: 'another' },
-    { width: 1081 }, { rotation: 90 }, { visualStatusBarHeight: 90 },
-    { visualEditorInactive: false }, { visualEditorInactive: undefined },
-  ]) {
-    const r = await run({ start: -1, feedChange: change });
-    assert.equal(r.result.reason, 'STALE_OBSERVATION');
-    assert.deepEqual([r.actions, r.records, r.calls], [[], [], []]);
-  }
-  for (const [options, reason] of [
-    [{ blocked: true }, 'SENSITIVE_OR_BLOCKED_SCREEN'], [{ blockedAfterRead: true }, 'SENSITIVE_OR_BLOCKED_SCREEN'],
-    [{ resume: { review: true } }, 'RESUME_REVIEW_REQUIRED'],
-    [{ resume: { notes: ['已读第一条'] } }, 'STALE_OBSERVATION'],
-    [{ resume: { goals: { completed: ['搜索「' + query + '」'], remaining: [], readings: [null] } } }, 'STALE_OBSERVATION'],
-    [{ message: '不要操作手机，只查看视频号' }, 'STALE_OBSERVATION'],
-  ]) {
-    const r = await run({ start: -1, ...options });
-    assert.equal(r.result.reason, reason);
-    assert.deepEqual([r.actions, r.records, r.calls], [[], [], []]);
-  }
-});
-
-test('a persistent video or lost Back receipt never triggers another automatic Back', async () => {
-  const stayed = await run({ start: -1, stayInFeed: true });
-  assert.equal(stayed.result.reason, 'STALE_OBSERVATION');
-  assert.match(stayed.result.answer, /暂停/);
-  assert.doesNotMatch(stayed.result.answer, /解锁/);
-  assert.deepEqual(stayed.actions, [{ kind: 'back' }]);
-  const lost = await run({ start: -1, backError: 'ACTION_OUTCOME_UNKNOWN' });
-  assert.equal(lost.result.reason, 'ACTION_OUTCOME_UNKNOWN');
-  assert.deepEqual(lost.actions, [{ kind: 'back' }]);
-  assert.deepEqual(lost.records, []);
-  assert.equal(lost.checkpoints.at(-1).review, true);
-});
-
-test('a mismatched recent query leaves the device untouched and returns to ordinary chat', async () => {
-  const { result, actions, records, calls } = await run({ start: 1, wrongQuery: true });
-  assert.deepEqual(actions, []);
-  assert.deepEqual(records, []);
-  assert.equal(result.reason, 'MODEL_REFUSED');
-  assert.equal(calls.length, 1);
-  assert.ok(!calls[0].tools.includes('report_topics'));
-});
-
-test('a verification dialog detected outside the navigation crop blocks every action and model call', async () => {
-  const { result, actions, records, calls } = await run({ blocked: true });
+test('a cross-screen answer backed only by a swipe note cannot pass review', async () => {
+  const answer = '五条主题是' + topics.join('、') + '。';
+  const note = topics.slice(0, 4).join('、');
+  const { result, calls, actions, records } = await run(({ page, ref, actions, index, obs }) => {
+    assert.equal(page, index);
+    assert.equal(actions.length, index, 'no action may precede its decision');
+    if (page < 3) return ['tap', { target: ref(['搜索', query, '视频'][page]) }];
+    if (page === 3) return ['swipe', { direction: 'up', note }];
+    assert.deepEqual(obs.savedNotes, [note]);
+    return ['finish', { message: answer, evidence: ref(topics[4]) }];
+  });
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'SENSITIVE_OR_BLOCKED_SCREEN');
-  assert.deepEqual([actions, records, calls], [[], [], []]);
+  assert.equal(result.reason, 'GOAL_UNVERIFIED');
+  assert.deepEqual(calls, ['tap', 'tap', 'tap', 'swipe', 'finish', 'verify_goal', 'replan_goal']);
+  assert.equal(result.modelCalls, calls.length);
+  assert.deepEqual(actions, calls.slice(0, -3));
+  assert.deepEqual(records.map(s => s.action),
+    ['tapScreenText', 'tapScreenText', 'tapScreenText', 'swipe', 'checkScreenText']);
 });
 
-test('a broken overlap after scrolling cannot produce a summary or a second swipe', async () => {
-  const { result, actions, calls } = await run({ lastPage: await grid([4, 3, 5, 6], 204) });
-  assert.equal(result.reason, 'FINDINGS_INCOMPLETE');
-  assert.deepEqual(actions.map(step => step.kind), ['tap', 'tap', 'tap', 'swipe']);
-  assert.deepEqual(calls, []);
+test('ordinary visual search answers on the first result screen without tapping another category', async () => {
+  const answer = '可见结果包括 DeepSeek 使用教程和应用介绍。';
+  const lines = [line('DeepSeek', .35, .08), line('全部', .28, .15), line('账号', .4, .15),
+    line('DeepSeek 使用教程', .24, .55), line('DeepSeek 应用介绍', .72, .55)];
+  const { result, actions, records, calls } = await run(({ obs, index }) => {
+    assert.equal(index, 0);
+    assert.deepEqual(obs.screenText.map(t => t.text), lines.map(l => l.text));
+    return ['finish_visual', { message: answer, x: 373 / 1080, y: 177 / 2240 }];
+  }, { start: 3, message: '打开微信，搜索 DeepSeek，把结果反馈给我', lines });
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.answer, answer);
+  assert.deepEqual(calls, ['finish_visual']);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(records.map(s => s.action), ['checkImage']);
+});
+
+test('matching historical anchors are hints, never permission to tap before the model decides', async () => {
+  const anchor = await imageTarget(pages[0], { x: 895 / 1080, y: 166 / 2240 });
+  const { result, actions, calls, records } = await run(({ actions }) => {
+    assert.deepEqual(actions, []);
+    return ['ask_user', { message: '需要限定哪段时间的内容？' }];
+  }, { anchors: [{ label: '搜索', anchor }] });
+  assert.equal(result.replyRequested, true, result.reason);
+  assert.deepEqual(calls, ['ask_user']);
+  assert.deepEqual([actions, records], [[], []]);
+});
+
+test('a resumed feed does not trigger an automatic Back or a new search', async () => {
+  const { result, actions, records, calls } = await run(({ obs, actions }) => {
+    assert.deepEqual(actions, []);
+    assert.equal(obs.resumed.lastAction, 'tap_visual');
+    assert.deepEqual(obs.savedNotes, ['已读第一条']);
+    return ['ask_user', { message: '请确认当前视频是否属于目标结果。' }];
+  }, { start: -1, message: channelFirst, resume: { notes: ['已读第一条'] } });
+  assert.equal(result.replyRequested, true, result.reason);
+  assert.deepEqual(calls, ['ask_user']);
+  assert.deepEqual([actions, records], [[], []]);
+  const pending = await run(assert.fail, { start: -1, resume: { review: true } });
+  assert.equal(pending.result.reason, 'RESUME_REVIEW_REQUIRED');
+  assert.deepEqual([pending.actions, pending.records, pending.calls], [[], [], []]);
+});
+
+test('a resumed result cannot use legacy notes as verified evidence', async () => {
+  const answer = topics.join('；');
+  const { result, actions, records, calls } = await run(({ obs, ref }) => {
+    assert.deepEqual(obs.savedNotes, topics.slice(0, 2));
+    return ['finish', { message: answer, evidence: ref(topics[4]) }];
+  }, {
+    start: 4, images: false,
+    resume: { notes: topics.slice(0, 2), goals: { completed: [], remaining: ['搜索「旧词」'], readings: [] } },
+  });
+  assert.equal(result.status, 'needs_review');
+  assert.equal(result.reason, 'GOAL_UNVERIFIED');
+  assert.deepEqual(calls, ['finish', 'verify_goal', 'replan_goal']);
+  assert.deepEqual(actions, []);
+  assert.deepEqual(records.map(s => s.action), ['checkScreenText']);
+});
+
+test('an OCR verification prompt blocks both initial and subsequent decisions', async () => {
+  for (const blocked of [0, 1]) {
+    const { result, actions, records, calls } = await run(({ ref }) =>
+      ['tap', { target: ref('搜索') }], { blocked });
+    assert.equal(result.status, 'needs_review');
+    assert.equal(result.reason, 'SENSITIVE_OR_BLOCKED_SCREEN');
+    assert.deepEqual(calls, blocked ? ['tap'] : []);
+    assert.deepEqual(actions, calls);
+    assert.deepEqual(records.map(s => s.action), blocked ? ['tapScreenText'] : []);
+  }
 });

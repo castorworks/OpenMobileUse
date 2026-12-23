@@ -41,4 +41,4 @@ export interface Decide {
 
 export type PromptImage = { url: string; text: string; width: number; height: number };
 
-export type InferenceOptions = { observationIdInInput?: boolean };
+export type InferenceOptions = { observationIdInInput?: boolean; reviewAttempt?: 1 | 2 };

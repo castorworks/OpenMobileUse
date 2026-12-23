@@ -14,7 +14,7 @@ export async function retryDelay(attempt: number, deadline: number, signal: Abor
   signal.throwIfAborted();
   const remaining = deadline - Date.now();
   if (remaining <= 0) throw Error('TIME_BUDGET');
-  const delay = Math.min(150 * 2 ** (attempt - 1), 2000, remaining);
+  const delay = Math.min(150 * 2 ** (attempt - 1), 15_000, remaining);
   try {
     await timers.setTimeout(delay, undefined, { signal });
   } finally {

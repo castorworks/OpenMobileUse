@@ -1,7 +1,7 @@
 import { ActionExecutor, AppNotForeground } from '../../execution/executor.js';
 import { appLookup } from '../../skills/application.js';
 import type { inspectFrame } from './perception.js';
-import type { GoalVerifier } from './goal-verifier.js';
+import type { ActionReceipts } from './action-receipts.js';
 import type { Platform } from '../../devices/types.js';
 import { readObservation, reason } from '../../execution/observation.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
@@ -24,7 +24,7 @@ export type PendingInput = {
 
 export type PendingLaunch = { targetApp: string; recording: RecordedStep; description: string };
 export type SingleSwipe = {
-  start?: SwipeStart; report?: { status: string; reason?: string; answer: string }; followed?: boolean;
+  start?: SwipeStart; report?: { status: string; reason?: string; answer: string };
   readback?: Awaited<ReturnType<typeof verifySingleSwipe>>;
 };
 type NativeOutcome = {
@@ -39,7 +39,7 @@ type NativeOutcome = {
 
 export function nativeDispatcher(
   device: StepDevice, identity: string, platform: Platform,
-  signal: AbortSignal, bounded: AbortSignal, record: (step: RecordedStep) => Promise<void>, goals: GoalVerifier,
+  signal: AbortSignal, bounded: AbortSignal, record: (step: RecordedStep) => Promise<void>, receipts: ActionReceipts,
   swipeRequest: ReturnType<typeof singleSwipeRequest>, single: SingleSwipe,
 ) {
   const executor = new ActionExecutor(device, identity, bounded);
@@ -47,16 +47,15 @@ export function nativeDispatcher(
   const observe = () => readObservation(() => device.snapshot(), bounded);
   let lastSwipePreview: Buffer | undefined;
   let lastSwipeView: ReturnType<typeof swipeObservation> | undefined;
-  const { inputs } = goals;
+  const { inputs } = receipts;
 
   async function dispatch(
     name: string, a: Record<string, string>, description: string, view: View,
-    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch, rankedScroll }: {
+    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch }: {
       target?: { node: Control; selector: Selector };
       captured: Awaited<ReturnType<typeof inspectFrame>>; native: ReturnType<typeof swipeObservation>;
       page: string; pixels?: Buffer; checkTarget: (view: View) => void; lastDispatch: string;
       beforeDispatch: () => void;
-      rankedScroll?: number;
     },
   ): Promise<NativeOutcome> {
     const { frame, screenText } = captured;
@@ -71,25 +70,24 @@ export function nativeDispatcher(
     else if (name === 'dismiss_keyboard') command = { action: 'dismissKeyboard' };
     else if (name === 'swipe') {
       // Leave overlapping rows on the screen when reading autoplay cards.
-      if (view.visualMotion && (a.direction === 'up' || a.direction === 'down')) rankedScroll ??= 0.36;
+      const distance = view.visualMotion && (a.direction === 'up' || a.direction === 'down') ? 0.36 : undefined;
       const [fromX, fromY, toX, toY] = (
         {
           // Keep overlapping rows in view and avoid starting a gesture in
           // the pinned search bar or category strip.
-          up: rankedScroll ? [0.5, 0.8, 0.5, 0.8 - rankedScroll] : [0.5, 0.78, 0.5, 0.26],
-          down: rankedScroll ? [0.5, 0.42, 0.5, 0.42 + rankedScroll] : [0.5, 0.26, 0.5, 0.78],
+          up: distance ? [0.5, 0.8, 0.5, 0.8 - distance] : [0.5, 0.78, 0.5, 0.26],
+          down: distance ? [0.5, 0.42, 0.5, 0.42 + distance] : [0.5, 0.26, 0.5, 0.78],
           left: [0.78, 0.5, 0.26, 0.5],
           right: [0.26, 0.5, 0.78, 0.5],
         } as Record<string, number[]>
       )[a.direction];
       command = { action: 'swipe', fromX, fromY, toX, toY,
-        ...(rankedScroll && rankedScroll < 0.42 ? { durationMs: 700 } : {}) };
+        ...(distance && distance < 0.42 ? { durationMs: 700 } : {}) };
     } else if (name === 'input_text')
       command = { action: 'input', ...target!.selector, text: a.text, replace: true };
     else command = { action: name, ...target?.selector };
     const { step } = await compileStep(command, platform);
-    const limitedSwipe = step.kind === 'swipe' && (a.direction === 'up' || swipeRequest?.anyDirection)
-      ? swipeRequest : undefined;
+    const limitedSwipe = step.kind === 'swipe' ? swipeRequest : undefined;
     // A feed may keep the same controls while only the rendered item or its caption changes.
     // Use frame changes for swipes only. They do not verify that a new item was read.
     const swipeView = step.kind === 'swipe' ? native : undefined;
@@ -105,7 +103,7 @@ export function nativeDispatcher(
       atDispatch = fresh;
     });
     if (limitedSwipe && single.start) return { outcome: 'SWIPE_LIMIT_REACHED' };
-    if (step.kind === 'tap' && target && goals.waitingForSwitch(view, target.node))
+    if (step.kind === 'tap' && target && receipts.waitingForSwitch(view, target.node))
       return { outcome: 'SWITCH_STATE_UNVERIFIED' };
     if (signature === lastDispatch &&
       (!swipeView || (lastSwipeView && sameSwipeObservation(lastSwipeView, swipeView))) &&
@@ -140,16 +138,16 @@ export function nativeDispatcher(
           single.readback = checked;
           return true;
         } : undefined,
-        launch: targetApp => goals.guardLaunch(targetApp),
+        launch: targetApp => receipts.guardLaunch(targetApp),
       });
       if (result.action === 'goHome') home = result.foregroundApp;
-      if (result.action === 'launch' && result.foregroundApp) goals.expectForeground(result.foregroundApp);
+      if (result.action === 'launch' && result.foregroundApp) receipts.expectForeground(result.foregroundApp);
     } catch (error) {
       // Validation failures before beforeSwipe leave the first dispatch
       // available. After that boundary an exception is not a receipt.
       if (limitedSwipe && single.start && !signal.aborted) throw Error('ACTION_OUTCOME_UNKNOWN', { cause: error });
       if (step.kind === 'launch' && error instanceof AppNotForeground) {
-        goals.expectForeground(error.targetApp);
+        receipts.expectForeground(error.targetApp);
         return { outcome: 'APP_NOT_FOREGROUND', pendingLaunch: { targetApp: error.targetApp, recording, description } };
       }
       if (step.kind === 'input' && reason(error) === 'INPUT_NOT_VERIFIED') {
@@ -165,7 +163,7 @@ export function nativeDispatcher(
     // A submit paired with a deferred search is recorded atomically as
     // verifiedSearch once the result is visible, never as a bare submit.
     const tapped = step.kind === 'tap' && target && matchingControls(atDispatch, target.selector)[0];
-    if (!(tapped && target && goals.tapped(atDispatch, tapped, target.selector)))
+    if (!(tapped && target && receipts.tapped(atDispatch, tapped, target.selector)))
       await record(recording);
     if (step.kind === 'input') inputs.verified(view.app, step.selector, step.text);
     return { outcome: 'dispatched', signature, priorLabels, home };

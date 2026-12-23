@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
@@ -76,7 +77,7 @@ for (const images of [true, false]) test('opaque chat uses a rematched icon, two
     assert.ok(names.includes(name), name);
     assert.equal(names.includes('input_focused'), name === 'input_focused');
     return { role: 'assistant', content: null, tool_calls: [{ id: obs.observationId, type: 'function',
-      function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) } }] };
+      function: { name, arguments: chatArguments(name, obs.observationId, args) } }] };
   };
   const result = await runConversation(live.device, identity, 'android', [{ user: '给 alex 发消息，说你好' }],
     decide, signal, async step => steps.push(step), () => {}, () => true, undefined, images, undefined,

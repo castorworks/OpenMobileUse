@@ -188,7 +188,7 @@ test('HTTP chat refuses a second up request after only the playback timer change
     const obs = JSON.parse(body.messages.findLast(m => m.role === 'user' && typeof m.content === 'string').content);
     const name = ++decisions <= 2 ? 'swipe' : 'finish';
     const args = name === 'swipe' ? { direction: 'up' } :
-      { evidence: obs.controls.find(c => c.id === 'seek').ref, message: obs.singleSwipe.readback + ' 当前进度 00:02。' };
+      { completion: 'complete', evidence: obs.controls.find(c => c.id === 'seek').ref, message: obs.singleSwipe.readback + ' 当前进度 00:02。' };
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [
       { id: obs.observationId, type: 'function', function: { name, arguments: JSON.stringify({ ...args, observationId: obs.observationId }) } },

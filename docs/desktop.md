@@ -82,17 +82,17 @@ With screenshots enabled, ask “Open the search box in my notes” or “Open t
 
 A single-model service uses [local UI-Venus](cli.md#install-and-test-ui-venus-locally) when installed, otherwise the chat model. Hosts can also [configure a separate locator](cli.md#locating-graphical-buttons-by-description). Screenshot settings name potential image recipients. Send `/locate the magnifying glass at the top` to check a candidate point using the managed local model without tapping.
 
-Chat supports tapping, swiping, going back, launching apps, entering text in ordinary fields, and summarizing content while browsing. On Android, an instruction to return to the phone's home screen can invoke the system Home action and verify the default launcher. When the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run's instructions on the phone.
+The chat model can choose to tap, swipe, go back, launch an app, enter text in an ordinary field or summarize what it sees. For example, it can use the Android Home action when you ask to return to the home screen. If the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run’s instructions on the phone.
 
 For text entry, the service identifies an editable field and reads back its full value. A suggested search term can be a placeholder. A visible keyboard or text in a screenshot alone cannot identify the input target. If the only editor has no ID or label, is focused, and has a readable value, choose **Focused text field** in **Manual controls**.
 
-After three consecutive actions or waits with no visible change, the service prompts the model to try another route. After five, the turn can only verify the result, summarize progress or ask you for help.
+The model can wait for a change, try another route, report what it can see or ask you for help. The service retries temporary screen read failures and can pause a turn that keeps repeating the same steps.
 
-**Result unconfirmed** means an action was sent but the service could not verify its effect. Check the phone before retrying to avoid repeating the action. **Turn incomplete** flags unfinished steps. The service checks again for delayed app launches, edits and switch changes. If a search field becomes a static label, the service can verify the exact query alongside stable new results or a no-results notice. Suggestions and search history alone cannot confirm a search.
+**Result unconfirmed** means an action was sent but the service could not verify its effect. Check the phone before retrying to avoid repeating the action. **Turn incomplete** flags unfinished steps. For an information request, the model can answer from a visible results page even if it opened before the current turn.
 
 To open an app by name, the service matches the name locally against the phone’s list of installed apps. If several apps share a name, reply with the package or bundle ID. Some devices return only identifiers. The service recognizes a few common aliases on these devices. If the name cannot be matched, supply the ID or show the app icon on the home screen. A confirmed launch is recorded using its identifier.
 
-When closing the comments panel in Douyin, the service taps once inside the button, clear of the system gesture area, then checks the panel and the original video. When explicitly asked to swipe up once and check whether the video changed, it sends just one swipe and reports the result using the observed author or title before and after the gesture. The workbench marks the result for review if the evidence is insufficient or the device acknowledgment is missing.
+When you use a manual step to close the comments panel in Douyin, the service checks the panel and the original video after tapping once. In chat, an explicit request for a single swipe limits the gesture to one swipe. The model can use observations before and after the gesture to explain what changed.
 
 Use **Manual controls** in the right panel to tap, swipe, go back, or enter text from a stable preview. On a changing Android screen, the service can check the target region separately before tapping or swiping. If a target selected on an older preview has changed, the workbench cancels the tap and refreshes the preview. Select **Include manual actions in the recording** to append confirmed manual actions to the selected chat.
 
@@ -106,17 +106,17 @@ Opening a chat loads its latest 50 turns. Load older turns on demand and expand 
 
 1. Select **Take over** while a chat task is running. Like **Stop**, it stops scheduling new actions and waits for the phone to finish any action already dispatched. The workbench then refreshes the screen for manual control.
 2. Use the phone or **Manual controls** to complete the step. If you used the phone directly, select **Refresh screen** and check the result.
-3. To resume an eligible paused or cancelled task, select **Continue task** in the same chat, including after reopening it from history. The workbench sends “Continue” and keeps your draft. The service checks the saved progress against the current screen. If the task needs a decision, reply with the missing information.
+3. To resume an eligible paused or cancelled task, select **Continue task** in the same chat, including after reopening it from history. The workbench sends “Continue” and keeps your draft. The model receives the original request, saved notes and a fresh observation. If the task needs a decision, reply with the missing information.
 
 If the service paused because it detected a locked phone, you can also reply “Unlocked” after unlocking the phone. The service checks the lock state again before resuming the original task.
 
 ### Collect results in list order
 
-Try “Search for travel pillows, then collect the price, rating and two reviews for each of the first five products.” The workbench saves verified titles and attributes in list order. A review count or tag cannot satisfy a request for review text. Without an explicit number, each item needs at least one visible review. A truncated review provides only the visible excerpt. Sorting, filters and sign-in can change the order shown by the app.
+Try “Search for travel pillows, then collect the price, rating and two reviews for each of the first five products.” Specify how to order items and how to report missing details. Sorting, filters and sign-in can change what appears on the phone.
 
-For a request for the first few results without extra filters, the workbench can save a page of results before visiting individual items. It checks that the order is stable across two readings and that the attributes belong to the same row as the title. It links review text to the verified item on its detail page. Duplicate attributes or a full set of details do not displace a valid review. When the layout is unclear, the workbench tries other reading methods and leaves unverified fields pending.
+The model decides whether to scroll, open a detail page or record a finding. It can answer from the current screen or explain which items remain unreadable. Check the answer for missing or truncated information before using it.
 
-If the model stops early, the workbench checks for missing items and continues within the remaining time. If a time or retry limit pauses collection, the workbench saves progress. Select **Continue task** to read the phone again, even if the preview has expired. When an app requires sign-in or verification, complete it on the phone and continue in the same chat. Keep passwords and codes out of chat.
+If a time or retry limit pauses the turn, select **Continue task** to read the phone again, even if the preview has expired. When an app requires sign-in or verification, complete it on the phone and continue in the same chat. Keep passwords and codes out of chat.
 
 On HarmonyOS and Android, **Back** may remain available when only passive content in a small carousel changed. The service checks the page again before going back. A Back-only observation cannot authorize a tap, text input, swipe or acknowledgement.
 

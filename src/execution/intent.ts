@@ -1,6 +1,6 @@
 import type { Control } from '../devices/types.js';
 
-// Classify requests for task planning and controls for automatic list navigation.
+// Detect explicit permissions and consequential controls at dispatch.
 const actions = {
   transfer: /^(?:转账|汇款|打款|transfer\b|send money\b)/,
   pay: /^(?:支付(?!宝)|付款|付钱|扣款|pay\b|confirm payment\b|make (?:a )?payment\b)/,
@@ -63,6 +63,9 @@ function requestedEffects(text: string) {
       // Clearing an editor grants no permission to delete a record.
       if (/^清空(?:当前)?(?:输入框|文本框|搜索框)(?:的?内容)?$|^清空输入内容$/.test(command)) continue;
       const impact = effect(command);
+      // A request for a reply here does not identify an external recipient.
+      // Keep this check on instructions only. A phone's Send button still writes.
+      if (impact === 'send' && /(?:发送?|转发)给我(?:看看?|就好)?[吧呀啊]?$|\bsend\s+me\b/u.test(command)) continue;
       if (impact) requested.add(impact);
     }
   }
@@ -78,10 +81,9 @@ function identifier(node: Control) {
 const search = /^(?:搜索|查询|search)(?:[, ]*\s*(?:按钮|button))?$/;
 const mutating = /^(?:保存|更改|修改|修改密码|编辑|关注|点赞|收藏|同意|授权|开启|启用|停用|禁用|清除|重置|加入购物车|添加|订阅|安装|save\b|edit\b|follow\b|like\b|accept\b|allow\b|enable\b|disable\b|reset\b|add\b|subscribe\b|install\b)/;
 
-export function isWriteTarget(node: Control) {
-  if (node.editable) return false;
-  const labels = node.labels.map(normalize);
-  const id = identifier(node);
+export function targetImpacts(node?: Control, label?: string): Impact[] {
+  const labels = [...(node && !node.editable ? node.labels : []), ...(label ? [label] : [])].map(normalize);
+  const id = node && !node.editable ? identifier(node) : '';
   const effects = new Set<Impact>();
   for (const label of labels) {
     const kind = effect(label);
@@ -92,9 +94,22 @@ export function isWriteTarget(node: Control) {
   // label takes precedence over this generic ID, never over send/delete/etc.
   if (idKind && !(idKind === 'submit' && (effects.size || labels.some(label => search.test(label)))))
     effects.add(idKind);
+  return [...effects];
+}
+
+function writesTextOrState(label: string) {
+  return mutating.test(label) || /^(?:粘贴|貼上|黏贴|剪切|剪下|cut\b|paste\b)/.test(label);
+}
+
+export function isWriteTarget(node: Control | string) {
+  if (typeof node === 'string') {
+    const label = normalize(node);
+    return !!effect(label) || writesTextOrState(label);
+  }
+  if (node.editable) return false;
   const toggle = node.checked !== undefined || /Switch|Toggle|CheckBox|RadioButton/i.test(node.role);
-  const edit = [id, ...labels].some(label => /^(?:粘贴|貼上|黏贴|剪切|剪下|cut\b|paste\b)/.test(label));
-  return effects.size > 0 || edit || toggle || [id, ...labels].some(label => mutating.test(label));
+  return toggle || targetImpacts(node).length > 0 || writesTextOrState(identifier(node)) ||
+    node.labels.some(label => writesTextOrState(normalize(label)));
 }
 
 export class ActionIntent {
@@ -104,21 +119,7 @@ export class ActionIntent {
   readonly requested: readonly Impact[];
   readonly forbidInput: boolean;
 
-  // Questions about names can still authorize a search. Never turn a
-  // prohibition or an explicit side effect into a search-only instruction.
-  static allowsSearchPlan(request: string) {
-    const text = instruction(request);
-    const intent = new ActionIntent(request);
-    return !intent.forbidInput && !intent.requested.length && !negative.test(text) && !draft.test(text);
-  }
-
-  constructor(request: string | { searchQuery: string }) {
-    if (typeof request !== 'string') {
-      this.observeOnly = this.forbidInput = this.hasForbiddenWrites = false;
-      this.readOnly = true;
-      this.requested = [];
-      return;
-    }
+  constructor(request: string) {
     const text = instruction(request);
     this.observeOnly = observeOnly.test(text);
     this.readOnly = this.observeOnly || readOnly.test(text);

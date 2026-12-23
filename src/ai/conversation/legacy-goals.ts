@@ -1,7 +1,10 @@
+// Legacy checkpoint compatibility only. The original parser is part of the
+// stored format. Never use it to plan a live turn or to judge a model reply.
+import { isDeepStrictEqual } from 'node:util';
 import type { Control, Platform, Selector, StepDevice, View } from '../../devices/types.js';
-import { uniqueSelector } from '../../execution/step-model.js';
+import { isAppIdentifier, uniqueSelector } from '../../execution/step-model.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
-import { requestedSearch, type SearchRequest } from '../../features/search/verified-search.js';
+import type { SearchRequest } from '../../features/search/verified-search.js';
 import { appNameMatches } from '../../skills/application.js';
 import { FindingList, type FindingResult, type SavedFindings } from './findings.js';
 import { conversationLanguage } from './i18n.js';
@@ -9,6 +12,7 @@ import { ItemCollection, type CollectedItem, type SavedItems } from './item-coll
 import { CollectionApp } from './collection-app.js';
 import { conflictingQuery } from './collection-session.js';
 import type { RankedSearch } from './item-request.js';
+import type { Checkpoint as StoredCheckpoint } from './continuation.js';
 
 // All proofs are supplied by the host after a successful readback, never by
 // parsing model prose. App names are bound to an actual launch by the caller.
@@ -30,6 +34,29 @@ export type GoalSnapshot = Progress & {
   readings: (boolean | null)[]; findings?: SavedFindings | SavedItems; collectionApp?: GoalProof['launch'];
 };
 type Verification = { reason?: string; answer?: string; items?: CollectedItem[]; checks: { selector: Selector; node: Control }[] };
+
+// An old worker could checkpoint before its first Back. Compare the full
+// original request as well as the empty snapshot. An additional instruction
+// can leave every stored field unchanged while disabling the old route.
+// The caller must separately verify the lock and non-dispatch receipts.
+export function isLegacyInitialCollection(state: StoredCheckpoint, platform: Platform): boolean {
+  if (typeof state.request !== 'string' || !state.goals || 'collection' in state || state.lastAction !== undefined ||
+      !isDeepStrictEqual(state.notes, []) || ('items' in state && !isDeepStrictEqual(state.items, [])) ||
+      ('attempted' in state && !isDeepStrictEqual(state.attempted, []))) return false;
+  const legacy = new ConversationGoals(state.request, platform);
+  const initial = legacy.snapshot();
+  if (!legacy.allowAutomaticRows || !initial?.collection || initial.remaining.length !== 2) return false;
+
+  // A display name acquired its bundle ID at runtime. A literal bundle
+  // already has an ID, and an unnamed search has no binding at this point.
+  const name = legacy.collectionAppName;
+  if (name && !initial.collectionApp) {
+    const app = state.goals.collectionApp?.app;
+    if (!isAppIdentifier(app)) return false;
+    initial.collectionApp = { name, app };
+  }
+  return isDeepStrictEqual(initial, state.goals);
+}
 
 const key = (text: string) => text.normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
 const unquote = (text: string) => text.trim().replace(
@@ -56,9 +83,38 @@ function clauses(request: string) {
   return parts.map(s => s.trim().replace(/^(?:(?:麻烦|请|帮我|先|再|please\b|and\b)\s*)+/i, '')).filter(Boolean);
 }
 
-export const videoChannelPrefix = /^(?:使用|用|在)\s*(?:微信\s*)?视频号(?:里|中|内)?\s*(?:搜索(?:一下)?|搜一下|搜)/u;
+function asksToSubmit(after: string) {
+  return /^[\s，,。；;、]*(?:(?:之?后|然后|再|并且|并|接着|随后)\s*)*(?:点(?:击)?|按(?:下)?|执行|发起|提交)?\s*[「“"]?搜(?:索|一下)(?!框|栏|词|结果)/u.test(after) ||
+    /^[\s,;.]*(?:(?:and|then)\s+)*(?:(?:click|press|submit)\s+(?:the\s+)?)?["']?search\b/i.test(after);
+}
 
-function directSearch(part: string, channelOnly = false) {
+function negatedEdit(prefix: string) {
+  const clause = prefix.split(/[，,。；;！？!?\n]/u).at(-1) ?? '';
+  return /不要|不用|禁止|不需要|别(?:把|将|在|去|$)|\b(?:do not|don't|never)\b/i.test(clause);
+}
+
+export function requestedSearch(text: string): SearchRequest | undefined {
+  if (!/搜|\bsearch\b/i.test(text)) return;
+  const verb = /(?:(?:替换|改|换)[成为]|输入(?:关键词|搜索词)?|\breplace\b[^\n,;]{1,100}?\bwith\s+|\b(?:enter|type)\s+)/gi;
+  const queries = new Set<string>();
+  for (const match of text.matchAll(verb)) {
+    if (negatedEdit(text.slice(0, match.index))) continue;
+    const rest = text.slice(match.index! + match[0].length).trimStart();
+    const quoted = /^(?:「([^」]+)」|“([^”]+)”|『([^』]+)』|"([^"]+)"|'([^']+)')/u.exec(rest);
+    const bare = quoted ? null :
+      /^([^，,。；;！？!?\n「“"'」”]+?)(?=\s*(?:[,，。；;]|然后|再(?:点|按|提交|搜)|并(?:点击|搜索)|\s+(?:then|and)\b))/i.exec(rest);
+    const literal = (quoted?.slice(1).find(Boolean) ?? bare?.[1])?.trim();
+    if (!literal || literal.length > 200) continue;
+    // Merely editing a search box does not authorize submitting its contents.
+    if (asksToSubmit(rest.slice((quoted ?? bare)![0].length))) queries.add(literal);
+  }
+  if (queries.size !== 1) return;
+  return { query: [...queries][0], firstResult: /(?:第[一1]|首)(?:条|个|项|条搜索|个搜索).{0,8}结果|\bfirst\s+(?:search\s+)?result\b/i.test(text) };
+}
+
+const videoChannelPrefix = /^(?:使用|用|在)\s*(?:微信\s*)?视频号(?:里|中|内)?\s*(?:搜索(?:一下)?|搜一下|搜)/u;
+
+function directSearch(part: string) {
   const channel = videoChannelPrefix.exec(part);
   const prefix = channel ?? /^(?:(?:在[\p{L}\p{N}._-]{1,30}?\s*)?(?:搜索(?:一下|下(?=[\s「“『"']))?|搜一下|搜)|search\s+(?:for\b\s*)?)/iu.exec(part);
   if (!prefix) return;
@@ -68,13 +124,10 @@ function directSearch(part: string, channelOnly = false) {
   // them before unquoting so a literal containing that wording stays intact.
   // In “用视频号搜索优质内容” the scope is already known and 内容 is literal.
   const scoped = channel ? undefined : /^(?:微信\s*)?视频号\s*的\s*(.+?)(?:内容)?$/u.exec(literal);
-  if (channelOnly && !channel && !scoped) return;
   const query = unquote(scoped?.[1] ?? literal).trim();
   if (query && query.length <= 200) return query;
 }
 
-// An ordinary direct search can use input_text + tap. Only the existing
-// explicit write-then-submit form should force the verified_search tool.
 export function conversationSearch(request: string): SearchRequest | undefined {
   const explicit = requestedSearch(request);
   if (explicit) return explicit;
@@ -84,12 +137,6 @@ export function conversationSearch(request: string): SearchRequest | undefined {
     query: queries[0],
     firstResult: /(?:第[一1]|首)(?:条|个|项).{0,8}结果|\bfirst\s+(?:search\s+)?result\b/i.test(request),
   };
-}
-
-export function videoChannelQuery(request: string) {
-  if (!request.includes('视频号')) return;
-  const search = conversationSearch(request);
-  if (search && clauses(request).some(part => directSearch(part, true) === search.query)) return search.query;
 }
 
 const setting = /(?:模式|开关|蓝牙|移动数据|定位服务|自动亮度|手电筒|勿扰|蓝光过滤|wifi|wlan|bluetooth|mode|switch|toggle|cellulardata|flashlight)$/i;
@@ -198,8 +245,7 @@ function read(view: View, name: string) {
   if (node && !duplicate && typeof node.checked === 'boolean' && uniqueSelector(view, node)) return node;
 }
 
-// The current goal must still hold at finish. Intermediate observations are
-// retained across navigation, but a contradictory new reading supersedes them.
+/** @deprecated Historical snapshot format. Use isLegacyInitialCollection for recovery. */
 export class ConversationGoals {
   private readonly goals: Checkpoint[];
   private readonly collection?: FindingList | ItemCollection;

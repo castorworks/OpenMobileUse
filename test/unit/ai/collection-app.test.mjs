@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ConversationGoals } from '../../../dist/ai/conversation/goals.js';
+import { ConversationGoals } from '../../../dist/ai/conversation/legacy-goals.js';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
 
 const name = '城市指南', app = 'example.guide';
@@ -110,7 +110,7 @@ test('with only bundle IDs, one verified home icon and matching foreground can i
   }
 });
 
-test('an identical query in an unrelated foreground app never authorizes a collection or recording', async () => {
+test('an identical query in an unrelated foreground app does not trigger automatic actions', async () => {
   const view = page(wrong.app, { ...node('鲜花'), bounds: { x: 10, y: 10, width: 200, height: 32 } },
     { ...node('', 'List'), id: 'results', bounds: { x: 0, y: 100, width: 390, height: 690 } },
     { ...node('春日花店'), id: 'title' });
@@ -118,18 +118,18 @@ test('an identical query in an unrelated foreground app never authorizes a colle
   const decide = async (messages, tools, deadline, count) => {
     count();
     const observation = JSON.parse(messages.at(-1).content);
-    assert.equal(observation.requiredApp, name);
-    assert.equal(tools.some(t => t.function.name === 'save_item'), false);
-    if (observation.lastBlocker?.outcome === 'APP_NOT_FOREGROUND') throw Error('TIME_BUDGET');
+    assert.equal(observation.app, wrong.app);
+    assert.equal(observation.requiredApp, undefined);
+    assert.ok(tools.some(t => t.function.name === 'ask_user'));
     return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: 'finish',
-      function: { name: 'finish', arguments: JSON.stringify({
-        observationId: observation.observationId, evidence: 'foreground', message: 'done',
+      function: { name: 'ask_user', arguments: JSON.stringify({
+        observationId: observation.observationId, message: '请选择应用',
       }) } }] };
   };
   const recorded = [];
   const result = await runConversation(device, 'test', 'harmony', [{ user: task }], decide,
     AbortSignal.timeout(3000), async step => recorded.push(step), () => {}, () => true);
-  assert.equal(result.reason, 'TIME_BUDGET');
-  assert.equal(result.modelCalls, 2);
+  assert.equal(result.replyRequested, true);
+  assert.equal(result.modelCalls, 1);
   assert.deepEqual(recorded, []);
 });

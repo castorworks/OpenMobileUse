@@ -27,7 +27,7 @@ async function chat(message, { platform = 'android', controls = [], stale, failu
     count();
     const { observationId } = JSON.parse(messages.at(-1).content);
     return { role: 'assistant', content: null, tool_calls: [{ id: 'finish', type: 'function',
-      function: { name: 'finish', arguments: JSON.stringify({ observationId, evidence: 'foreground', message: 'Done' }) } }] };
+      function: { name: 'finish', arguments: JSON.stringify({ observationId, completion: 'complete', evidence: 'foreground', message: 'Done' }) } }] };
   };
   const result = await runConversation(device, platform + ':test', platform, [...prior, { user: message }], decide,
     AbortSignal.timeout(4000), async step => saved.push(step), () => {}, () => !full);

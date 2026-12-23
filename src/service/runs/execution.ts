@@ -1,6 +1,5 @@
 import { conversationLanguage, conversationText } from '../../ai/conversation/i18n.js';
 import { conversationTimeLimitMs, runConversation, type ConversationResult } from '../../ai/conversation/conversation.js';
-import { extractChatTask } from '../../ai/conversation/task-plan.js';
 import { continuing, type Checkpoint } from '../../ai/conversation/continuation.js';
 import { chatClient, chatRequestTimeout, type Decide } from '../../ai/models/chat.js';
 import { maxDemonstrationSteps, recordStep, type RecordedStep } from '../../automation/recording/step.js';
@@ -115,11 +114,11 @@ export class RunExecution {
     // preview rules to the same original command that chat will resume.
     const command = previous?.request ?? message;
     if (chatLink && isRetiredInvocation(command)) throw Error('UNSUPPORTED_COMMAND');
-    const direct = chatLink && !previous?.collection ? localOperation(command) : undefined;
+    const direct = chatLink ? localOperation(command) : undefined;
     // Discover only from this turn's user message. Do not carry a previous
     // guide or its body across continuation checkpoints.
     const guide = chatLink && (request.input.guideRef !== undefined || (!previous && model))
-      ? resolveChatGuide(this.resources, json<ServicePrincipal>(row.principal), platform, previous?.request ?? message,
+      ? resolveChatGuide(this.resources, json<ServicePrincipal>(row.principal), platform, command,
           request.input.guideRef, direct) : undefined;
     const guideRef = guide && { id: guide.id, version: guide.version };
     // A diagnostic stays on the host, including after a queued run or restart.
@@ -137,7 +136,7 @@ export class RunExecution {
     // Preparation can wake or swipe the phone. A request for observation
     // alone must reach the lock check without these side effects.
     const passive = request.kind === 'chat' && (direct?.kind === 'locate' || previous?.review ||
-      (!previous?.collection && new ActionIntent(previous?.request ?? message).observeOnly));
+      new ActionIntent(command).observeOnly);
     let prepared: { view: View; at: number } | undefined;
     if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
       try {
@@ -153,7 +152,7 @@ export class RunExecution {
         const showPreview = request.preview && !handoff && (prepareOnly || request.kind === 'chat');
         const completed = showPreview ? completedBeforePreview(run) : undefined;
         const frame = showPreview ? await this.captures.frameResult(run) : {};
-        const language = conversationLanguage([{ user: previous?.request ?? message }]);
+        const language = conversationLanguage([{ user: command }]);
         return { status: 'needs_review', reason: code, completedBeforePreview: completed, result: prepareOnly
           ? { kind: 'step', action: 'ensureDeviceReady', ...frame }
           : request.kind === 'chat'
@@ -248,7 +247,6 @@ export class RunExecution {
         goHome: device.goHome && ((signal?: AbortSignal) => { lastView = undefined; return device.goHome!(signal); }),
       } : device;
       const activity = (message: string) => this.results.event(row.id, 'run.progress', { name: 'activity', message });
-      const language = conversationLanguage([{ user: previous?.request ?? message }]);
       const deadline = chatDeadline;
       const resume = { safe: false };
       const save = (state: Checkpoint) => {
@@ -257,18 +255,10 @@ export class RunExecution {
         this.resources.checkpoint(conversation.id, row.id, state);
         resume.safe = !state.review && !direct && !new ActionIntent(state.request).requested.length;
       };
-      const task = await extractChatTask(message, previous, direct ? undefined : decide, deadline, check, () => {
-        // Planning can time out before the first device observation. Save
-        // only the user's request until the host has verified a plan.
-        if (!previous) save({ request: message });
-        activity(conversationText(language, 'planningTask'));
-      }, signal);
-      const chat: ConversationResult = task.reason ? {
-        status: task.reason === 'TIME_BUDGET' ? 'needs_review' : 'failed',
-        reason: task.reason, modelCalls: 0,
-        ...(task.reason === 'TIME_BUDGET' && { answer: conversationText(language, 'timeLimit') }),
-      } : await runConversation(
-        watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: message, collection: task.collection }],
+      // The first decision sees the original request and the live screen together.
+      // Only a stored checkpoint can carry a legacy structured collection.
+      const chat: ConversationResult = await runConversation(
+        watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: message }],
         decide ?? (async () => { throw Error('MODEL_PROFILE_UNAVAILABLE'); }), signal,
         async (step) => {
           if (!capture) return;
@@ -308,7 +298,10 @@ export class RunExecution {
           answer: chat.answer, replyRequested: chat.replyRequested === true,
           ...(resume.safe && chat.status === 'needs_review' && chat.reason === 'TIME_BUDGET' && !chat.replyRequested &&
             (!signal.aborted || reason(signal.reason) === 'RUN_TIMEOUT') && { autoContinuable: true }),
-          modelCalls: task.modelCalls + chat.modelCalls, confirmedStepCount: confirmed,
+          modelCalls: chat.modelCalls, confirmedStepCount: confirmed,
+          ...(chat.completion && { completion: chat.completion }),
+          ...(chat.replans !== undefined && { replans: chat.replans }),
+          ...(chat.evidence && { evidence: chat.evidence }),
           ...(guide && chat.modelCalls > 0 && { guideRef: { ...guideRef, name: guide.name } }),
           ...(chat.items && { items: chat.items }),
           ...(chat.partialItems && { partialItems: chat.partialItems }),

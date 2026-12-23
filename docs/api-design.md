@@ -26,7 +26,7 @@ flowchart LR
 | `src/execution/executor.ts`, `src/execution/step-model.ts` | Shares preflight checks, target resolution and execution across chat, manual actions and agent tasks. |
 | `src/skills/` | Binds device skills to a driver session and evaluates screen state. |
 | `src/guides/`, `src/storage/guides.ts` | Validates and drafts SKILL.md, stores each owner’s current revision and matches guidance to chat requests. |
-| `src/ai/conversation/conversation.ts`, `src/ai/conversation/goal-verifier.ts` | Coordinates screen reads, context budgeting, decisions and verification. A requested app launch requires observing the target in the foreground. |
+| `src/ai/conversation/conversation.ts`, `src/ai/conversation/dispatch.ts` | Provides the current screen and action receipts to the model. Checks and executes its tool calls. |
 | `src/service/devices/drivers.ts` | Manages device adapters, the Appium lifecycle, and session ports in the service process. |
 | Core | Reuses `compileCommandStep`, `executeRound`, `runConversation`, `captureView`, and diagnostic probes. Operates independently of HTTP, Electron, and storage. |
 | Desktop and CLI | The renderer uses IPC to reach the main process, which calls the HTTP API. CLI device commands call the HTTP API as well. `omu serve` starts the daemon from the CLI. |
@@ -91,7 +91,23 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 
 On Android, `visualFallback: true` in a `diagnose`, `capture` or `step` result indicates that the service used a screenshot because the native hierarchy was unavailable. An empty `controls` array in this mode cannot prove that a control disappeared. Send taps or swipes using a valid `observationId` and normalized coordinates. The service checks the window identity and image content again. Use the mode of the returned `frame`, if present, for the next action.
 
-A completed ranked collection also returns `result.items` in the verified order. Each item contains `title`, `details` and `reviews`. Clients can read these fields directly. When a names-only request asks for a JSON array, the `answer` string also contains the array of names.
+For `chat`, read `result.answer` for the model’s response. The model can answer directly from the screen or choose to save individual findings. Treat `result.items` and `result.partialItems` as optional. Asking for a list or a particular count does not guarantee structured fields.
+
+When the model ends with `finish` or `finish_visual`, check run status first, then `result.completion`. The `direct` method uses the acting model's assessment after live evidence and action receipt checks. A claim of full completion with a plan, saved findings or working notes, or an explicit request for review, triggers a separate read-only assessment by the same model.
+
+The reviewer receives the original goal, proposed answer, current observation, checked readings and a host trace of planning, revisions, action counts and the last 24 actions. Dispatch alone cannot establish an effect. The reviewer has no device tools. Its initial output limit is 4096 tokens. On truncation the service emits `REVIEW_TRUNCATED_RETRY` in `run.progress` and retries once with identical evidence and up to 8192 tokens. Both calls respect the remaining context and original deadline and count toward `modelCalls`.
+
+Evidence may include `pageLabel`, a native heading or top text consistent across two reads, and `afterAction`, the number of recorded actions before the reading. Treat the label as a hint. Within an app and label, a richer reading that contains all fields of one matching record retains its evidence ID. Conflicting details or different page labels stay separate.
+
+The reviewer must also assess whether the answer delivers the requested content and format. Saving records or reporting that collection finished is insufficient when the user requested the actual results. If only delivery is missing, the planner should use existing evidence to compose the answer without further phone operations.
+
+| `completion.state` | Client behavior |
+| --- | --- |
+| `complete` | On `succeeded`, use the answer and optional `items`. |
+| `partial` | On `needs_review` with `GOAL_INCOMPLETE`, keep `partialItems` and inspect the answer and any `missing` requirements. |
+| `unverified` | On `needs_review` with `GOAL_UNVERIFIED`, verify the outcome before taking further action. |
+
+Each entry in `result.evidence` has a task-local ID, app, timestamp and native or OCR readings. The reviewer cites these IDs in `completion.cited`. For an `expected` count supplied by the model, the service counts distinct normalized first fields among cited records. Model notes and legacy free text cannot supply citations. Semantic checks and the requested count depend on the model. Identically named entries may need manual review. Early exits, handoffs, older results and local commands may omit `completion`. Always check the run status and reason.
 
 To collect the first N result titles, send this body to `POST /api/runs` with a bearer token and an `Idempotency-Key` header. Replace the example device ID with the target ID from `GET /api/devices`.
 
@@ -106,13 +122,17 @@ To collect the first N result titles, send this body to `POST /api/runs` with a 
 }
 ```
 
-Describe the task in `input.message`. For the first 1 to 100 names in a specified app's default search order, the configured model extracts the app, search term, count and output format. This call includes only the current task text. Requests with filters, custom sorting, extra fields or additional actions use the ordinary chat flow.
+Describe the entire task in `input.message`, including filters, ordering and the desired format. The first model call receives the instruction and current screen. When context permits, the model can use `plan_goal` to outline objectives, acceptance criteria and strategy. Simple tasks can proceed directly. A plan guides decisions and grants neither authority nor proof. Planned tasks require a fresh review before success.
 
-The service checks the plan against the message and asks the model to try again if they disagree. An unverified plan cannot trigger a device action. During execution, the service verifies the foreground app, query and result order. It may scroll the list and open detail pages to check truncated names. If the order across two screens is unclear, the service tries to find an already verified row before collecting more titles.
+After a partial answer or an evidence gap, the service can call the read-only `replan_goal` tool within the same `chat` run. The model compares the original request, evidence and gaps to choose a new strategy, stop or ask the user. After accepting a revision the service observes again, lets the model choose a fresh action and verifies the original goal. Revising a plan cannot lower an established minimum number of distinct records.
 
-Planning, execution and retries share the remaining run time, up to 10 minutes per chat turn. If an API request omits `timeoutMs`, the service uses its configured default, initially 5 minutes. Desktop requests the smaller of 10 minutes and the service maximum. Check `limits.defaultTimeoutMs` and `limits.maximumTimeoutMs` in `GET /api/capabilities`. The service retries temporary network failures, incomplete model responses and unstable screen observations within the same turn. `result.modelCalls` includes planning, recovery and retry attempts. Automatic retries stop if the run is canceled, permissions are missing or an action requires human review.
+The `data.status` field of `run.progress` can report `planned` or `replanned`. Optional `result.replans` counts accepted revisions, excluding the initial plan. Checkpoints retain the plan and the budget of up to three revisions. Unchanged pages with no new checked readings prevent repeated revisions in the same turn. All calls share the deadline and contribute to `modelCalls`. Uncertain dispatches, pending writes and invalid reviews do not authorize further actions. Route questions to the user when `replyRequested` is true.
 
-Poll `GET /api/runs/{runId}` until the run finishes. For a successful collection, read `result.items.map(item => item.title)`. If the turn runs out of time, the service can return `needs_review` with reason `TIME_BUDGET`. When present, `result.partialItems` contains only consecutive verified items starting at rank one and may be empty. Resuming reuses a verified plan and saved progress. If planning timed out, the service extracts the task again from the original request.
+Poll `GET /api/runs/{runId}` until the run finishes. Check the status and `result.answer`. For the example above, parse the answer as JSON and validate the array, element types and length before using it. The model may report that fewer than five titles were readable.
+
+Model calls, execution and retries share the remaining run time, up to 10 minutes per chat turn. If an API request omits `timeoutMs`, the service uses its configured default, initially 5 minutes. Desktop requests the smaller of 10 minutes and the service maximum. Check `limits.defaultTimeoutMs` and `limits.maximumTimeoutMs` in `GET /api/capabilities`. The service retries temporary network failures, incomplete model responses and unstable screen observations within the same turn. `result.modelCalls` includes recovery and retry attempts. Automatic retries stop if the run is canceled, permissions are missing or an action requires human review.
+
+If the turn runs out of time, the service can return `needs_review` with reason `TIME_BUDGET`. When resuming an older collection, the model receives the original request and the saved findings as context. The service does not automatically replay the old collection plan.
 
 To continue a paused chat, submit a new `chat` run with the same `conversationId`, a fresh `conversationETag` and `message: "Continue"`. The service reloads eligible progress across intervening manual steps. If the previous action needs review, inspect the phone and explicitly describe the remaining work. See [goals and handover](architecture.md#goals-permissions-and-handover).
 

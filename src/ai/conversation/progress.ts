@@ -10,30 +10,17 @@ const maxCycle = 8;
 // signals. A new route can earn a retry after a failed dispatch.
 export class ConversationProgress {
   private previous?: Screen;
-  private initial?: Screen;
   private pendingChange = false;
   private unchanged = 0;
   private path: { page: string; move: string }[] = [];
-  private milestone?: string;
-  private cycle?: { page: string; repeated: boolean };
-
-  // Track successful transitions rather than inference attempts. A result
-  // saved on a detail page makes the next trip there legitimate. Never keep
-  // the page, typed text or model-generated ref numbers in this history.
-  stage(progress: unknown) {
-    const key = JSON.stringify(progress);
-    if (key === this.milestone) return;
-    this.milestone = key;
-    this.path = [];
-    this.cycle = undefined;
-  }
+  private cycle?: { page: string; repeated: boolean; exhausted: boolean };
 
   moved(action: string, target?: unknown) {
     const page = this.previous;
     if (!page) return;
     const move = createHash('sha256').update(JSON.stringify([page.text, action, target])).digest('hex');
     this.path.push({ page: page.native.state, move });
-    if (this.path.length > maxCycle * 3) this.path.shift();
+    if (this.path.length > maxCycle * 4) this.path.shift();
     this.cycle = undefined;
     for (let n = 2; n <= maxCycle && n * 2 <= this.path.length; n++) {
       const suffix = this.path.slice(-n);
@@ -45,18 +32,13 @@ export class ConversationProgress {
         return v.page === previous?.page && v.move === previous.move;
       });
       if (!same(2)) continue;
-      this.cycle = { page: suffix[0].page, repeated: same(3) };
+      this.cycle = { page: suffix[0].page, repeated: same(3), exhausted: same(3) && same(4) };
       break;
     }
   }
 
   get repeating() { return !!this.cycle; }
-  get stillAtStart() {
-    const { initial, previous } = this;
-    return initial && previous && sameSwipeObservation(initial.native, previous.native) &&
-      initial.text === previous.text &&
-      !(initial.pixels && previous.pixels && swipePreviewChanged(initial.pixels, previous.pixels));
-  }
+  get exhausted() { return !!this.cycle?.exhausted; }
 
   looped(identity: string, view: View) {
     return this.cycle?.repeated && this.cycle.page === swipeObservation(identity, view).state;
@@ -73,12 +55,17 @@ export class ConversationProgress {
     const native = swipeObservation(identity, view);
     // During autoplay the native signature already includes all stable pixels.
     // Video frames and their OCR subtitles cannot prove that the list moved.
-    const text = view.visualMotion ? '' : JSON.stringify([...screenText.values()].map(line => line.text));
-    const samePage = this.previous && sameSwipeObservation(this.previous.native, native) &&
-      this.previous.text === text;
+    const sameNative = this.previous && sameSwipeObservation(this.previous.native, native);
+    // Alternate OCR, locator and native reads are not page changes. Compare
+    // the last available evidence from the same channel on this page.
+    const text = !view.visualMotion && screenText.size
+      ? JSON.stringify([...screenText.values()].map(line => line.text))
+      : (sameNative && this.previous?.text) || '';
+    const samePage = sameNative && (!this.previous?.text || this.previous.text === text);
     const pixels = view.visualMotion && samePage ? this.previous?.pixels :
       frame ? await swipePreview(frame) : image ? await swipePreview(image).catch(() => undefined) : undefined;
-    if (!samePage || (pixels && swipePreviewChanged(this.previous?.pixels, pixels))) {
+    const changed = !samePage || !!(pixels && this.previous?.pixels && swipePreviewChanged(this.previous.pixels, pixels));
+    if (changed) {
       this.unchanged = 0;
     } else if (this.pendingChange) {
       this.unchanged++;
@@ -86,8 +73,7 @@ export class ConversationProgress {
     this.pendingChange = false;
     // Desktop throttles preview reads. A skipped frame is not a page change.
     this.previous = { native, text, pixels: pixels ?? (samePage ? this.previous?.pixels : undefined) };
-    this.initial ??= this.previous;
-    return { native, pixels, unchanged: this.unchanged };
+    return { native, pixels, changed, unchanged: this.unchanged };
   }
 
   advanced() {
@@ -97,7 +83,8 @@ export class ConversationProgress {
   }
 
   afterDecision(name: string, outcome: string) {
-    // Repetition changes the next decision hint, never the time budget.
-    this.pendingChange = outcome === 'dispatched' && name !== 'verified_search' && name !== 'pause_video_center';
+    // Repeatedly switching inspection tools must not consume the entire turn.
+    this.pendingChange = (outcome === 'dispatched' && name !== 'verified_search' && name !== 'pause_video_center') ||
+      (outcome === 'observed' && ['locate', 'inspect_screen', 'read_screen_text'].includes(name));
   }
 }

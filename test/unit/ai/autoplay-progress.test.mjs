@@ -37,7 +37,7 @@ test('autoplay and changing subtitles cannot reset progress or authorize a dupli
   tracker.afterDecision('swipe', first.outcome);
   const same = await tracker.observe(identity, view, captures[1]);
   assert.equal(same.unchanged, 1);
-  assert.ok(tracker.stillAtStart);
+  assert.equal(same.changed, false);
   assert.equal((await swipe(1, same, first.signature)).outcome, 'NO_PROGRESS');
   assert.equal(actions.length, 1);
   assert.equal(actions[0].from.x, 0.5);
@@ -45,7 +45,7 @@ test('autoplay and changing subtitles cannot reset progress or authorize a dupli
   view.visualFallback = { fingerprint: 'next-page' };
   const moved = await tracker.observe(identity, view, captures[1]);
   assert.equal(moved.unchanged, 0);
-  assert.equal(tracker.stillAtStart, false);
+  assert.equal(moved.changed, true);
   assert.equal((await swipe(1, moved, first.signature)).outcome, 'dispatched');
   assert.equal(actions.length, 2);
 });

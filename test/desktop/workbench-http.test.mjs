@@ -96,7 +96,7 @@ test('Desktop uses the real HTTP service for device work and leaves an active ru
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: {
       role: 'assistant', tool_calls: [{ id: 'call', type: 'function', function: {
-        name: 'finish', arguments: JSON.stringify(args),
+        name: 'finish', arguments: JSON.stringify({ ...args, completion: 'complete' }),
       } }],
     } }] }));
   });

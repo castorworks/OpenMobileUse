@@ -13,7 +13,7 @@ class ReaderModel extends BaseChatModel {
     const { observationId, controls } = JSON.parse(messages.findLast(HumanMessage.isInstance).content);
     this.toolsSeen.push(tools.map(t => t.function.name));
     const first = this.toolsSeen.length === 1;
-    const args = first ? { target: controls[0].ref } : { message: 'Details', evidence: controls[0].ref };
+    const args = first ? { target: controls[0].ref } : { completion: 'complete', message: 'Details', evidence: controls[0].ref };
     const message = new AIMessage({ content: '', tool_calls: [{
       id: observationId, name: first ? 'tap' : 'finish', args: { observationId, ...args },
     }] });

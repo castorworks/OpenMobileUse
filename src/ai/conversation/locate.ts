@@ -4,22 +4,16 @@ import { checkVisualTarget, containsPoint, pointInView, type Control, type Point
 import { imageTarget } from '../../perception/image/matching.js';
 import { locatePoint, type LocatorOptions } from '../tools/locate.js';
 import type { AgentTurn } from '../loop/turn.js';
-import { searchEntry } from './collection-route.js';
+import { searchField } from '../../features/search/verified-search.js';
 import { topControlAt } from './perception.js';
 
 export type { LocatorOptions };
-export type LocationScope = {
-  description: string;
-  accepts(view: View, point: Point): boolean;
-};
-export type LocationPolicy = 'open' | LocationScope | undefined;
+export type LocationPolicy = 'open' | undefined;
 
-// Requests are tied to an observation, never a durable part of the task.
-// All routes share the same eligibility, retry and expiry rules. The caller
-// supplies either a free-form request or a scope owned by the current goal.
+// Only an explicit locate call may request a lookup. Its description expires
+// on the next observation, including when the page has changed.
 export class ScreenLocator {
   private pending?: { description: string; page: string };
-  private attempted?: string;
   private unavailable = false;
 
   constructor(private turn: AgentTurn, private options?: LocatorOptions) {}
@@ -28,26 +22,21 @@ export class ScreenLocator {
     this.pending = { description, page };
   }
 
-  begin(page: string, policy: LocationPolicy, automatic: boolean) {
+  begin(page: string, policy: LocationPolicy) {
     const requested = this.pending?.page === page ? this.pending.description : undefined;
     this.pending = undefined;
-    const scope = policy === 'open' ? undefined : policy;
-    const enabled = !!policy && !this.unavailable;
-    const auto = enabled && !!scope && automatic && !requested && this.attempted !== page;
-    const description = !enabled ? undefined : auto ? scope.description
-      : !scope || requested === scope.description ? requested : undefined;
-    return { enabled, description, auto, scope, page };
+    const enabled = policy === 'open' && !this.unavailable;
+    return { enabled, description: enabled ? requested : undefined, page };
   }
 
   async resolve(lookup: ReturnType<ScreenLocator['begin']>, png: Buffer, view: View,
     icons: Map<Control, Point>, signal: AbortSignal) {
-    const { description, scope, page } = lookup;
+    const { description } = lookup;
     if (!description) return;
-    if (scope) this.attempted = page;
     try {
       const target = await locateTarget(this.turn, description, png, view, icons, this.options);
       signal.throwIfAborted();
-      if (target && (!scope || scope.accepts(view, target))) return { target, ref: 'l1' };
+      if (target) return { target, ref: 'l1' };
     } catch (error) {
       signal.throwIfAborted();
       const code = reason(error);
@@ -65,12 +54,12 @@ export class ScreenLocator {
 function safePoint(view: View, point: Point) {
   checkVisualTarget(view, { kind: 'visualTap', point });
   const pixel = pointInView(view, point);
-  // Some toolbars expose the whole search entry, including its leading
-  // icon, as one edit field. Focusing a unique, inactive search entry
-  // authorizes neither typing nor submitting. Keep other editors blocked.
+  // A leading icon may be inside a unique, inactive search field. This
+  // allows locating that icon, never typing, submitting or targeting a secret.
+  const field = view.controls.some(node => node.secret) ? undefined : searchField(view);
   return !view.controls.some(node => containsPoint(node.bounds, pixel) &&
     (!node.enabled || node.secret || isWriteTarget(node) ||
-      (node.editable && (node.focused || node !== searchEntry(view)))));
+      (node.editable && (node.focused || node !== field))));
 }
 
 // The locator cannot issue a gesture. Only a patch which can be identified

@@ -1,5 +1,5 @@
 import type { Control, Selector, View } from '../../devices/types.js';
-import type { ConversationGoals } from './goals.js';
+import type { ConversationGoals } from './legacy-goals.js';
 import type { FindingResult } from './findings.js';
 import type { inspectFrame, screenControls } from './perception.js';
 import { searchBaseline, searchField, searchResultMarker } from '../../features/search/verified-search.js';

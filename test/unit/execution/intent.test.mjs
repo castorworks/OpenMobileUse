@@ -29,6 +29,32 @@ test('ordinary navigation, search and drafting do not imply a send goal', () => 
   }
 });
 
+test('asking for a reply does not grant permission to send on the phone', () => {
+  for (const text of ['打开微信，搜索 DeepSeek，把结果发给我', '发给我', '请将内容发送给我看看',
+    'Search for DeepSeek and send me the results.', 'Please send me a summary.']) {
+    assert.deepEqual(new ActionIntent(text).requested, [], text);
+  }
+  for (const text of ['把结果发给我的同事', '发给小明', '点击发送', '给小明发送消息',
+    'Send Megan the results.', 'Please send a message to my colleague.', '发给我，然后点击发送']) {
+    assert.deepEqual(new ActionIntent(text).requested, ['send'], text);
+  }
+});
+
+test('OCR labels retain write protections independently of instruction parsing and native IDs', () => {
+  for (const label of ['发给我', '确 认 支 付', 'Send me a copy', '删除', '加入购物车', '关注', 'Allow',
+    '粘贴', '剪切', '貼上', 'Cut', 'Ｐａｓｔｅ']) {
+    assert.equal(isWriteTarget(label), true, label);
+    assert.equal(isWriteTarget(control(label)), true, label);
+  }
+  for (const label of ['搜索', '历史记录', '支付记录', 'Order status', 'Read more', 'btn_send']) {
+    assert.equal(isWriteTarget(label), false, label);
+  }
+  assert.equal(isWriteTarget(control('搜索', 'btn_send')), true);
+  assert.equal(isWriteTarget(control('搜索', 'submit')), false);
+  assert.equal(isWriteTarget(control('发送', 'field', { editable: true })), false);
+  assert.equal(isWriteTarget(control('通知', 'alerts', { checked: false })), true);
+});
+
 test('negations, requests for confirmation, questions and quoted data are not action goals', () => {
   for (const text of ['别发送', '发给小明前先问我', '发送前请先确认', '只写草稿', '查看已发送的消息', '这条消息发送了吗？',
     '搜索「下单并支付」', '执行脚本「发送」', '给我看看支付记录', '先不要点“删除”', '点击发送，但不要发送',

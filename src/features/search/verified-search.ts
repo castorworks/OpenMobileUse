@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { targetImpacts } from '../../execution/intent.js';
 import { executeStep } from '../../execution/executor.js';
 import { deviceCapabilities, layoutTree, type LayoutNode } from '../../perception/layout/native.js';
 import { isTransientObservation, reason } from '../../execution/observation.js';
@@ -10,52 +11,6 @@ import {
 export type SearchRequest = { query: string; firstResult: boolean };
 export type SearchEvidence = { query: string; first?: string };
 export type SearchFailure = { reason: 'SEARCH_LAYOUT_UNAVAILABLE' | 'SEARCH_NOT_SUBMITTED' | 'SEARCH_RESULTS_UNVERIFIED'; actual?: string };
-const openingQuote: Record<string, string> = { '」': '「', '”': '“', '』': '『', '"': '"', "'": "'" };
-
-function asksToSubmit(after: string) {
-  return /^[\s，,。；;、]*(?:(?:之?后|然后|再|并且|并|接着|随后)\s*)*(?:点(?:击)?|按(?:下)?|执行|发起|提交)?\s*[「“"]?搜(?:索|一下)(?!框|栏|词|结果)/u.test(after) ||
-    /^[\s,;.]*(?:(?:and|then)\s+)*(?:(?:click|press|submit)\s+(?:the\s+)?)?["']?search\b/i.test(after);
-}
-
-function negatedEdit(prefix: string) {
-  const clause = prefix.split(/[，,。；;！？!?\n]/u).at(-1) ?? '';
-  return /不要|不用|禁止|不需要|别(?:把|将|在|去|$)|\b(?:do not|don't|never)\b/i.test(clause);
-}
-
-// An ordinary input tool call also identifies the intended field and literal. A failed write
-// cannot satisfy a subsequent explicit submit even when the edit verb was not recognized.
-export function asksToSubmitQuery(instruction: string, query: string) {
-  if (!query) return false;
-  for (let at = instruction.indexOf(query); at !== -1; at = instruction.indexOf(query, at + query.length)) {
-    if (negatedEdit(instruction.slice(0, at))) continue;
-    const after = instruction.slice(at + query.length);
-    const opening = openingQuote[after.charAt(0)];
-    if (opening && opening !== instruction[at - 1]) continue;
-    if (asksToSubmit(opening ? after.slice(1) : after)) return true;
-  }
-  return false;
-}
-
-// Bind an explicit write-then-search request to the literal in the user's instruction, before tool selection.
-export function requestedSearch(text: string): SearchRequest | undefined {
-  if (!/搜|\bsearch\b/i.test(text)) return;
-  const verb = /(?:(?:替换|改|换)[成为]|输入(?:关键词|搜索词)?|\breplace\b[^\n,;]{1,100}?\bwith\s+|\b(?:enter|type)\s+)/gi;
-  const queries = new Set<string>();
-  for (const match of text.matchAll(verb)) {
-    if (negatedEdit(text.slice(0, match.index))) continue;
-    const rest = text.slice(match.index! + match[0].length).trimStart();
-    const quoted = /^(?:「([^」]+)」|“([^”]+)”|『([^』]+)』|"([^"]+)"|'([^']+)')/u.exec(rest);
-    const bare = quoted ? null :
-      /^([^，,。；;！？!?\n「“"'」”]+?)(?=\s*(?:[,，。；;]|然后|再(?:点|按|提交|搜)|并(?:点击|搜索)|\s+(?:then|and)\b))/i.exec(rest);
-    const literal = (quoted?.slice(1).find(Boolean) ?? bare?.[1])?.trim();
-    if (!literal || literal.length > 200) continue;
-    // Merely editing a search box does not authorize submitting its contents.
-    if (asksToSubmit(rest.slice((quoted ?? bare)![0].length))) queries.add(literal);
-  }
-  if (queries.size !== 1) return;
-  return { query: [...queries][0], firstResult: /(?:第[一1]|首)(?:条|个|项|条搜索|个搜索).{0,8}结果|\bfirst\s+(?:search\s+)?result\b/i.test(text) };
-}
-
 export function submitButtons(view: View, field: Control) {
   return view.controls.filter(c => c.enabled && !c.secret && !c.editable &&
     c.labels.some(l => /^(?:搜索|search)(?:[，,]\s*(?:按钮|button))?$/i.test(l.trim())) &&
@@ -75,7 +30,7 @@ export function searchForm(view: View) {
   const field = searchField(view);
   if (!field) return;
   const buttons = submitButtons(view, field);
-  if (buttons.length !== 1) return;
+  if (buttons.length !== 1 || targetImpacts(buttons[0]).length) return;
   const input = uniqueSelector(view, field) ?? anonymousInput(view, field);
   const submit = uniqueSelector(view, buttons[0]);
   if (input && submit) return { field, input, submit };
@@ -221,9 +176,10 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
   request: SearchRequest, signal: AbortSignal,
   recovery?: {
     sent: (submitted: boolean) => void;
-    retryRead?: (attempt: number) => Promise<void>;
+    available?: (view: View) => void;
   }): Promise<SearchEvidence | SearchFailure> {
   const { query, firstResult } = request;
+  const available = recovery?.available ?? screenAvailable;
   if (firstResult && !deviceCapabilities(device, initial).structuredResults)
     return { reason: 'SEARCH_LAYOUT_UNAVAILABLE' };
   let view = initial, actual: string | undefined;
@@ -246,22 +202,22 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
     signal.throwIfAborted();
     const fresh = await device.snapshot();
     signal.throwIfAborted();
-    screenAvailable(fresh);
+    available(fresh);
     return fresh;
   };
   let inputSent = false, submitted = false;
   for (let attempt = 0; attempt < 2 && !submitted; attempt++) {
-    screenAvailable(view);
+    available(view);
     const form = sameForm(view);
     if (!form) break;
     actual = form.field.value;
     try {
       if (actual !== query) {
-        if (attempt && (actual === undefined || actual !== original.value)) break;
+        if (inputSent || (attempt && (actual === undefined || actual !== original.value))) break;
         const previous = firstResult && resultCards(view, form.field);
         if (previous) previousLists.push(previous);
         const input = { kind: 'input' as const, selector: form.input, text: query, replace: true };
-        await executeStep(device, identity, input, guardObservation(identity, view, input, screenAvailable), signal);
+        await executeStep(device, identity, input, guardObservation(identity, view, input, available), signal);
         inputSent = true;
         recovery?.sent(false);
       }
@@ -272,7 +228,7 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
       const tap = { kind: 'tap' as const, selector: ready.submit };
       let submitBounds = ready.field.bounds;
       await executeStep(device, identity, tap, guardObservation(identity, view, tap, fresh => {
-        screenAvailable(fresh);
+        available(fresh);
         const latest = sameForm(fresh);
         actual = latest?.field.value;
         if (!latest || actual !== query) throw Error('SEARCH_QUERY_CHANGED');
@@ -335,7 +291,6 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
       }
     }
     if (read < 4) await sleep(300, undefined, { signal });
-    else if (recovery?.retryRead) await recovery.retryRead(read - 3);
     else break;
   }
   return { reason: submitted ? 'SEARCH_RESULTS_UNVERIFIED' : 'SEARCH_NOT_SUBMITTED', actual };

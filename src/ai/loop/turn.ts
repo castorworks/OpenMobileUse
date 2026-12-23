@@ -49,6 +49,30 @@ export class AgentTurn {
   get modelCalls() { return this.attempts; }
   get decisions() { return this.replies; }
 
+  // An isolated, read-only assessment of a pending finish. Do not transfer
+  // planning history or offer device tools to the reviewer.
+  async assess(instructions: string, input: object, schema: Tool, onReviewRetry?: () => void) {
+    this.check();
+    const tools = [schema];
+    const messages = messagesFor(instructions, [], input, tools, this.decide.contextBytes);
+    const review = schema.function.name === 'verify_goal';
+    const invoke = (reviewAttempt: 1 | 2) => this.decide(messages, tools, this.deadline,
+      () => this.attempts++, review ? { reviewAttempt } : undefined);
+    // Only this isolated verdict may be retried against the same evidence.
+    // Never replay an action or allow a response cut off mid-call to pass.
+    const reply = await invoke(1).catch(error => {
+      if (!review || !(error instanceof Error) || error.message !== 'MODEL_REPLY_TRUNCATED') throw error;
+      this.check();
+      onReviewRetry?.();
+      return invoke(2);
+    });
+    this.check();
+    if (reply.tool_calls.length !== 1) return;
+    const { name, arguments: raw } = reply.tool_calls[0].function;
+    const parsed = validateCall(tools, name, raw);
+    if (typeof parsed !== 'string') return parsed;
+  }
+
   // A perception request shares the turn's deadline and accounting, but has
   // no tools, dialogue, or access to the planner's working history.
   async readImage(image: PromptImage, read: Decide = this.decide, context?: Pick<Input, 'instructions' | 'input'>) {

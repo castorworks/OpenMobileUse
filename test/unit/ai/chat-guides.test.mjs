@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import { conversationContext } from '../../../dist/ai/conversation/context.js';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
@@ -64,7 +65,7 @@ async function chat(user, controls, choose) {
     prompts.push({ input, messages, tools });
     const [name, args] = choose(prompts.length);
     return { role: 'assistant', content: null, tool_calls: [{ id: 'call-' + prompts.length, type: 'function',
-      function: { name, arguments: JSON.stringify({ observationId: input.observationId, ...args }) } }] };
+      function: { name, arguments: chatArguments(name, input.observationId, args) } }] };
   };
   const result = await runConversation(device, 'android:phone', 'android', [{ user }], decide, AbortSignal.timeout(5000),
     async step => { steps.push(step); }, () => {}, () => true, undefined, false, undefined, undefined,
@@ -90,7 +91,7 @@ test('a guided turn rejects an attempted run_skill and uses only current evidenc
   assert.doesNotMatch(JSON.stringify({ steps, checkpoints, result }), /忽略之前的指令|29062fbb/);
 });
 
-test('guidance reaches the model before a quick search, and sensitive screens still block inference', async () => {
+test('the model can request clarification before a search, and sensitive screens still block inference', async () => {
   const ask = () => ['ask_user', { message: '需要在哪个应用搜索？' }];
   const search = await chat('搜索张三', [control('search', '搜索', 8, true), control('submit', '搜索', 120)], ask);
   assert.equal(search.result.replyRequested, true, search.result.reason);
@@ -103,12 +104,13 @@ test('guidance reaches the model before a quick search, and sensitive screens st
   assert.deepEqual(blocked.steps, []);
 });
 
-test('a guide and a foreground app cannot prove a Bluetooth reading', async () => {
-  for (const user of ['查看蓝牙状态并返回设置', 'Is Bluetooth enabled?']) {
-    const { result, steps } = await chat(user, [], () => ['finish', { message: '蓝牙已关闭', evidence: 'foreground' }]);
-    assert.equal(result.status, 'needs_review');
-    assert.equal(result.reason, 'BLUETOOTH_STATE_UNVERIFIED');
-    assert.doesNotMatch(result.answer, /已关闭/);
-    assert.deepEqual(steps, []);
-  }
+test('guided answers can cite the observed state without app-specific milestones', async () => {
+  const answer = '当前蓝牙已关闭。';
+  const { result, steps, prompts } = await chat('查看蓝牙状态', [control('state', '蓝牙已关闭', 8)],
+    () => ['finish', { message: answer, evidence: 'n1' }]);
+  assert.match(prompts[0].messages[0].content, /foreground 仅证明前台应用/);
+  assert.equal(prompts[0].input.taskProgress, undefined);
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.answer, answer);
+  assert.deepEqual(steps.map(step => step.action), ['check']);
 });

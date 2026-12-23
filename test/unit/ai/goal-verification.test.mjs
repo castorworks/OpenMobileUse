@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../../helpers/chat-call.mjs';
 import test from 'node:test';
 import timers from 'node:timers/promises';
 import { runConversation } from '../../../dist/ai/conversation/conversation.js';
+import { ActionReceipts } from '../../../dist/ai/conversation/action-receipts.js';
 
 test.beforeEach(t => {
   let now = Date.now();
@@ -34,7 +36,7 @@ async function run(user, choose, tapError) {
     observations.push(obs);
     const [name, args] = choose(obs, view);
     return { role: 'assistant', content: null, tool_calls: [{ type: 'function', id: obs.observationId,
-      function: { name, arguments: JSON.stringify({ observationId: obs.observationId, ...args }) } }] };
+      function: { name, arguments: chatArguments(name, obs.observationId, args) } }] };
   };
   const deadline = Date.now() + 3000;
   const result = await runConversation(device, 'android:test', 'android', [{ user }], decide,
@@ -44,14 +46,34 @@ async function run(user, choose, tapError) {
   return { result, records, actions, events, observations };
 }
 
-function timedOut(result) {
+function unconfirmed(result, reason) {
   assert.equal(result.status, 'needs_review');
-  assert.equal(result.reason, 'TIME_BUDGET');
-  assert.ok(result.modelCalls > 3);
+  assert.equal(result.reason, reason);
+  assert.ok(result.modelCalls >= 3 && result.modelCalls <= 5);
 }
 
 const tap = obs => ['tap', { target: obs.controls[0].ref }];
 const finish = evidence => ['finish', { evidence, message: '已完成。' }];
+
+test('only a tapped switch in the same app and window produces a single recording check', () => {
+  const verifier = new ActionReceipts();
+  const off = { id: 'alerts', role: 'Switch', checked: false };
+  const on = { ...off, checked: true };
+  const selector = { id: off.id, role: off.role };
+  const view = { app: 'example.start', window: 'main', controls: [on] };
+  assert.deepEqual(verifier.confirmSwitches(view), []);
+  verifier.tapped({ ...view, controls: [off] }, off, selector);
+  for (const stale of [
+    { ...view, app: 'other.app' }, { ...view, window: 'other' },
+    { ...view, controls: [off] }, { ...view, controls: [on, { ...on }] },
+  ]) {
+    assert.deepEqual(verifier.confirmSwitches(stale), []);
+    assert.equal(verifier.pendingSwitch, true);
+  }
+  assert.deepEqual(verifier.confirmSwitches(view), [{ node: on, selector }]);
+  assert.equal(verifier.pendingSwitch, false);
+  assert.deepEqual(verifier.confirmSwitches(view), []);
+});
 
 test('a switch changing during finish records the new state after a single tap', async () => {
   const { result, records, actions } = await run('打开通知开关', (obs, view) => {
@@ -68,7 +90,7 @@ test('a switch changing during finish records the new state after a single tap',
 test('an unchanged switch blocks a repeat tap and cannot finish on foreground evidence', async () => {
   const { result, actions, events } = await run('打开通知开关', obs =>
     ['t1', 't2'].includes(obs.observationId) ? tap(obs) : finish('foreground'));
-  timedOut(result);
+  unconfirmed(result, 'SWITCH_STATE_UNVERIFIED');
   assert.deepEqual(actions, ['tap']);
   assert.ok(events.includes('SWITCH_STATE_UNVERIFIED'));
 });
@@ -84,20 +106,21 @@ test('an optimistic switch change that reverts before finish stays unconfirmed',
     view.controls[0].checked = false;
     return finish('foreground');
   });
-  timedOut(result);
+  unconfirmed(result, 'SWITCH_STATE_UNVERIFIED');
   assert.deepEqual(actions, ['tap']);
 });
 
-test('a missed tap remains unresolved even if the switch later changes independently', async () => {
+test('a rejected tap is never recorded and the model can report a subsequent independent reading', async () => {
   const { result, records, actions, events } = await run('打开通知开关', (obs, view) => {
     if (obs.observationId === 't1') return tap(obs);
     view.controls[0].checked = true;
-    return finish(obs.controls[0].ref);
+    return ['finish', { evidence: obs.controls[0].ref, message: '点击未执行。当前通知开关已经开启。' }];
   }, 'ELEMENT_DISABLED');
-  timedOut(result);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.answer, '点击未执行。当前通知开关已经开启。');
   assert.equal(events[0], 'ELEMENT_DISABLED');
   assert.deepEqual(actions, ['tap']);
-  assert.deepEqual(records, []);
+  assert.deepEqual(records.map(step => [step.action, step.reading?.checked]), [['check', true]]);
 });
 
 for (const actual of ['example.reader', 'example.other']) {
@@ -118,7 +141,7 @@ for (const actual of ['example.reader', 'example.other']) {
       assert.deepEqual(records.map(step => step.action), ['launchApp', 'check']);
       assert.equal(records.at(-1)?.inApp, target);
     } else {
-      timedOut(result);
+      unconfirmed(result, 'APP_NOT_FOREGROUND');
       assert.equal(observations.at(-1).app, actual);
       assert.equal(observations.at(-1).unconfirmedApp, target);
       assert.deepEqual(records, []);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ConversationGoals, conversationSearch } from '../../../dist/ai/conversation/goals.js';
+import { ConversationGoals, conversationSearch } from '../../../dist/ai/conversation/legacy-goals.js';
 
 function toggle(name, checked, role = 'android.widget.Switch') {
   return {

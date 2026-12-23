@@ -27,7 +27,7 @@ function restrictTools(tools: Tool[], visible: Set<string>) {
     const field = properties.target ? 'target' : 'evidence';
     const schema = properties[field];
     if (schema?.type !== 'string' || !schema.enum) return [tool];
-    const values = schema.enum.filter(ref => ref === 'foreground' || ref === 'active_item' || visible.has(ref));
+    const values = schema.enum.filter(ref => ref === 'foreground' || visible.has(ref));
     if (!values.length) return [];
     const scoped = { ...properties, [field]: { ...schema, enum: values } };
     for (const [name, arg] of Object.entries(properties)) {
@@ -131,6 +131,7 @@ function buildContext<T extends Evidence, C extends Context>(
   if (fullBytes <= limit - reserve) return assemble(system, full, screen, tools);
 
   const ranked = priorities(screen, context);
+  let offered = tools;
   function project(count: number) {
     const keep = new Set(ranked.slice(0, count).map(item => item.key));
     const visible = {
@@ -142,7 +143,7 @@ function buildContext<T extends Evidence, C extends Context>(
     };
     const savedNotes = context.savedNotes.filter((_, i) => keep.has('note' + i));
     const input = { ...state, ...visible, savedNotes, contextTrimmed: true };
-    const scoped = restrictTools(tools, keep);
+    const scoped = restrictTools(offered, keep);
     return { screen: visible, tools: scoped, input, system: conversationPrompt({ ...input, dialogue }, scoped, true) };
   }
 
@@ -151,8 +152,28 @@ function buildContext<T extends Evidence, C extends Context>(
   function size(candidate: ReturnType<typeof project>) {
     return promptBytes(candidate.system, candidate.input, candidate.tools, image, latestGoal);
   }
+  // The optional note tools repeat the live refs in several enums. Prefer
+  // a few more observations over those tools on very small context windows.
+  const firstRows = Math.min(6, ranked.length);
+  if (fullBytes > limit && size(project(firstRows)) > limit)
+    offered = tools.filter(t => t.function.name !== 'plan_goal');
+  if (fullBytes > limit && size(project(firstRows)) > limit) {
+    offered = offered.filter(t => !['save_finding', 'save_item'].includes(t.function.name));
+    // Retain the validation schema and live targets before optional prose.
+    if (size(project(firstRows)) > limit) {
+      const short: Record<string, string> = {
+        tap: 'Tap a live ref.', input_text: 'Replace text without submitting.', wait: 'Wait.',
+        finish: 'Cite proof.', ask_user: 'Ask for help.', launch_app: 'Open settings or an app ID.',
+        swipe: 'Up shows lower rows.', locate: 'Find by function.', inspect_screen: 'View screenshot.',
+        verified_search: 'Enter and submit query.', read_screen_text: 'Read via OCR.',
+      };
+      offered = offered.map(({ function: fn, type }) => ({
+        type, function: { ...fn, description: short[fn.name] ?? fn.description },
+      }));
+    }
+  }
   // Leave room for the live evidence alongside guidance.
-  let low = Math.min(context.guidance ? 6 : 1, ranked.length);
+  let low = context.guidance ? firstRows : Math.min(1, ranked.length);
   const minimum = size(project(low));
   // A short page can be smaller than its annotated "trimmed" variant.
   if (fullBytes <= limit && minimum >= fullBytes)

@@ -110,39 +110,3 @@ export async function runConversationGraph<Round, Selection, Result extends { st
   if ('error' in terminal) throw terminal.error;
   return terminal.result;
 }
-
-type VideoStage = 'search' | 'filter' | 'collect' | 'deduplicate' | 'summarize';
-type VideoRoute = VideoStage | typeof END;
-const VideoRouting = Annotation.Root({ next: Annotation<VideoRoute>() });
-
-// A node owns its local evidence. No screenshot, tool argument or phone
-// object enters the graph state. An unsupported layout exits to normal chat.
-export async function runVideoGraph(
-  nodes: Record<VideoStage, () => Promise<VideoStage | undefined>>, check: () => void,
-) {
-  const run = (stage: VideoStage) => async (): Promise<typeof VideoRouting.State> => {
-    check();
-    return { next: await nodes[stage]() ?? END };
-  };
-  const initial: typeof VideoRouting.State = { next: 'search' };
-  if (automaticTracing()) {
-    let state = initial;
-    while (state.next !== END) state = await run(state.next)();
-    return;
-  }
-  const route = ({ next }: typeof VideoRouting.State) => next;
-  const graph = new StateGraph(VideoRouting)
-    .addNode('search', run('search'))
-    .addNode('filter', run('filter'))
-    .addNode('collect', run('collect'))
-    .addNode('deduplicate', run('deduplicate'))
-    .addNode('summarize', run('summarize'))
-    .addEdge(START, 'search')
-    .addConditionalEdges('search', route, ['search', 'filter', END])
-    .addConditionalEdges('filter', route, ['collect', END])
-    .addConditionalEdges('collect', route, ['deduplicate', END])
-    .addConditionalEdges('deduplicate', route, ['collect', 'summarize', END])
-    .addEdge('summarize', END)
-    .compile({ checkpointer: false });
-  await graph.invoke(initial, { callbacks: [], recursionLimit: 32 });
-}

@@ -1,31 +1,19 @@
-import type { Control, Platform, View } from '../../devices/types.js';
-import type { Tool } from '../loop/protocol.js';
-import { validateCall, type ToolArguments } from '../tools/definitions.js';
+import type { Control, View } from '../../devices/types.js';
 import { isWriteTarget } from '../../execution/intent.js';
-import { containsPoint, matchingControls, pointInView } from '../../execution/step-model.js';
+import { matchingControls } from '../../execution/step-model.js';
 import { searchField, submitButtons } from '../../features/search/verified-search.js';
-import { launchIdPattern } from '../../skills/application.js';
-import type { ConversationGoals } from './goals.js';
-import type { FindingResult } from './findings.js';
-import { normalized } from './findings.js';
+import type { ConversationGoals } from './legacy-goals.js';
+import { normalized, type FindingResult } from './findings.js';
 import { collectionRows } from './collection-rows.js';
-import { CollectionSession, conflictingQuery, coveredLabels, itemSelector, reviewTab } from './collection-session.js';
+import { type CollectionSession, conflictingQuery, coveredLabels, itemSelector } from './collection-session.js';
 import { completesTitle, reviewBody } from './item-collection.js';
-import type { screenControls } from './perception.js';
-import type { LocationScope } from './locate.js';
 
 type Collection = NonNullable<ConversationGoals['collectionProgress']>;
-type Native = ReturnType<typeof screenControls>;
 type Saved = (title: string, result: FindingResult, fresh: View) => Promise<void>;
 const text = (c: Control) => c.labels[0]?.trim().replace(/\s+/g, ' ') ?? '';
 const same = (a: string, b: string) => normalized(a) === normalized(b);
-type TitleRead = { listed: string; app: string; resolved?: string };
 const matchesItem = (item: Collection['items'][number], label: string) =>
   same(item.title, label) || (!!item.listedTitle && same(item.listedTitle, label));
-type LocalAction = {
-  name: string; args: ToolArguments; rejected: null; rankedScroll?: number;
-  commit(result: { outcome: string }): void;
-};
 
 const searchBarId = /(?:^|[_-])search[_-]?(?:bar|box|entry|input|field|keyword)$/i;
 const searchLabel = /^(?:搜索(?:框|栏)?|search(?: bar| box)?)(?:[，,]\s*(?:按钮|button))?$/i;
@@ -35,24 +23,6 @@ function namedEntry(view: View, c: Control) {
   return c.bounds.y < view.height / 4 && (searchBarId.test(id) ||
     /^(?:search|(?:tv|et|iv)[_-]?search)$/i.test(id) || c.labels.some(l => searchLabel.test(l.trim())));
 }
-
-// An absent native entry and an ambiguous or disabled one are different.
-// Vision can fill a gap in the tree, never override a conflicting control.
-function unnamedToolbar(view: View) {
-  return !view.controls.some(c => c.secret || c.editable || namedEntry(view, c));
-}
-
-const globalSearch: LocationScope = {
-  description: '顶部工具栏中的全局搜索按钮（放大镜图标）',
-  accepts(view, point) {
-    if (point.y >= 0.25 || !unnamedToolbar(view)) return false;
-    const pixel = pointInView(view, point);
-    // A labelled tab or result is not an anonymous toolbar glyph. Some
-    // toolkits attach the gesture to a wrapper around a passive image.
-    return !view.controls.some(c => containsPoint(c.bounds, pixel) &&
-      (c.navigation || (c.labels.length && c.bounds.height < view.height / 4)));
-  },
-};
 
 // The accessibility tree can expose both a search bar and its trailing
 // submit button as "Search". Only the body opens the editor. Tapping the
@@ -152,99 +122,25 @@ export function reviewControls(view: View) {
   return bodies.slice(0, 5);
 }
 
-function tab(view: View) {
-  const hidden = coveredLabels(view);
-  const tabs = view.controls.filter(c => c.enabled && !c.editable && !c.secret && !hidden.has(c) &&
-    reviewTab.test(text(c)) && itemSelector(view, c));
-  const bare = tabs.filter(c => /^(?:评价|评论|reviews?|comments?)$/i.test(text(c)));
-  if (bare.length === 1) return bare[0];
-  if (tabs.length === 1) return tabs[0];
-}
-
-// This controller only proposes actions that are already in the current
-// policy-filtered tool offer. The ordinary dispatcher owns every gesture,
-// including target freshness, recording, cancellation and loop detection.
+// Read-only validation for legacy snapshots. The caller supplies the screen
+// and any navigation evidence. This helper never chooses or issues a tool call.
 export class CollectionRoute {
-  private started = false;
-  private lastMove?: string;
-  private reused = false;
-  private beforeScroll?: string;
-  private scrollFrom?: string;
-  private titleRead?: TitleRead;
-  private readonly openedTitles = new Set<string>();
-  private launched = false;
-  private openedSearch = false;
-  private advancedFrom?: number;
-  private recoverOverlap = false;
-  private recoveredAt?: number;
+  private observedList = false;
   orderUnverified = false;
 
-  searchLocation(view: View) {
-    return !this.openedSearch && unnamedToolbar(view) ? globalSearch : undefined;
-  }
-
-  // A verified search plan can only launch the specified app and enter a uniquely
-  // identified search bar. The shared verified search owns all text entry.
-  enter(app: string, inApp: boolean, view: View, native: Native, tools: Tool[], token: string,
-    locatedEntry?: string): LocalAction | undefined {
-    const propose = (name: string, fields: Record<string, string>) => {
-      const args = validateCall(tools, name, JSON.stringify({ observationId: token, ...fields }));
-      if (typeof args === 'string') return;
-      return { name, args, rejected: null, commit: ({ outcome }: { outcome: string }) => {
-        if (outcome !== 'dispatched') return;
-        if (name === 'tap') this.openedSearch = true;
-        else this.launched = true;
-      } };
-    };
-    if (!inApp) {
-      if (this.launched || this.openedSearch) return;
-      return app.includes('.') && launchIdPattern.test(app)
-        ? propose('launch_app', { app }) : propose('open_app_by_name', { name: app });
-    }
-    if (this.openedSearch) return;
-    const bar = searchEntry(view);
-    if (!bar && locatedEntry) return propose('tap', { target: locatedEntry });
-    // A small search icon on a detail page may search within that item.
-    // Leave its scope to the model, which can also go back to the main list.
-    if (!bar || (!bar.editable && bar.bounds.width < view.width / 4)) return;
-    const target = [...native.targets].find(([, entry]) => entry.node === bar)?.[0];
-    if (target) return propose('tap', { target });
-  }
-
-  // Returning from a detail page often restores the old scroll position.
-  // An exact query proves which search is open, not where its ranking starts.
-  reuseResults() { this.reused = true; }
-  get seekingStart() { return !!this.scrollFrom; }
-
-  // A dispatched recovery action invalidates the local navigation intent.
-  // Only a new pair of observations can restore the ranking.
-  modelMoved(action: string) {
-    if (action !== 'back' && action !== 'swipe') return;
-    this.advancedFrom = undefined;
-    this.beforeScroll = undefined;
-    this.scrollFrom = undefined;
-    this.recoverOverlap = false;
-    if (action === 'back') {
-      this.titleRead = undefined;
-      this.openedSearch = false;
-    }
-  }
-
   async read(plan: ConversationGoals, session: CollectionSession, view: View,
-    reread: () => Promise<View>, saved: Saved): Promise<View> {
+    reread: () => Promise<View>, saved: Saved, selected?: Control): Promise<View> {
     const query = plan.completedSearch;
     const progress = plan.collectionProgress;
-    this.scrollFrom = undefined;
     if (!query || !progress) return view;
     const namesOnly = !progress.needsDetails && !progress.needsReviews;
-    // A continuation has no live tap or selector. Rebind a clipped title
-    // only from fresh evidence in the original app. If the user already
-    // returned to the results, validate the list below instead.
-    if (namesOnly && !resultHeader(view, query) && progress.items.length && (this.titleRead || !this.started)) {
-      const app = this.titleRead?.app ?? plan.snapshot()?.findings?.app;
-      if (app !== view.app) return view;
+    // On a live turn the model's tap identifies the row. A restored snapshot
+    // has no live selector, so require a unique match in the original app.
+    if (namesOnly && !resultHeader(view, query) && progress.items.length) {
+      if ((this.observedList && (!selected || !session.opening(view))) ||
+          plan.snapshot()?.findings?.app !== view.app) return view;
       const title = detailTitle(view, query, progress.items);
-      if (!title || (this.titleRead && this.titleRead.listed !== title.listed)) return view;
+      if (!title || title.complete || (selected && !same(text(selected), title.listed))) return view;
       const fresh = await reread();
       if (!samePage(view, fresh)) return fresh;
       const confirmed = detailTitle(fresh, query, progress.items);
@@ -252,75 +148,41 @@ export class CollectionRoute {
       if (!confirmed || !selector || confirmed.listed !== title.listed || text(confirmed.node) !== text(title.node)) return fresh;
       const hits = matchingControls(fresh, selector);
       if (hits.length !== 1 || hits[0] !== confirmed.node) return fresh;
-      const resolved = text(confirmed.node);
-      if (!title.complete) {
-        const result = plan.completeItemTitle(view, title.listed, title.node, fresh);
-        if (!result.finding) return fresh;
-        await saved(resolved, result, fresh);
-      }
-      this.titleRead = { app, listed: title.listed, resolved };
-      this.started = true;
+      const result = plan.completeItemTitle(view, title.listed, title.node, fresh);
+      if (result.finding) await saved(text(confirmed.node), result, fresh);
       return fresh;
     }
+
     const active = !namesOnly && session.observe(view, progress.items);
     if (active) {
-      if (!this.started || !session.readingReviews(view) ||
+      if (!session.readingReviews(view) ||
           !progress.items.find(i => i.title === active)?.missing.includes('reviews')) return view;
       const bodies = reviewControls(view);
       if (!bodies.length) return view;
       const fresh = await reread();
-      if (session.observe(fresh, progress.items) !== active || !session.readingReviews(fresh)) return fresh;
+      if (!samePage(view, fresh) || session.observe(fresh, progress.items) !== active || !session.readingReviews(fresh)) return fresh;
       const again = new Set(reviewControls(fresh).map(text));
       const stable = bodies.filter(c => again.has(text(c)));
       if (stable.length) await saved(active, plan.saveItem(view, active, [], stable, fresh), fresh);
       return fresh;
     }
+
     const rows = results(view, query, progress);
-    // A reused result page can be parked on a recommendation block.
-    // Keep seeking the start through sparse screens without saving rows.
-    const seeking = this.reused && !progress.items.length;
-    const canSeek = seeking && (this.beforeScroll || (!progress.needsDetails && !progress.needsReviews));
-    if (!rows.length && !(canSeek && resultHeader(view, query) && view.controls.some(c =>
-        /(?:RecyclerView|ListView|CollectionView|Table)$|^(?:List|WaterFlow)$/.test(c.role) &&
-        c.bounds.height > view.height / 2))) return view;
+    if (!rows.length) return view;
     const known = (title: Control) => progress.items.find(i => matchesItem(i, text(title)));
     const needsRow = (title: Control) => {
       const item = known(title);
       return item ? item.missing.some(field => field !== 'title' && field !== 'reviews') : progress.items.length < progress.required;
     };
-    if (this.started && !namesOnly && !rows.some(r => needsRow(r.title))) return view;
+    if (!namesOnly && !rows.some(r => needsRow(r.title))) return view;
     const fresh = await reread();
     const again = results(fresh, query, progress);
-    if (!samePage(view, fresh) ||
-        !resultHeader(fresh, query) || again.length !== rows.length ||
+    if (!samePage(view, fresh) || again.length !== rows.length ||
         rows.some((r, i) => !same(text(r.title), text(again[i].title)))) return fresh;
-    if (namesOnly && !continuesRanking(progress.items, rows)) {
-      // Inertial scrolling can move further than the requested distance.
-      // Backtrack once after our own swipe. Don't collect anything until
-      // a new pair of reads proves the overlap, or retry a reordered list.
-      if (this.advancedFrom === progress.items.length && this.recoveredAt !== progress.items.length &&
-          !rows.some(row => known(row.title))) {
-        this.recoverOverlap = true;
-        return fresh;
-      }
-      this.orderUnverified = true;
-      return fresh;
-    }
-    this.titleRead = undefined;
-    this.orderUnverified = false;
-    this.advancedFrom = undefined;
-    this.recoverOverlap = false;
-    if (seeking) {
-      const position = JSON.stringify([fresh.app, fresh.windowIdentity ?? fresh.window, fresh.width, fresh.height,
-        (again.length ? again.map(r => r.title) : fresh.controls.filter(c => !c.editable && !c.secret && text(c)))
-          .map(c => [text(c), c.bounds.x, c.bounds.y])]);
-      if (this.beforeScroll !== position) {
-        this.scrollFrom = position;
-        return fresh;
-      }
-      if (!again.length) return fresh;
-      this.reused = false;
-    }
+    this.orderUnverified = namesOnly && !continuesRanking(progress.items, rows);
+    if (this.orderUnverified) return fresh;
+
+    this.observedList = true;
     for (const { title, details } of rows) {
       const current = plan.collectionProgress;
       if (!current) break;
@@ -330,95 +192,6 @@ export class CollectionRoute {
       if (!result.finding) return fresh; // A failed earlier row cannot be skipped.
       await saved(text(title), result, fresh);
     }
-    this.started = true;
     return fresh;
   }
-
-  next(plan: ConversationGoals, session: CollectionSession, active: string | undefined,
-    view: View, platform: Platform, native: Native, tools: Tool[], token: string): LocalAction | undefined {
-    const collection = plan.collectionProgress;
-    if (this.orderUnverified || (!this.started && !this.seekingStart) || !collection || !plan.completedSearch) return;
-    if (!collection.needsDetails && !collection.needsReviews) active = undefined;
-    const position = this.scrollFrom;
-    const reading = this.titleRead;
-    const rows = position || reading || active ? [] : results(view, plan.completedSearch, collection);
-    const reverse = this.recoverOverlap;
-    const offer = (name: 'tap' | 'back' | 'swipe', target?: Control, listed?: string) => {
-      const ref = target && [...native.targets].find(([, entry]) => entry.node === target)?.[0];
-      const input = name === 'swipe' ? { direction: position || reverse ? 'down' : 'up' } : name === 'back' && platform === 'ios'
-        ? { target: native.navigation.length === 1 ? native.navigation[0] : undefined } : { target: ref };
-      const args = validateCall(tools, name, JSON.stringify({ observationId: token, ...input }));
-      if (typeof args === 'string') return;
-      const key = JSON.stringify([name, active, target && text(target), collection.items, position, reverse,
-        name === 'swipe' && !position ? rows.map(r => r.title.bounds.y) : undefined]);
-      if (key === this.lastMove) return;
-      // Keep the last verified title below the top quarter of the screen.
-      // On a sparse page a normal swipe could skip the only common row.
-      const tail = rows.at(-1)?.title;
-      let rankedScroll: number | undefined;
-      if (name === 'swipe' && !collection.needsDetails && !collection.needsReviews) {
-        if (reverse) rankedScroll = 0.16;
-        else if (tail) rankedScroll = Math.min(0.32, Math.max(0.06, (tail.bounds.y / view.height - 0.25) * 0.75));
-        else rankedScroll = 0.42;
-      }
-      return { name, args, rankedScroll, rejected: null, commit: ({ outcome }: { outcome: string }) => {
-        if (outcome === 'dispatched') {
-          this.lastMove = key;
-          this.advancedFrom = name === 'swipe' && !position && !reverse ? collection.items.length : undefined;
-          if (reverse) {
-            this.recoveredAt = collection.items.length;
-            this.recoverOverlap = false;
-          }
-          if (position) this.beforeScroll = position;
-          if (listed) {
-            this.openedTitles.add(listed);
-            this.titleRead = { listed, app: view.app };
-          }
-          if (name === 'back') this.titleRead = undefined;
-        }
-      } };
-    };
-    if (position || (reverse && rows.length)) return offer('swipe');
-    if (reading) {
-      const heading = detailTitle(view, plan.completedSearch, collection.items);
-      if (view.app === reading.app && heading?.listed === reading.listed && text(heading.node) === reading.resolved)
-        return offer('back');
-      return;
-    }
-    if (active) {
-      const item = collection.items.find(i => i.title === active);
-      if (!item) return;
-      if (!item.missing.length) return offer('back');
-      // A review tap can scroll the title and all attributes off screen.
-      // Leave the planner a chance to save requested detail fields first.
-      if (item.missing.some(field => field !== 'reviews') || session.readingReviews(view)) return;
-      const link = tab(view);
-      if (link) return offer('tap', link);
-      return;
-    }
-    if (!rows.length) return;
-    if (!collection.needsDetails && !collection.needsReviews && !continuesRanking(collection.items, rows)) return;
-    for (const { title } of rows) {
-      const item = collection.items.find(i => matchesItem(i, text(title)));
-      if (!item) return;
-      if (item.missing.includes('title'))
-        return this.openedTitles.has(item.title) ? undefined : offer('tap', title, item.title);
-      if (item.missing.includes('reviews')) return offer('tap', title);
-      if (item.missing.length) return;
-    }
-    if (collection.items.length < collection.required) return offer('swipe');
-  }
-}
-
-export function collectionHint(collection: Collection, active?: string) {
-  if (active) {
-    const item = collection.items.find(i => i.title === active);
-    if (item && !item.missing.length) return 'This item is complete. Return to the result list to work on the next missing item.';
-    if (item?.missing.some(field => field !== 'reviews'))
-      return 'Use save_item with target active_item for the missing attributes before leaving this detail page. Do not repeat stored fields.';
-    return 'Use save_item for active_item with visible review bodies, or open the reviews tab if needed. Do not repeat stored details.';
-  }
-  if (collection.items.length < collection.required)
-    return 'Save each new matching title and its same-row details with save_item before leaving the list. Scroll for the remaining titles.';
-  return 'Open the next saved title with missing fields. Save evidence before leaving it. Do not revisit completed items.';
 }

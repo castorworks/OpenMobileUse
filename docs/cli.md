@@ -146,9 +146,9 @@ node dist/cli.js chat --device "$DEVICE" --message 'Open Settings and check whet
 
 ### Locating graphical buttons by description
 
-With vision enabled, chat and automatic navigation share `locate`. The locator receives the current screenshot and a target description without conversation history, skill text or action tools. Each candidate reference expires after one observation. Locating alone never operates the phone. The service rechecks the window and matches the image again before tapping.
+With vision enabled, the chat model can call `locate`. The locator receives the current screenshot and a target description without conversation history, skill text or action tools. Each candidate reference expires after one observation. Locating alone never operates the phone. The service rechecks the window and matches the image again before tapping.
 
-For example, when reading the first few search results in order, the service prefers an unambiguous native search entry. If the toolbar only exposes an unlabeled icon, it can locate the app-wide search button automatically. It does not scroll the feed before verifying the query and results page. On two-column lists it reads native titles identified by a title control or confirmed by the card’s accessibility summary. It orders cards by their top edge, left to right for ties, then checks them again on a fresh screen.
+For example, when reading search results, the model can use a labeled control or ask the locator for an unlabeled search icon. If the requested results are already visible, it can answer directly. Specify how to read a two-column list if the order matters.
 
 With a single saved model, a model configured by environment variables or a discovered Ollama model, the service uses the local UI-Venus installation when present. Otherwise the authorized chat model handles location requests. Setting `OMU_MODEL_PROFILES` disables automatic discovery. To use a separate vision model, set `locatorProfile` to another profile ID in that list. The example uses two local Chat Completions endpoints. Replace the URLs and model names, restart the service and use `chat --model-profile main --vision`. The workbench can select the same profile with chat screenshots enabled.
 

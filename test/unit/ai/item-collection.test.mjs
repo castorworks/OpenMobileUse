@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ConversationGoals, conversationSearch } from '../../../dist/ai/conversation/goals.js';
+import { ConversationGoals, conversationSearch } from '../../../dist/ai/conversation/legacy-goals.js';
 import { ItemCollection, reviewBody } from '../../../dist/ai/conversation/item-collection.js';
 
 const app = 'example.results';

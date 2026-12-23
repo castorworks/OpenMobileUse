@@ -1,6 +1,5 @@
 import { hasWrittenValue, matchingControls, type Control, type Selector, type View } from '../../execution/step-model.js';
 import { searchBaseline, searchField, searchForm, searchResultMarker, submitButtons } from '../../features/search/verified-search.js';
-import { conversationSearch } from './goals.js';
 
 type Edit = { before: View; field: Control; selector: Selector; text: string };
 type Unconfirmed = Edit & {
@@ -9,8 +8,6 @@ type Unconfirmed = Edit & {
   replacement?: Selector;
   alreadyVisible: boolean;
   recordSearch: boolean;
-  requireResults: boolean;
-  written: boolean;
   submitted?: boolean;
 };
 
@@ -48,33 +45,25 @@ function resultMarker(edit: Unconfirmed, view: View) {
 }
 
 // A write can reach the phone without the driver being able to read it back.
-// Keep the repeat guard for this turn even if later evidence settles the goal.
+// Keep the repeat guard for this turn even if a later read confirms the edit.
 export class InputEvidence {
   private readonly attempts: { app: string; fieldId: string; text: string }[] = [];
   private pending: Unconfirmed[] = [];
 
-  defer({ before, field, selector, text }: Edit, instruction = '', written = false) {
-    // A plain "search for X" can use ordinary input/tap tools. Seeing X in
-    // the edit box alone must not satisfy a request for search results.
-    const editOnly = /(?:不要|不用|不|别|勿)(?:点击?|按)?(?:搜索?|提交)|\b(?:don't|do not|never)\s+(?:search|submit)\b/i.test(instruction);
-    const direct = !editOnly && !!text.trim() && (conversationSearch(instruction)?.query === text ||
-      instruction.split(text).slice(0, -1).some(prefix =>
-        /(?:搜(?:索|一下)?|\bsearch(?:\s+for)?)\s*[「“『"']?\s*$/i.test(prefix)));
-    if (written && !direct) return;
-    const identified = searchField(before);
-    const single = direct && !identified && before.controls.filter(c => c.editable).length === 1;
-    const search = !editOnly && (identified === field || single) ? searchBaseline(before, field) : undefined;
-    const requireResults = !!search && direct;
-    if (written && !requireResults) return;
+  defer({ before, field, selector, text }: Edit, written = false) {
+    // The driver reported INPUT_NOT_VERIFIED. A full readback resolves the
+    // edit even in a search box. Only a real submit can create a submit receipt.
+    if (written) return;
+    const search = searchField(before) === field ? searchBaseline(before, field) : undefined;
     if (this.pending.some(edit => edit.before.app === before.app && edit.text === text &&
         (edit.field.id === field.id || (edit.search && search)))) return;
     this.attempts.push({ app: before.app, fieldId: field.id, text });
-    const recordSearch = !written && !!search && text.length <= 200 && searchForm(before)?.field === field;
+    const recordSearch = !!search && text.length <= 200 && searchForm(before)?.field === field;
     const alreadyVisible = before.controls.some(c => displays(c, text));
     // Keep the field peers and the pre-action evidence, not the full UI tree.
     const controls = before.controls.filter(node => node.editable && node.role === field.role);
     this.pending.push({ before: { ...before, layout: undefined, controls }, field, selector, text,
-      search, recordSearch, alreadyVisible, requireResults, written });
+      search, recordSearch, alreadyVisible });
   }
 
   attempted(app: string, field: Control, text: string) {
@@ -88,19 +77,16 @@ export class InputEvidence {
   }
 
   observe(view: View) {
-    this.pending = this.pending.filter(edit => {
-      if (!edit.submitted && hasWrittenValue(edit.before, view, edit.field, edit.selector.label, edit.text))
-        edit.written = true;
-      return !edit.written || edit.requireResults || edit.submitted;
-    });
-    return this.pending.some(edit => !edit.written && !resultMarker(edit, view) && !replacementValue(edit, view));
+    this.pending = this.pending.filter(edit => edit.submitted ||
+      !hasWrittenValue(edit.before, view, edit.field, edit.selector.label, edit.text));
+    return this.pending.some(edit => !resultMarker(edit, view) && !replacementValue(edit, view));
   }
 
   get pendingCount() { return this.pending.length; }
 
   hasResult(view: View) {
     return this.pending.some(edit => !!resultMarker(edit, view) ||
-      (!edit.requireResults && !edit.submitted && replacementValue(edit, view)));
+      (!edit.submitted && replacementValue(edit, view)));
   }
 
   selected(view: View, node: Control) {
@@ -110,7 +96,7 @@ export class InputEvidence {
     let deferSubmit = false;
     for (const edit of this.pending) {
       if (edit.before.app !== view.app || !edit.text.trim()) continue;
-      if (edit.search && field && buttons?.length === 1 && buttons[0] === node) {
+      if (edit.search && field?.value === edit.text && buttons?.length === 1 && buttons[0] === node) {
         for (const label of searchBaseline(view, field).previous) edit.search.previous.add(label);
         edit.submitted = true;
         deferSubmit ||= edit.recordSearch;
@@ -132,13 +118,12 @@ export class InputEvidence {
   settle(previous: View, fresh: View) {
     const searches: { query: string; recordSearch: boolean }[] = [];
     this.pending = this.pending.filter(edit => {
-      if (!edit.requireResults && !edit.submitted && replacementValue(edit, previous) && replacementValue(edit, fresh)) return false;
+      if (!edit.submitted && replacementValue(edit, previous) && replacementValue(edit, fresh)) return false;
       const marker = resultMarker(edit, previous);
       if (!marker || resultMarker(edit, fresh) !== marker) return true;
       if (!edit.search && marker === 'saved' &&
           this.pending.some(other => other !== edit && other.before.app === fresh.app && other.text === edit.text)) return true;
-      if (edit.search) searches.push({ query: edit.text,
-        recordSearch: edit.recordSearch && (!!edit.submitted || (edit.requireResults && !edit.previousResults)) });
+      if (edit.search) searches.push({ query: edit.text, recordSearch: edit.recordSearch && !!edit.submitted });
       return false;
     });
     return searches;
@@ -146,7 +131,7 @@ export class InputEvidence {
 
   blocksFinish(view: View, evidence?: Control) {
     return this.pending.some(edit => {
-      if (edit.submitted || edit.requireResults) return true;
+      if (edit.submitted) return true;
       if (!evidence || view.app !== edit.before.app || matchingControls(view, edit.selector).length) return true;
       // A suggestion can lead straight to a detail page without a verified
       // input. The result must be cited independently of the suggestion.
@@ -159,6 +144,11 @@ export class InputEvidence {
   }
 
   get pendingSearch() {
-    return this.pending.find(edit => edit.submitted || edit.requireResults);
+    return this.pending.find(edit => edit.search);
+  }
+
+  // A pending edit in another app must not hide the active form's guard.
+  pendingSearchFor(app: string) {
+    return this.pending.find(edit => edit.search && edit.before.app === app);
   }
 }

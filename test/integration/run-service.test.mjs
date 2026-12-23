@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../helpers/chat-call.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -378,6 +379,18 @@ test('an unlock reply restores the local popup guard only for a host-reported lo
   assert.equal(state.taps, 1);
 });
 
+test('a legacy collection checkpoint needs a model to resume and cannot start automatic navigation', async t => {
+  const request = '在地图中搜索书店，告诉我前 2 家的名称';
+  const resources = {
+    ...resumeLocal(request, 'TIME_BUDGET'),
+    previousCheckpoint: () => ({ request, collection: { app: '地图', query: '书店', limit: 2 } }),
+  };
+  const { service, id, state } = await fixture(t, { resources });
+  await assert.rejects(accept(service, id, 'chat', { message: '继续', conversationId: randomUUID() }),
+    { code: 'MODEL_PROFILE_UNAVAILABLE' });
+  assert.equal(state.opens, 0);
+});
+
 test('only a safely checkpointed chat timeout offers automatic continuation', async t => {
   let saved;
   const resources = { beginConversation: () => ({ id: randomUUID(), turn: 1 }) };
@@ -524,7 +537,7 @@ for (const [name, locatorFormat, local] of [
     const [name, args] = !vision || state.taps ? ['finish', { evidence: controls[0].ref, message: controls[0].label }]
       : hit ? ['tap', { target: hit.ref }] : ['locate', { description }];
     return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
-      id: observationId, type: 'function', function: { name, arguments: JSON.stringify({ observationId, ...args }) },
+      id: observationId, type: 'function', function: { name, arguments: chatArguments(name, observationId, args) },
     }] } }] });
   });
   // The first visual turn starts the local OCR worker on Windows.
@@ -644,7 +657,7 @@ test(`Android chat retries ${check} after tapping and records the failed check o
   };
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
-    const args = state.taps ? { evidence: controls[0].ref, message: 'Details' } : { target: controls[0].ref };
+    const args = state.taps ? { completion: 'complete', evidence: controls[0].ref, message: 'Details' } : { target: controls[0].ref };
     return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
       id: observationId, type: 'function', function: {
         name: state.taps ? 'finish' : 'tap', arguments: JSON.stringify({ observationId, ...args }),
@@ -687,7 +700,7 @@ test('a previewed chat can sleep during inference and finish in the same run wit
     const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
     const first = !calls++;
     if (first) { power = 'asleep'; lock = 'swipe'; }
-    const args = first ? { target: controls[0].ref } : { evidence: controls[0].ref, message: 'Details' };
+    const args = first ? { target: controls[0].ref } : { completion: 'complete', evidence: controls[0].ref, message: 'Details' };
     return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
       id: observationId, type: 'function', function: {
         name: first ? 'tap' : 'finish', arguments: JSON.stringify({ observationId, ...args }),

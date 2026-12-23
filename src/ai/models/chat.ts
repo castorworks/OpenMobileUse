@@ -22,6 +22,7 @@ const deepseek = 'https://api.deepseek.com';
 const maxReplyTokens = 1536;
 export const modelInputBytes = (contextTokens: number) => (contextTokens - maxReplyTokens) * 3;
 const recoveryReplyTokens = 2 * maxReplyTokens;
+const reviewReplyTokens = 4096;
 const documentReplyTokens = 4096;
 type TextMode = boolean | 'document';
 
@@ -159,9 +160,11 @@ export function chatClient(
   const decide: Decide = async (messages, tools, deadline, count, options) => {
     // The host reobserves the phone before retrying. Never retry a truncated
     // action here or add it to history, even if its arguments look complete.
-    const limit = allowText === 'document' ? documentReplyTokens : truncated ? recoveryReplyTokens : maxReplyTokens;
+    const review = options?.reviewAttempt;
+    const limit = review ? reviewReplyTokens * review :
+      allowText === 'document' ? documentReplyTokens : truncated ? recoveryReplyTokens : maxReplyTokens;
     const maxTokens = limit === maxReplyTokens ? limit : replyBudget(messages, tools, limit, decide.contextBytes);
-    truncated = false;
+    if (!review) truncated = false;
     const schemas = allowText && !tools.length ? undefined
       : options?.observationIdInInput ? chatToolSchemas(tools) : tools;
     const result = await invoke(messages, { tools: schemas, maxTokens, signal: cancellation, deadline, count });
@@ -169,7 +172,7 @@ export function chatClient(
     try {
       reply = parseReply(result, allowText);
     } catch (error) {
-      truncated = error instanceof Error && error.message === 'MODEL_REPLY_TRUNCATED';
+      if (!review) truncated = error instanceof Error && error.message === 'MODEL_REPLY_TRUNCATED';
       throw error;
     }
     if (typeof result.model === 'string' && /^[a-zA-Z0-9._:/-]{1,160}$/.test(result.model))

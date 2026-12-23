@@ -50,7 +50,7 @@ async function fixture(t, draftReply) {
       finish_reason: 'stop', message: { role: 'assistant', content: markdown },
     }] });
     const obs = JSON.parse(body.messages.findLast(m => m.role === 'user').content);
-    const args = actions.length ? { evidence: obs.controls[0].ref, message: 'Details' } : { target: obs.controls[0].ref };
+    const args = actions.length ? { completion: 'complete', evidence: obs.controls[0].ref, message: 'Details' } : { target: obs.controls[0].ref };
     return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
       id: obs.observationId, type: 'function', function: { name: actions.length ? 'finish' : 'tap',
         arguments: JSON.stringify({ observationId: obs.observationId, ...args }) },

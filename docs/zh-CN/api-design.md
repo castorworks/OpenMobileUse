@@ -26,7 +26,7 @@ flowchart LR
 | `src/execution/executor.ts`、`src/execution/step-model.ts` | 对话、手动操作和 Agent 任务共用写入前检查、控件定位和动作执行。 |
 | `src/skills/` | 将设备技能绑定到驱动会话，判断屏幕状态。 |
 | `src/guides/`、`src/storage/guides.ts` | 校验或提炼 SKILL.md，按账号存储当前版本，并为对话匹配指引。 |
-| `src/ai/conversation/conversation.ts`、`src/ai/conversation/goal-verifier.ts` | 组织画面读取、上下文裁剪、模型决策和结果核对。请求启动的目标应用需要出现在前台才能确认成功。 |
+| `src/ai/conversation/conversation.ts`、`src/ai/conversation/dispatch.ts` | 向模型提供当前画面和操作回执，校验并执行模型选择的工具调用。 |
 | `src/service/devices/drivers.ts` | 在服务进程下管理设备适配器、Appium 生命周期和会话端口。 |
 | 现有核心 | 复用 `compileCommandStep`、`executeRound`、`runConversation`、`captureView` 和诊断探针。保持与 HTTP、Electron 和存储无关。 |
 | Desktop 与 CLI | Desktop 保留 IPC 作为界面与主进程之间的桥，主进程调用 HTTP。CLI 的设备命令也调用 HTTP。`omu serve` 从 CLI 进入守护进程入口。 |
@@ -91,7 +91,23 @@ flowchart LR
 
 Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true` 表示本次使用截图代替缺失的控件树。采集结果的 `controls` 为空，不能据此判定控件已消失。使用有效的 `observationId` 和归一化坐标发送点击或滑动，服务会复核窗口身份和截图内容。操作后如有 `frame`，以该帧的模式为准。
 
-按排名采集条目完成后，`result.items` 按核实的顺序返回，每项包含 `title`、`details` 和 `reviews`，客户端可以直接读取。只采集名称且请求 JSON 数组时，`answer` 字符串也会包含名称数组。
+对话的答复在 `result.answer` 中。模型可以直接根据画面回答，也可以先记录个别条目。`result.items` 和 `result.partialItems` 是可选字段，即使消息指定了列表或条数，也应检查这些字段是否存在。
+
+模型用 `finish` 或 `finish_visual` 收尾时，先检查运行状态，再读 `result.completion`。`method: direct` 表示在动作回执和当前画面校验后采用执行模型的判断。模型要求复核，或已有计划、跨页记录、工作笔记时，完整完成的声明还会经过同一模型的独立只读复核，标记为 `method: review`。
+
+复核接收原始目标、候选答复、当前观察和已核实的记录，以及服务记录的计划事件、重规划次数、动作计数和最近 24 个动作的摘要。动作派发仅说明执行过程，不能单独证明结果。复核不能操作手机。首次输出上限为 4096 tokens，遇到输出截断时只用相同证据重试一次，上限为 8192 tokens。`run.progress` 会报告 `REVIEW_TRUNCATED_RETRY`。两次调用都受可用上下文和原任务时限约束，并计入 `modelCalls`。
+
+证据中可选的 `pageLabel` 是连续两次读取一致的标题或顶部文字，只用于辅助判断页面归属。`afterAction` 表示采集前已记录的动作数。同一应用和页面标签下，若新读数包含原记录的全部字段，且只有一条匹配记录，服务沿用证据 ID 并补齐属性。冲突字段或不同页面标签的记录分开保留。
+
+复核模型还需单独判断答复是否包含用户要求的内容和格式。仅保存了数据或说明“已采集”不能代替交付结果。若证据已经充分，重新规划时应优先用现有证据组织答案，避免重复操作手机。
+
+| `completion.state` | 调用方处理 |
+| --- | --- |
+| `complete` | 运行状态为 `succeeded` 时可读取最终答复和可选的 `items`。 |
+| `partial` | `needs_review` 和 `GOAL_INCOMPLETE` 表示仍有要求未满足。保留 `partialItems`，查看 `missing` 和答复。 |
+| `unverified` | `needs_review` 和 `GOAL_UNVERIFIED` 表示证据或复核结果不足。先核对实际状态，避免重复执行。 |
+
+`result.evidence` 中每条记录有本任务内的 ID、应用、观察时间和来自原生控件或 OCR 的字段。`completion.cited` 引用这些 ID。复核模型给出所需条数 `expected` 时，服务会按首字段规范化去重后检查引用数量。模型工作笔记和旧断点中的自由文本不能用作引用。语义和条数由模型判断，同名条目可能需要人工核对。用户交接、提前中止、旧版记录和本地指令可能没有 `completion`，始终以运行状态和原因码为准。
 
 要用 API 获取搜索结果的前 N 个名称，可向 `POST /api/runs` 发送以下请求。将示例设备 ID 换成 `GET /api/devices` 返回的目标 ID，并提供 Bearer 令牌和 `Idempotency-Key` 请求头。
 
@@ -106,13 +122,17 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 }
 ```
 
-调用方只需在 `input.message` 中描述任务。对于指定应用、按默认顺序读取前 1 至 100 个名称的请求，服务使用配置的模型提取应用、搜索词、条数和输出格式。提取时只发送本次任务的文本。含有筛选、排序、额外字段或其他操作的任务由常规对话流程处理。
+在 `input.message` 中说明完整任务，包括筛选条件、顺序和输出格式。首次决策时模型就能看到原始指令和当前画面。上下文空间允许时，模型可用 `plan_goal` 列出目标、验收条件和策略，也可以直接执行简单任务。计划仅供后续决策参考，不能授权操作或证明完成。已制定计划的任务在报告成功前会再次复核。
 
-服务先按原文核验计划。模型提取的内容与原文不符时，服务会要求模型重新提取，未经核实的计划不能触发设备操作。执行时，服务核验前台应用、搜索词和结果顺序，按需滚动列表或打开详情页核对完整名称。两屏的排名衔接不上时，服务会尝试找回已核实的条目，再继续采集。
+当模型仅完成部分要求或复核发现证据不足时，服务可以在同一个 `chat` 运行中调用只读的 `replan_goal`。模型根据原始目标、当前证据和缺口选择调整策略、停止或请求用户介入。采纳新策略后，服务重新观察手机，由模型选择下一步动作，随后按原目标复核。对于指定的不同记录数量，调整计划不能降低已确定的最低要求。
 
-规划、执行和重试共用本轮剩余时间，最长 10 分钟。API 省略 `timeoutMs` 时使用服务默认值，初始为 5 分钟。Desktop 请求 10 分钟或服务允许的上限，取较小值。可通过 `GET /api/capabilities` 查看 `limits.defaultTimeoutMs` 和 `limits.maximumTimeoutMs`。遇到临时网络故障、模型输出不完整或页面尚未稳定时，服务会在本轮内重试。`result.modelCalls` 包含规划、恢复和重试的调用次数。取消、权限不足或需要人工核对的操作会中止自动重试。
+`run.progress` 事件的 `data.status` 可为 `planned` 或 `replanned`。可选的 `result.replans` 表示已采纳的调整次数，初次制定计划不计入。计划和次数随断点恢复，最多采纳三次调整。页面和已核实记录均未变化时，服务不会在同一轮连续重新规划。模型调用共用时间预算并计入 `modelCalls`。操作结果未明、存在待核对的写入或模型复核响应无效时，不自动追加动作。若 `replyRequested` 为真，请把问题交给用户。
 
-轮询 `GET /api/runs/{runId}` 至终态。采集成功后，用 `result.items.map(item => item.title)` 读取名称。若时间用完仍未完成，服务可返回 `needs_review` 和 `TIME_BUDGET`。可选的 `result.partialItems` 仅包含从第一名起连续核实的条目，可能为空。继续时，服务复用已核验的计划和进度。若提取计划时就已超时，服务会从原始指令重新提取。
+轮询 `GET /api/runs/{runId}` 至终态，检查状态和 `result.answer`。上例中，调用方可以把答复解析为 JSON，在使用前校验数组、元素类型和条数。若可读的名称少于五个，模型也可能在答复中说明缺项。
+
+模型调用、执行和重试共用本轮剩余时间，最长 10 分钟。API 省略 `timeoutMs` 时使用服务默认值，初始为 5 分钟。Desktop 请求 10 分钟或服务允许的上限，取较小值。可通过 `GET /api/capabilities` 查看 `limits.defaultTimeoutMs` 和 `limits.maximumTimeoutMs`。遇到临时网络故障、模型输出不完整或页面尚未稳定时，服务会在本轮内重试。`result.modelCalls` 包含恢复和重试的调用次数。取消、权限不足或需要人工核对的操作会中止自动重试。
+
+若时间用完仍未完成，服务可返回 `needs_review` 和 `TIME_BUDGET`。从旧版采集断点继续时，模型会收到原始指令和已保存的条目作为参考。服务不会自动重放旧采集计划。
 
 继续暂停的任务时，用原 `conversationId`、最新 `conversationETag` 和 `message: "继续"` 新建一次 `chat` 运行。期间的手动步骤不会覆盖可恢复进度。如果之前的动作需要核对，请查看手机并明确说明余下的任务。详见[任务验收、权限和接管](architecture.md#任务验收权限和接管)。
 

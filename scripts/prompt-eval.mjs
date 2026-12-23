@@ -31,7 +31,7 @@ const samples = [
     controls: Array.from({ length: 100 }, (_, i) => button('row' + i, i === 99 ? '阅读器' : '普通文本' + i, i)) },
 ];
 
-function measure(sample, body, budget, index, prior) {
+function measure(sample, body, budget, index, prior, baseline) {
   const { messages, tools } = JSON.parse(body);
   const system = messages.filter(m => m.role === 'system').map(m => m.content).join('');
   const user = messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
@@ -49,13 +49,16 @@ function measure(sample, body, budget, index, prior) {
     assert.equal(messages.filter(m => JSON.stringify(m).includes(sample.guidance.markdown)).length, 1);
     if (index) assert.equal(state.controls[0].label, '显示');
   }
-  if (sample.id === 'zh-swipe') {
+  if (!baseline && sample.id === 'zh-swipe') {
     assert.equal(state.singleSwipe.remaining, 1);
-    assert.ok(!names.includes('tap'));
+    assert.ok(names.includes('tap') && names.includes('finish'));
   }
-  if (sample.id === 'zh-search') {
-    assert.equal(state.searchTask.query, '橘猫');
-    assert.ok(!names.includes('input_text') && !names.includes('tap'));
+  if (!baseline && sample.id === 'zh-search') {
+    assert.equal(state.searchTask, undefined);
+    assert.ok(names.includes('input_text') && names.includes('tap') && names.includes('finish'));
+    const { parameters } = tools.find(t => t.function.name === 'verified_search').function;
+    assert.ok(parameters.required.includes('query'));
+    assert.equal(parameters.properties.query.enum, undefined);
   }
   if (sample.id === 'en-retry' && index) assert.equal(state.lastBlocker.outcome, 'INVALID_ARGUMENTS');
   if (budget) {
@@ -83,7 +86,7 @@ function measure(sample, body, budget, index, prior) {
   };
 }
 
-async function evaluate(directory) {
+async function evaluate(directory, baseline = false) {
   const { runConversation } = await import(pathToFileURL(join(directory, 'ai/conversation/conversation.js')));
   const { chatClient } = await import(pathToFileURL(join(directory, 'ai/models/chat.js')));
   const results = [];
@@ -119,14 +122,14 @@ async function evaluate(directory) {
       decide, new AbortController().signal, async () => {}, () => {}, () => true, undefined,
       sample.image, undefined, async () => [], sample.guidance && { guidance: sample.guidance });
     assert.equal(bodies.length, sample.firstCall ? 2 : 1, sample.id + ' ' + result.reason);
-    results.push(...bodies.map((body, i) => measure(sample, body, decide.contextBytes, i, bodies[i - 1])));
+    results.push(...bodies.map((body, i) => measure(sample, body, decide.contextBytes, i, bodies[i - 1], baseline)));
   }
   return results;
 }
 
 const [, , directory = fileURLToPath(new URL('../dist/', import.meta.url)), baseline] = process.argv;
 const rows = await evaluate(directory);
-const previous = baseline ? await evaluate(baseline) : undefined;
+const previous = baseline ? await evaluate(baseline, true) : undefined;
 const sum = items => items.reduce((total, row) => ({
   system: total.system + row.system, request: total.request + row.request,
 }), { system: 0, request: 0 });

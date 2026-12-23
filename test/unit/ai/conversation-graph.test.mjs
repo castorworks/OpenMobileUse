@@ -31,7 +31,7 @@ test('a conversation routes through LangGraph without exposing observations, pro
     const obs = JSON.parse(messages.at(-1).content);
     seen.push(obs.controls[0].id);
     if (seen.length === 1) throw Error('MODEL_INVALID_JSON');
-    const args = { observationId: obs.observationId, evidence: obs.controls[0].ref, message: '已核对页面。' };
+    const args = { observationId: obs.observationId, completion: 'complete', evidence: obs.controls[0].ref, message: '已核对页面。' };
     return { role: 'assistant', content: null, tool_calls: [
       { type: 'function', id: 'last', function: { name: 'finish', arguments: JSON.stringify(args) } },
     ] };

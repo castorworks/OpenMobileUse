@@ -2,9 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CollectionRoute } from '../../../dist/ai/conversation/collection-route.js';
 import { CollectionSession } from '../../../dist/ai/conversation/collection-session.js';
-import { ConversationGoals } from '../../../dist/ai/conversation/goals.js';
-import { screenControls } from '../../../dist/ai/conversation/perception.js';
-import { conversationTools } from '../../../dist/ai/conversation/tools.js';
+import { ConversationGoals } from '../../../dist/ai/conversation/legacy-goals.js';
 
 const task = { app: 'example.guide', query: '书店', limit: 3, format: 'json' };
 const listed = '春风书店（东门';
@@ -31,40 +29,38 @@ function turn(previous) {
   const route = new CollectionRoute();
   const session = new CollectionSession();
   const saved = [];
+  let selected;
   const read = (view, fresh = structuredClone(view)) => route.read(plan, session, view, async () => fresh,
-    async (name, result) => saved.push([name, result.checks[0].node.labels[0]]));
-  const next = view => {
-    const native = screenControls(view, undefined, undefined, '', true);
-    const tools = conversationTools('t1', 'android', native, { screenText: new Map() }, { capabilities: {} });
-    return route.next(plan, session, undefined, view, 'android', native, tools, 't1');
+    async (name, result) => saved.push([name, result.checks[0].node.labels[0]]), selected);
+  // Inject the model's already dispatched action, independently of the reader.
+  const moved = (view, action, label) => {
+    selected = action === 'tap' ? view.controls.find(c => c.labels.includes(label)) : undefined;
+    if (action === 'tap') assert.ok(selected);
+    session.moved(view, action, label, plan.collectionProgress.items, selected);
   };
-  return { plan, route, saved, read, next };
+  return { plan, route, saved, read, moved };
 }
 
-async function openDetail() {
+async function openDetail(target = listed) {
   const initial = turn();
   const list = await initial.read(results(listed, second));
-  const tap = initial.next(list);
-  assert.equal(tap.name, 'tap');
-  tap.commit({ outcome: 'dispatched' });
+  initial.moved(list, 'tap', target);
   return initial;
 }
 
-test('a checkpoint on a clipped title detail page can resume before or after its full name was saved', async () => {
+test('a snapshot on a clipped title detail page can resume before or after its full name was saved', async () => {
   for (const complete of [false, true]) {
     const initial = await openDetail();
     if (complete) await initial.read(detail());
     const resumed = turn(initial.plan.snapshot());
     const current = await resumed.read(detail());
     assert.deepEqual(resumed.saved, complete ? [] : [[full, full]]);
-    const back = resumed.next(current);
-    assert.equal(back.name, 'back');
-    back.commit({ outcome: 'dispatched' });
-    assert.equal(resumed.next(await resumed.read(detail())), undefined);
+    resumed.moved(current, 'back');
     const list = await resumed.read(results(listed, second));
-    assert.equal(resumed.next(list).args.direction, 'up');
-    const end = await resumed.read(results(second, third));
-    assert.deepEqual(JSON.parse(resumed.plan.verify(end).answer), [full, second, third]);
+    resumed.moved(list, 'swipe');
+    await resumed.read(results(second, third));
+    assert.deepEqual(resumed.plan.verifiedPrefix.map(item => item.title), [full, second, third]);
+    assert.deepEqual(resumed.saved.at(-1), [third, third]);
   }
 });
 
@@ -80,46 +76,49 @@ test('a changed app, competing heading, wrong search or unstable detail never bi
     [detail(), { ...detail(), controls: [text('new_id', full, 70)] }],
   ]) {
     const resumed = turn(pending);
-    assert.equal(resumed.next(await resumed.read(before, after)), undefined);
+    await resumed.read(before, after);
     assert.deepEqual(resumed.saved, []);
     assert.deepEqual(resumed.plan.verifiedPrefix, []);
   }
   await initial.read(detail());
   const resumed = turn(initial.plan.snapshot());
-  assert.equal(resumed.next(await resumed.read(detail(listed + '分店）'))), undefined);
-  assert.equal(resumed.next(await resumed.read(detail(), { ...detail(), window: 'changed' })), undefined);
+  await resumed.read(detail(listed + '分店）'));
+  await resumed.read(detail(), { ...detail(), window: 'changed' });
+  assert.deepEqual(resumed.saved, []);
+  assert.deepEqual(resumed.plan.verifiedPrefix.map(item => item.title), [full, second]);
 });
 
-test('manual return and a model back both release the detail without tapping an unresolved title twice', async () => {
-  for (const action of ['manual', 'back']) {
-    const route = await openDetail();
-    if (action === 'back') route.route.modelMoved(action);
-    const list = await route.read(results(listed, second, third));
-    assert.equal(route.next(list), undefined);
-    assert.deepEqual(route.plan.collectionProgress.items.map(i => i.title), [listed, second, third]);
-    assert.deepEqual(route.plan.verifiedPrefix, []);
-
-    const complete = await openDetail();
-    await complete.read(detail());
-    if (action === 'back') complete.route.modelMoved(action);
-    const returned = await complete.read(results(listed, second));
-    assert.equal(complete.next(returned).args.direction, 'up');
+test('a detail reading must match the row explicitly opened from the list', async () => {
+  const unselected = turn();
+  await unselected.read(results(listed, second));
+  const wrong = await openDetail(second);
+  const returned = await openDetail();
+  returned.moved(detail(), 'back');
+  for (const attempt of [unselected, wrong, returned]) {
+    await attempt.read(detail());
+    assert.deepEqual(attempt.plan.verifiedPrefix, []);
+    assert.deepEqual(attempt.saved, [[listed, listed], [second, second]]);
   }
+  const selected = await openDetail();
+  await selected.read(detail());
+  await selected.read(detail());
+  assert.deepEqual(selected.saved, [[listed, listed], [second, second], [full, full]]);
+  assert.deepEqual(selected.plan.verifiedPrefix.map(item => item.title), [full, second]);
 });
 
-test('a reordered known page blocks forward navigation until a stable observation restores overlap', async () => {
-  const { route, read, next, plan } = turn();
-  await read(results(full, second));
-  const moved = await read(results(second, full));
+test('a reordered page cannot extend saved evidence until a new pair of reads restores overlap', async () => {
+  const { route, read, moved, plan, saved } = turn();
+  const initial = await read(results(full, second));
+  moved(initial, 'swipe');
+  const changed = await read(results(second, full));
   assert.equal(route.orderUnverified, true);
-  assert.equal(next(moved), undefined);
-  route.modelMoved('swipe');
-  const unstable = await read(results('南街书店', '西门书店'), results(full, second));
+  moved(changed, 'swipe');
+  await read(results('南街书店', '西门书店'), results(full, second));
   assert.equal(route.orderUnverified, true);
-  assert.equal(next(unstable), undefined);
+  assert.deepEqual(saved, [[full, full], [second, second]]);
   const recovered = await read(results(full, second));
   assert.equal(route.orderUnverified, false);
-  assert.equal(next(recovered).args.direction, 'up');
-  const end = await read(results(second, third));
-  assert.deepEqual(JSON.parse(plan.verify(end).answer), [full, second, third]);
+  moved(recovered, 'swipe');
+  await read(results(second, third));
+  assert.deepEqual(plan.verifiedPrefix.map(item => item.title), [full, second, third]);
 });

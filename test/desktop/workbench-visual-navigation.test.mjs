@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatArguments } from '../helpers/chat-call.mjs';
 import test from 'node:test';
 import sharp from 'sharp';
 import { runConversation } from '../../dist/ai/conversation/conversation.js';
@@ -63,7 +64,10 @@ for (const channelsFirst of [false, true]) test(`chat opens More in the ${channe
     const current = messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
     const { observationId, controls, savedNotes, lastBlocker } = JSON.parse(current.content);
     let name, args;
-    if (lastBlocker) {
+    if (tools[0]?.function.name === 'verify_goal') {
+      name = 'verify_goal';
+      args = { delivery: 'included', state: 'complete', expected: 2, cited: ['f1', 'f2'] };
+    } else if (lastBlocker) {
       name = 'ask_user';
       args = { message: 'Cannot open the Channels section: ' + lastBlocker.outcome };
     } else if (!controls.length && tools.some(t => t.function.name === 'inspect_screen')) {
@@ -74,16 +78,19 @@ for (const channelsFirst of [false, true]) test(`chat opens More in the ${channe
       assert.ok(tools.some(t => t.function.name === 'tap_visual'));
       name = 'tap_visual';
       args = { x: buttonX / (width - 1), y: (channelsFirst ? firstY : secondY) / (height - 1), label: 'More in Channels' };
+    } else if (!savedNotes.includes(controls[0].label)) {
+      name = 'save_finding';
+      args = { target: controls[0].ref };
     } else if (controls[0].id === 'item1') {
       name = 'swipe';
-      args = { direction: 'up', note: controls[0].label };
+      args = { direction: 'up' };
     } else {
       name = 'finish';
-      args = { evidence: controls[0].ref, message: [...savedNotes, controls[0].label].join(', ') };
+      args = { evidence: controls[0].ref, message: savedNotes.join(', ') };
     }
     return { role: 'assistant', content: null, tool_calls: [{
       id: observationId, type: 'function', function: {
-        name, arguments: JSON.stringify({ observationId, ...args }),
+        name, arguments: chatArguments(name, observationId, args),
       },
     }] };
   };
@@ -97,5 +104,5 @@ for (const channelsFirst of [false, true]) test(`chat opens More in the ${channe
   assert.deepEqual(live.actions, ['Channels', 'swipe']);
   assert.equal(run.answer, titles.join(', '));
   assert.ok(!run.replyRequested);
-  assert.deepEqual(steps.map(step => step.action), ['tapImage', 'swipe', 'check']);
+  assert.deepEqual(steps.map(step => step.action), ['tapImage', 'check', 'swipe', 'check', 'check']);
 });

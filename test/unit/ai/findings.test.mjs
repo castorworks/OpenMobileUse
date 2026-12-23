@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ConversationGoals } from '../../../dist/ai/conversation/goals.js';
+import { ConversationGoals } from '../../../dist/ai/conversation/legacy-goals.js';
 import { screenControls } from '../../../dist/ai/conversation/perception.js';
 
 const app = 'com.ss.android.ugc.aweme';

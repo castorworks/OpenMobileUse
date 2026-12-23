@@ -1,14 +1,23 @@
 import type { NavigationAnchor } from '../../perception/image/matching.js';
-import type { GoalSnapshot } from './goals.js';
+import type { CollectedItem } from './item-collection.js';
+import type { GoalSnapshot } from './legacy-goals.js';
 import type { RankedSearch } from './item-request.js';
+import type { SavedEvidence } from './evidence-notes.js';
+import type { GoalPlan } from './goal-plan.js';
+import type { ExecutionTrace } from './task-verifier.js';
 
-// Only the service creates this state. No screenshots, selectors, coordinates,
-// tool arguments, model replies or observation tokens survive a handover.
+// Only the service creates this state. Plan summaries are untrusted text.
+// Never restore a screenshot, executable action, target or observation token.
 export type Checkpoint = {
   request: string;
   collection?: RankedSearch;
   goals?: GoalSnapshot;
   notes?: string[];
+  evidence?: SavedEvidence[];
+  goalPlan?: GoalPlan;
+  trace?: ExecutionTrace;
+  wroteState?: boolean;
+  items?: CollectedItem[];
   lastAction?: string;
   review?: boolean;
 };

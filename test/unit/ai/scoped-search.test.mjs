@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ConversationGoals, conversationSearch, videoChannelQuery } from '../../../dist/ai/conversation/goals.js';
-import { extractChatTask } from '../../../dist/ai/conversation/task-plan.js';
+import { ConversationGoals, conversationSearch } from '../../../dist/ai/conversation/legacy-goals.js';
 
 const request = '使用微信，搜索微信视频号的 DeepSeek 内容，获取前五条主题';
 const channelFirst = '使用微信，用视频号搜索codex，获取前五条视频的主题信息';
-const noop = () => {};
 
 test('a plain title request preserves the keyword even without a structured plan', () => {
   for (const field of ['title', '标题']) {
@@ -19,7 +17,7 @@ test('a plain title request preserves the keyword even without a structured plan
   assert.equal(conversationSearch('搜索「下 java」').query, '下 java');
 });
 
-test('a channel search requires confirmation of the literal keyword, including quoted punctuation', () => {
+test('the legacy decoder recognizes old Channels proofs, including quoted punctuation', () => {
   for (const [message, query] of [
     [request, 'DeepSeek'],
     [channelFirst, 'codex'],
@@ -39,40 +37,16 @@ test('a channel search requires confirmation of the literal keyword, including q
   }
 });
 
-test('a Channels prefix scopes the search without rewriting the following literal', () => {
+test('legacy Channels checkpoints preserve their original query', () => {
   for (const [message, query] of [
     [channelFirst, 'codex'],
+    ['在微信搜索「用视频号搜索codex」', '用视频号搜索codex'],
     ['在微信视频号搜索「旅行」，列出前五条标题', '旅行'],
     ['使用微信，在视频号里搜一下优质内容', '优质内容'],
     ['用微信视频号搜索“视频号的推荐内容”', '视频号的推荐内容'],
-  ]) assert.equal(videoChannelQuery(message), query, message);
+  ]) assert.equal(conversationSearch(message)?.query, query, message);
   for (const message of [
-    '不要用视频号搜索codex', '使用微信，用视频号搜索框输入codex', '在微信搜索「用视频号搜索codex」',
-    '使用微信，用视频号搜索codex，再搜索天气', '在其他应用搜索codex',
-  ]) assert.equal(videoChannelQuery(message), undefined, message);
-});
-
-test('channel and topic requirements stay in the original turn without a lossy title plan', async () => {
-  for (const message of [
-    request,
-    channelFirst,
-    '在微信视频号搜索「旅行」，列出前五条标题',
-    '在微信搜索旅行，获取前五条主题',
-  ]) {
-    const result = await extractChatTask(message, undefined, async () => assert.fail('unexpected title plan'),
-      Date.now() + 5000, noop, noop);
-    assert.deepEqual(result, { modelCalls: 0 }, message);
-  }
-});
-
-test('channel wording inside a quoted keyword still permits an ordinary ranked title search', async () => {
-  const plan = { app: '微信', query: '视频号', limit: 5, format: 'text' };
-  const result = await extractChatTask('在微信搜索「视频号」，列出前五个结果的名称', undefined,
-    async (_messages, _tools, _deadline, count) => {
-      count();
-      return { role: 'assistant', content: null, tool_calls: [{ id: '1', type: 'function', function: {
-        name: 'ranked_search', arguments: JSON.stringify({ observationId: 'plan', ...plan }),
-      } }] };
-    }, Date.now() + 5000, noop, noop);
-  assert.deepEqual(result, { modelCalls: 1, collection: plan });
+    '不要用视频号搜索codex', '使用微信，用视频号搜索框输入codex',
+    '使用微信，用视频号搜索codex，再搜索天气',
+  ]) assert.equal(conversationSearch(message)?.query, undefined, message);
 });

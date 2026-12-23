@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { runConversation } from '../../dist/ai/conversation/conversation.js';
-import { ConversationGoals } from '../../dist/ai/conversation/goals.js';
 import { ApiData } from '../../dist/storage/api-data.js';
 import { RunStore } from '../../dist/storage/run-store.js';
 
@@ -173,11 +172,19 @@ test('a hard timeout preserves verified item data across restart only for the sa
 
 test('only a complete pre-dispatch Back lock receipt can clear an old collection review at read time', async t => {
   const store = await fixture(t);
-  const request = '打开城市指南，搜索鲜花，提取前两家店铺信息和评论';
+  const search = '搜索鲜花，提取前两家店铺信息和评论';
+  const request = '打开城市指南，' + search;
+  // Frozen old worker output, independent of the current parser. An extra
+  // instruction at the end of the request produced the same snapshot.
   const checkpoint = message => ({
     request: message, notes: [], review: true,
-    goals: { ...new ConversationGoals(message, phone.platform).snapshot(),
-      collectionApp: { name: '城市指南', app: 'example.guide' } },
+    goals: {
+      completed: [], remaining: ['搜索「鲜花」', '提取前两家店铺信息和评论'], readings: [null, null],
+      count: { collected: 0, required: 2 },
+      collection: { required: 2, fields: [], needsDetails: true, reviewsPerItem: 1, needsReviews: true, items: [] },
+      findings: { kind: 'items', app: '', items: [] },
+      collectionApp: { name: '城市指南', app: 'example.guide' },
+    },
   });
   const missing = store.begin(request);
   store.save(missing, checkpoint(request));
@@ -187,12 +194,29 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
   const runs = new RunStore(store.data);
   const db = store.data.db;
   db.prepare('INSERT INTO service_devices (id,platform) VALUES (?,?)').run(phone.id, phone.platform);
-  for (const scenario of ['ordinary lock', 'authentication', 'not preparable', 'missing event', 'dispatched',
-    'unknown outcome', 'wrong action', 'recording off', 'confirmed step', 'attempted skill', 'extra task']) {
-    const message = scenario === 'extra task' ? request + '，然后发送给同事' : request;
+  const resumable = ['ordinary lock', 'unnamed source', 'explicit bundle'];
+  const messages = {
+    'unnamed source': search, 'unexpected binding': search,
+    'explicit bundle': '在example.guide' + search, 'wrong bundle': '在example.guide' + search,
+    'extra task': request + '，然后发送给同事',
+  };
+  for (const scenario of [...resumable, 'authentication', 'not preparable', 'missing event', 'dispatched',
+    'unknown outcome', 'wrong action', 'recording off', 'confirmed step', 'attempted skill', 'extra task',
+    'missing binding', 'missing app', 'invalid app', 'wrong source', 'unexpected binding', 'wrong bundle',
+    'saved items', 'legacy findings', 'changed query']) {
+    const message = messages[scenario] ?? request;
     const run = store.begin(message);
     const state = checkpoint(message);
     if (scenario === 'attempted skill') state.attempted = ['old.workflow'];
+    if (scenario === 'unnamed source' || scenario === 'missing binding') delete state.goals.collectionApp;
+    if (scenario === 'explicit bundle' || scenario === 'wrong bundle') state.goals.collectionApp.name = 'example.guide';
+    if (scenario === 'wrong bundle') state.goals.collectionApp.app = 'other.app';
+    if (scenario === 'missing app') delete state.goals.collectionApp.app;
+    if (scenario === 'invalid app') state.goals.collectionApp.app = 'invalid app';
+    if (scenario === 'wrong source') state.goals.collectionApp.name = '其他应用';
+    if (scenario === 'saved items') state.items = [{ title: '花店', details: [], reviews: [] }];
+    if (scenario === 'legacy findings') state.goals.findings.items.push({ title: '花店', details: [], reviews: [] });
+    if (scenario === 'changed query') state.goals.remaining[0] = '搜索「书店」';
     store.save(run, state);
     const input = { message, record: scenario !== 'recording off' };
     const frame = { stable: true, controls: [], blockedReason: 'DEVICE_LOCKED',
@@ -213,7 +237,7 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
     if (scenario === 'confirmed step') db.prepare("INSERT INTO api_conversation_steps VALUES (?,1,?,'{}')").run(run.id, run.turn);
     store.complete(run, 'needs_review', 'DEVICE_LOCKED');
     const resumed = store.previous(store.begin('继续', run.id));
-    assert.deepEqual(resumed, { ...state, review: scenario !== 'ordinary lock' }, scenario);
+    assert.deepEqual(resumed, { ...state, review: !resumable.includes(scenario) }, scenario);
     const stored = db.prepare('SELECT body FROM api_checkpoints WHERE run_id=?').get(run.runId);
     assert.deepEqual(JSON.parse(stored.body), state, 'the stored evidence remains unchanged');
   }

@@ -161,7 +161,7 @@ export class RunSubmission {
           return { modelProfile: planner.id, locatorProfile: locator.id };
         }
         if (direct) return {};
-        // A saved search plan or local invocation can resume without a model.
+        // Only a local invocation can resume without a model.
         // Verify the host checkpoint after checking the conversation and ETag.
         if (!profiles.length && input.conversationId && !input.modelProfile && !input.useImages &&
             continuationReply(input.message)) return {};
@@ -231,7 +231,7 @@ export class RunSubmission {
           const { id, turn, dialogue } = job.conversation;
           const last = (dialogue ?? resources.conversationDialogue?.(principal, id, turn))?.at(-1);
           const previous = continuing(message, last?.reason) && resources.previousCheckpoint?.(principal, id, turn);
-          if (!previous || (!previous.collection && !localOperation(previous.request)))
+          if (!previous || !localOperation(previous.request))
             throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
         }
         if ((kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)

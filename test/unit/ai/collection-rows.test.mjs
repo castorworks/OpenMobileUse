@@ -3,7 +3,7 @@ import test from 'node:test';
 import { collectionRows } from '../../../dist/ai/conversation/collection-rows.js';
 import { CollectionRoute } from '../../../dist/ai/conversation/collection-route.js';
 import { CollectionSession } from '../../../dist/ai/conversation/collection-session.js';
-import { ConversationGoals } from '../../../dist/ai/conversation/goals.js';
+import { ConversationGoals } from '../../../dist/ai/conversation/legacy-goals.js';
 import { ItemCollection } from '../../../dist/ai/conversation/item-collection.js';
 import { harmonyView, xmlControls } from '../../../dist/perception/layout/native.js';
 
