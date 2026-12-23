@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
 import { terminalRunStatus } from '../../../dist/api/client.js';
 import { nativeText } from '../i18n.mjs';
-import { readConversation, runSummaries } from './history.mjs';
+import { runSummaries } from './history.mjs';
 import { formatFrame, readImage, RunPreview } from './preview.mjs';
 import { errorCode, runPath } from './requests.mjs';
 
@@ -67,11 +67,10 @@ export class RunTracker {
     this.pendingSubmissions.clear();
   }
 
-  // Only an explicit desktop submission owns a continuation. A watcher
-  // attached to a run from history must never restart it.
-  beginChat(api, deviceId, chatId, { useImages, modelProfile }, timeout) {
+  // Track display and stop controls. Scheduling belongs to the service.
+  beginChat(api, deviceId, chatId) {
     this.interrupt(deviceId);
-    const chain = { api, deviceId, chatId, useImages, modelProfile, timeout, count: 0,
+    const chain = { api, deviceId, chatId, count: 0,
       version: this.connection.disconnectVersion, controller: new AbortController() };
     this.chatChains.set(deviceId, chain);
     return chain;
@@ -99,31 +98,13 @@ export class RunTracker {
         result?.kind !== 'chat' || result.autoContinuable !== true || result.replyRequested !== false ||
         !result.conversationId || (chain.chatId && result.conversationId !== chain.chatId) ||
         (run.conversationId && result.conversationId !== run.conversationId) || !Number.isSafeInteger(result.turn)) return;
-    const { deviceId, useImages, modelProfile } = chain;
-    chain.chatId = result.conversationId;
-    const chat = await readConversation(api, AbortSignal.any([signal, chain.controller.signal]), deviceId, chain.chatId);
-    const last = chat.turns.at(-1);
-    if (!valid() || chat.id !== chain.chatId || chat.activeRunId || chat.lastTurn !== result.turn ||
-        last?.turn !== result.turn || last.runId !== run.id || last.status !== run.status ||
-        last.reason !== run.reason || last.replyRequested) return;
-
-    // Never queue behind another operator, replay a guide or retry a lost
-    // POST. The ETag closes the race between the read and the submission.
-    const message = this.connection.language === 'zh-CN' ? '继续' : 'Continue';
-    const input = { message, useImages, modelProfile, conversationId: chat.id, conversationETag: chat.revision };
-    let next;
-    try {
-      next = await api.submitRun({ deviceId, kind: 'chat', input, preview: true, onBusy: 'reject', ...chain.timeout },
-        { signal, idempotencyKey: randomUUID() });
-    } catch (error) {
-      if (['API_TIMEOUT', 'API_UNREACHABLE', 'API_INVALID_RESPONSE'].includes(errorCode(error)))
-        throw Error('AUTO_CONTINUATION_UNCONFIRMED');
-      throw error;
-    }
-    signal.throwIfAborted();
-    if (!next?.id || this.watchers.get(next.id)?.chain || next.deviceId !== deviceId || next.kind !== 'chat' ||
-        next.conversationId !== chat.id) throw Error('AUTO_CONTINUATION_UNCONFIRMED');
-    return { run: next, display: { user: message, automatic: ++chain.count } };
+    const { deviceId } = chain;
+    if (!result.continuedBy || result.continuedBy === run.id) return;
+    const next = await api.getRun(result.continuedBy, signal);
+    if (!valid()) return;
+    if (next.id !== result.continuedBy || next.deviceId !== deviceId || next.kind !== 'chat' ||
+        next.conversationId !== result.conversationId) throw Error('AUTO_CONTINUATION_UNCONFIRMED');
+    return { run: next, display: { user: next.title, automatic: ++chain.count } };
   }
 
   async submit(api, signal, body) {
@@ -217,14 +198,7 @@ export class RunTracker {
     const active = this.watchers.get(runId);
     if (!active || active.run.deviceId !== id) throw Error('RUN_NOT_ACTIVE');
     this.release(active.chain);
-    // A stop clicked on the old turn also covers an accepted continuation
-    // whose POST was still in flight when the user pressed the button.
-    if (active.handoff) {
-      const next = await active.handoff;
-      if (active.cancelNext) return active.cancelNext;
-      if (next && this.watchers.has(next.run.id)) return this.stop(id, next.run.id);
-      return;
-    }
+    // The service follows the committed link if cancellation races handoff.
     return api.cancelRun(runId, signal).catch(async (error) => {
       const recovered = await this.connection.recoverConnection(api, signal, error);
       return recovered.cancelRun(runId, signal);
@@ -283,7 +257,7 @@ export class RunTracker {
           entry.events.push(event);
         }
         entry.run = await api.getRun(id, signal);
-        if (entry.run.status === 'cancelling' || entry.run.cancelRequestedAt) this.release(entry.chain);
+        if (entry.run.cancelRequestedAt) this.release(entry.chain);
         disconnected = false;
         if (terminalRunStatus(entry.run.status)) {
           await entry.preview.finish(api, entry.run.artifacts.findLast(value => value.kind === 'screenshot'), entry.run.result?.frame);
@@ -298,15 +272,9 @@ export class RunTracker {
           if (next && !signal.aborted) {
             this.watch(api, signal, next.run, next.display, entry.chain);
             const child = this.watchers.get(next.run.id);
-            if (entry.chain.controller.signal.aborted) {
-              entry.cancelNext = this.stop(deviceId, next.run.id);
-              entry.cancelNext.catch(error => this.emit({ type: 'runConnectionError', device: deviceId,
-                runId: next.run.id, error: errorCode(error) }));
-            }
             return child?.done;
           }
-          // A lost POST may still have started a run. Recover only its
-          // ordinary read-only watcher, never a second automatic chain.
+          // Reattach a read-only watcher if the linked run could not be loaded.
           if (!signal.aborted && entry.run.cleanupError === 'AUTO_CONTINUATION_UNCONFIRMED' &&
               api === this.connection.context().api && entry.chain?.version === this.connection.disconnectVersion)
             await this.history(deviceId).catch(() => {});
@@ -322,7 +290,7 @@ export class RunTracker {
           entry.last = event.sequence;
           entry.events.push(event);
           if (event.type === 'run.status') {
-            if (event.data.status === 'cancelling' || event.data.cancelRequestedAt) this.release(entry.chain);
+            if (event.data.cancelRequestedAt) this.release(entry.chain);
             if (terminalRunStatus(event.data.status)) {
               terminalSeen = true;
               break;

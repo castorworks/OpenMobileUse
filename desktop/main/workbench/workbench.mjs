@@ -313,7 +313,8 @@ export class Workbench {
     const display = { user: message, title: message.slice(0, 64) };
     const maxTimeout = this.capabilities?.limits?.maximumTimeoutMs;
     const timeout = maxTimeout ? { timeoutMs: Math.min(10 * 60_000, maxTimeout) } : {};
-    const chain = this.runs.beginChat(api, id, choice.chatId, input, timeout);
+    if (this.capabilities?.maxContinuations) input.maxContinuations = this.capabilities.maxContinuations;
+    const chain = this.runs.beginChat(api, id, choice.chatId);
     try {
       if (choice.chatId) {
         input.conversationId = choice.chatId;

@@ -8,6 +8,10 @@ On startup the workbench checks its managed local service. If the service is old
 
 For older services without an idle shutdown endpoint, the workbench verifies the local process, launch arguments and log. It then locks the task database and checks for unfinished tasks and active device sessions. If it cannot verify ownership or confirm that the service is idle, it leaves the process running. Manually started services, custom connections and known newer versions are also left running.
 
+## Automatic continuation
+
+When the service advertises continuation support, Desktop requests up to two additional runs after a safe timeout. Closing Desktop leaves accepted work running. Use Stop to cancel. Older servers require manual continuation.
+
 ## Getting started
 
 1. Connect an unlocked phone to the service host and accept the debugging or trust prompt on the phone. The workbench automatically selects the device when only one is available. On macOS, the workbench can also start an Android emulator when connected to a local service.

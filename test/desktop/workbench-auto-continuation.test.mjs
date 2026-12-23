@@ -49,28 +49,26 @@ function fixture(t) {
   return { bench, api, preferences, events, calls, cancelled, start, run };
 }
 
-test('only two serial automatic continuations use the current language, model options and live ETag', async t => {
-  const { bench, api, preferences, calls, events, run } = fixture(t);
-  const request = api.request;
-  api.request = async path => {
-    if (calls.length === 2) preferences.language = 'en';
-    return request(path);
+test('with a managed server desktop follows links without submitting another request', async t => {
+  const { bench, api, calls, events, run } = fixture(t);
+  bench.capabilities.maxContinuations = 2;
+  api.getRun = async id => {
+    const turn = Number(id.split('-')[1]);
+    const record = timeout(turn);
+    if (turn < 3) record.result.continuedBy = 'run-' + (turn + 1);
+    return record;
   };
-  await run({ guideRef: { id: '03c2e720-3911-4773-8448-e937f657af69', version: 2 } });
-  assert.equal(calls.length, 3);
-  assert.equal(new Set(calls.map(c => c.idempotencyKey)).size, 3);
-  for (const [turn, message] of [[1, '继续'], [2, 'Continue']]) {
-    assert.deepEqual(calls[turn].body, {
-      kind: 'chat', deviceId: 'phone', onBusy: 'reject', preview: true, timeoutMs: 540000,
-      input: { message, conversationId: 'chat', conversationETag: '"v' + turn + '"', useImages: true, modelProfile: 'example' },
-    });
-  }
-  assert.deepEqual(events.map(e => [e.record.id, e.record.status, e.continuedBy]), [
-    ['run-1', 'running', undefined], ['run-1', 'needs_review', 'run-2'],
-    ['run-2', 'running', undefined], ['run-2', 'needs_review', 'run-3'],
-    ['run-3', 'running', undefined], ['run-3', 'needs_review', undefined],
-  ]);
-  assert.equal(bench.watchers.size, 0);
+  await run();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.input.maxContinuations, 2);
+  assert.deepEqual(events.filter(e => e.continuedBy).map(e => e.continuedBy), ['run-2', 'run-3']);
+});
+
+test('legacy services never trigger an extra POST from a timeout receipt', async t => {
+  const { bench, calls, run } = fixture(t);
+  await run();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].body.input.maxContinuations, undefined);
   assert.equal(bench.runs.chatChains.size, 0);
 });
 
@@ -94,57 +92,17 @@ test('a manual review, legacy response, cancellation, wrong device or history wa
   assert.equal(calls.length, 0);
 });
 
-test('manual input, another turn or a reconnection during the checkpoint check prevents submission', async t => {
-  for (const mode of ['touch', 'stop', 'delete', 'disconnect', 'offline', 'new', 'stale']) {
-    const { bench, api, calls, run } = fixture(t);
-    const json = api.json;
-    api.json = async path => {
-      const page = await json(path);
-      if (!path.includes('/turns?')) return page;
-      if (mode === 'touch') {
-        bench.live.touch = () => {};
-        bench.liveTouch('phone');
-      }
-      if (mode === 'stop') void bench.stop('phone', 'run-1');
-      if (mode === 'delete') await bench.deleteConversation('phone', 'chat');
-      if (mode === 'disconnect') {
-        bench.connection('offline');
-        bench.connection('online');
-      }
-      if (mode === 'offline') {
-        bench.service.devices = async () => ({ devices: [{ id: 'phone', available: false }] });
-        await bench.devices('monitor');
-      }
-      if (mode === 'new') {
-        api.getRun = async () => ({ ...summary(2), status: 'succeeded', artifacts: [] });
-        await bench.start('phone', 'chat', { message: 'Another task' });
-      }
-      if (mode === 'stale') page.items[0].runId = 'another-run';
-      return page;
-    };
-    await run();
-    assert.deepEqual(calls.map(c => c.body.input.message), mode === 'new' ? ['Read results', 'Another task'] : ['Read results'], mode);
-  }
-});
-
-test('a lost automatic submission is never retried or put in the user retry cache', async t => {
-  const { bench, api, calls, run, events } = fixture(t);
-  const submit = api.submitRun;
-  api.submitRun = async (...args) => {
-    const accepted = await submit(...args);
-    if (calls.length > 1) throw Error('API_TIMEOUT');
-    return accepted;
-  };
-  const json = api.json;
-  api.json = async path => path.startsWith('/api/runs?') ? { items: [summary(2)] } : json(path);
+test('a mismatched child link does not attach a watcher or cause a new submission', async t => {
+  const { bench, api, calls, events, run } = fixture(t);
+  bench.capabilities.maxContinuations = 2;
+  api.getRun = async id => id === 'run-1'
+    ? { ...timeout(1), result: { ...timeout(1).result, continuedBy: 'run-2' } }
+    : { ...summary(2), conversationId: 'other' };
+  api.json = async () => ({ items: [] });
   await run();
-  await bench.watchers.get('run-2')?.done;
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.equal(bench.runs.pendingSubmissions.size, 0);
-  assert.equal(events[1].record.cleanupError, 'AUTO_CONTINUATION_UNCONFIRMED');
-  assert.equal(events.at(-1).record.id, 'run-2');
-  assert.equal(events.at(-1).record.reason, 'TIME_BUDGET');
-  assert.equal(events.at(-1).continuedBy, undefined);
+  assert.equal(events.at(-1).record.cleanupError, 'AUTO_CONTINUATION_UNCONFIRMED');
 });
 
 test('an interrupted stream can recover the watcher but cannot trigger another message', async t => {
@@ -158,26 +116,24 @@ test('an interrupted stream can recover the watcher but cannot trigger another m
   assert.equal(events.at(-1).record.reason, 'TIME_BUDGET');
 });
 
-test('a stop during the automatic POST cancels the accepted child exactly once', { timeout: 3000 }, async t => {
+test('a stop while reading the child link sends one cancellation to the service', { timeout: 3000 }, async t => {
   const { bench, api, calls, cancelled, start } = fixture(t);
-  const submit = api.submitRun;
-  const sending = Promise.withResolvers(), response = Promise.withResolvers();
-  api.submitRun = async (...args) => {
-    const run = await submit(...args);
-    if (calls.length > 1) {
-      sending.resolve();
-      await response.promise;
-    }
-    return run;
+  bench.capabilities.maxContinuations = 2;
+  const reading = Promise.withResolvers(), response = Promise.withResolvers();
+  api.getRun = async id => {
+    if (id === 'run-1') return { ...timeout(1), result: { ...timeout(1).result, continuedBy: 'run-2' } };
+    reading.resolve();
+    await response.promise;
+    return timeout(2);
   };
   const id = await start();
   const done = bench.watchers.get(id).done;
-  await sending.promise;
-  const stopping = bench.stop('phone', id);
+  await reading.promise;
+  await bench.stop('phone', id);
   response.resolve();
-  await Promise.all([stopping, done]);
-  assert.deepEqual(cancelled, ['run-2']);
-  assert.equal(calls.length, 2);
+  await done;
+  assert.deepEqual(cancelled, ['run-1']);
+  assert.equal(calls.length, 1);
 });
 
 test('handoff keeps the desktop busy, retains a draft and transfers takeover to the new ID', () => {
