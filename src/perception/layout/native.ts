@@ -92,6 +92,29 @@ function harmonyChildren(parent: HarmonyNode, host: string, throughProxy = false
   });
 }
 
+// SceneBoard exposes the rotating clock hands as separate images. Keep their
+// actual hit boxes for every action, including taps inside the clock icon.
+const clockFaces = new WeakMap<Control, Bounds>();
+
+export function captureComparisonView(view: View): View {
+  if (view.app !== 'com.ohos.sceneboard' || view.visualFallback) return view;
+  return { ...view, controls: view.controls.map(control => {
+    const face = clockFaces.get(control);
+    return face ? { ...control, bounds: face, clockDecoration: true } : control;
+  }) };
+}
+
+function clockLayer(node: HarmonyNode, control: Control, face: Bounds) {
+  if (control.role !== 'Image' || control.id || control.labels.length || control.clickable !== false ||
+      control.focused || control.secret || control.checked !== undefined || node.children?.length) return false;
+  const b = control.bounds;
+  // A rotated hand spans one axis of the face and stays centered on both.
+  return b.width <= face.width && b.height <= face.height &&
+    (b.width === face.width || b.height === face.height) &&
+    Math.abs(2 * (b.x - face.x) + b.width - face.width) <= 1 &&
+    Math.abs(2 * (b.y - face.y) + b.height - face.height) <= 1;
+}
+
 export function harmonyView(root: HarmonyNode, rotation: number): View {
   const screen = bounds(root.attributes.bounds);
   if (!screen || screen.x !== 0 || screen.y !== 0 || screen.width <= 0 || screen.height <= 0)
@@ -99,10 +122,10 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
   const { width, height } = screen;
   const win = focusedHarmonyWindow(root);
   if (!win) throw new Error('FOREGROUND_WINDOW_AMBIGUOUS');
-  const { hostWindowId, abilityName, pagePath } = win.attributes;
+  const { hostWindowId, abilityName, pagePath, bundleName } = win.attributes;
   const controls: Control[] = [];
   let focusedEditorIdentity: string | undefined;
-  function collect(n: HarmonyNode, searchFocused = false) {
+  function collect(n: HarmonyNode, searchFocused = false, clockFace?: Bounds) {
     const a = n.attributes,
       b = bounds(a.bounds);
     if (a.visible === 'false') return;
@@ -115,7 +138,7 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
           hostWindowId && a.hostWindowId === hostWindowId && /^[1-9]\d*$/.test(a.accessibilityId) &&
           a.hashcode === hostWindowId + ':' + a.accessibilityId)
         focusedEditorIdentity = a.hashcode;
-      controls.push({
+      const control: Control = {
         id: a.id || '',
         labels: secret ? [] : labels(a.text, a.description, a.hint),
         role: a.type,
@@ -128,11 +151,16 @@ export function harmonyView(root: HarmonyNode, rotation: number): View {
         checked: a.checkable === 'true' || /^(?:Toggle|Checkbox|Radio|Switch)$/i.test(a.type)
           ? booleanAttribute(a.checked) : undefined,
         value: editable ? a.text : secret ? undefined : sliderValue(a.type, a.value, a.text, a.description),
-      });
+      };
+      controls.push(control);
+      if (clockFace && clockLayer(n, control, clockFace)) clockFaces.set(control, clockFace);
     }
     if (secret) return;
+    const face = bundleName === 'com.ohos.sceneboard' && a.type === 'Column' &&
+      a.id?.startsWith('AppIcon_Image_com.huawei.hmos.clock') && onScreen(b, width, height) && b.width === b.height
+      ? b : a.type === 'Stack' ? clockFace : undefined;
     harmonyChildren(n, hostWindowId).forEach((c) =>
-      collect(c, searchFocused || (a.type === 'Search' && a.focused === 'true')),
+      collect(c, searchFocused || (a.type === 'Search' && a.focused === 'true'), face),
     );
   }
   collect(win);

@@ -120,6 +120,8 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 
 用户在桌面端每发起一次请求，工作台最多自动续跑两轮。每轮提交前，工作台都会确认设备和对话未变、上一轮仍是该对话的最新轮次，且该对话中没有其他任务正在执行。查看历史记录不会触发续跑。直接调用 API 时，客户端需自行提交新的运行。
 
+`stable` 表示截图前后两次观察通过了稳定性检查。鸿蒙桌面的时钟图标会随时间更新。比较时，服务忽略图标内部不可交互的指针图层转动，仍检查图标本身的位置和其他控件。返回的控件边界和动作执行前的目标校验都使用原始坐标。
+
 截图结果中的 `blockedReason` 表示画面可读但操作受限。即使持有稳定的 `observationId` 也应停用常规操作，直到取得允许操作的新画面。可根据 `screenState` 和 `availableSkills` 判断是否提供准备设备的入口。提交 `kind: "step"`，`input` 只传 `{"step":{"action":"ensureDeviceReady"}}`。服务会在派发前重新核对当前状态。准备完成后重新采集画面。
 
 基于静态截图的坐标点击和滑动必须带本服务采集的 `observationId`。服务在拿到设备锁后比对前台窗口、目标区域、方向和观测有效期，失败返回 `STALE_OBSERVATION` 并停止派发。安卓截图前后控件有变化时，结果可提供 `gestureObservationId`。点击和滑动可将它作为 `observationId` 提交，服务会同时核对截图两侧的控件树及执行前的实时目标。鸿蒙或安卓截图时若仅有小型轮播内容变化，结果可提供 `backObservationId`。仅系统返回（不带控件选择器的 `{"action":"back"}`）可将它作为 `observationId` 提交，服务会在执行前重新核对页面。独立核对、指定控件的返回和输入仍需稳定观测。采集请求可带 `reconcilePendingActions`，服务在同一次采集中确认窗口和显示尺寸后，将较早的待核对操作登记为接受当前状态。图片产物有独立 ID，使视频等控件树不变的画面也能定位到具体帧。 [观察采集](../../src/perception/capture.ts) · [现有动作校验](../../src/execution/executor.ts)

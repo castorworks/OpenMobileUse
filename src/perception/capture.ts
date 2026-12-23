@@ -2,6 +2,7 @@ import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { observationFailure, readObservation } from '../execution/observation.js';
 import { changedObservation, observationId, visibleCenter, type StepDevice, type View } from '../execution/step-model.js';
+import { captureComparisonView } from './layout/native.js';
 
 type CaptureDevice = StepDevice & {
   settingsScreen?(view: View): { page: string; marker?: string };
@@ -63,7 +64,9 @@ export async function captureView(device: CaptureDevice, identity: string, initi
     if (!sameWindow(before, view)) throw changedObservation(before, view);
     const { width, height } = screenshotSize(image, view);
     const token = observationId(identity, view);
-    const changed = observationId(identity, before) !== token;
+    const previous = captureComparisonView(before);
+    const current = captureComparisonView(view);
+    const changed = observationId(identity, previous) !== (current === view ? token : observationId(identity, current));
     // There is no native hit stack to narrow down a moving screenshot.
     if (changed && (before.visualFallback || view.visualFallback)) throw changedObservation(before, view);
     // Keep the CLI diagnostics fields without making Settings classification part of every snapshot.
