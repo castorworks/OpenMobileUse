@@ -203,7 +203,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
       throw Error(messages.coordinateObservationRequired);
     request = { deviceId, kind: 'step', input: { step: { action: single.kind, ...args, ref: single.ref }, observationId } };
   } else if (observe) {
-    request = { deviceId, kind: 'capture', input: { includeRefs: true } };
+    request = { deviceId, kind: 'capture', input: { includeRefs: true, ...(observe.icons && { includeIcons: true }) } };
   } else if (command === 'prepare') {
     request = { deviceId, kind: 'step', input: { step: { action: 'ensureDeviceReady' } } };
   } else if (command === 'doctor') {

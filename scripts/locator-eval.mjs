@@ -1,28 +1,21 @@
-// node scripts/locator-eval.mjs http://127.0.0.1:18347/v1 UI-Venus-1.5-2B [report.png]
+// node scripts/locator-eval.mjs https://api.deepseek.com deepseek-flash [report.png]
 // Real locator, scripted planner and simulated phone. No device connection.
 import { writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
-import { runConversation } from '../dist/ai/conversation/conversation.js';
+import { runConversation } from '../test/helpers/intent.mjs';
 import { chatClient, modelConfig } from '../dist/ai/models/chat.js';
-import { installedUiVenus } from '../dist/ai/models/ui-venus.js';
 import { locatorScreens } from '../test/fixtures/locator-screens.mjs';
 
-const [, , baseURL, model] = process.argv;
-const managed = !baseURL || baseURL === '--local';
-const report = process.argv[managed ? 3 : 4];
-if (!managed && !model) throw Error('Supply a Chat Completions base URL and a point-1000 model name.');
-const config = !managed && modelConfig({ baseURL, model, contextTokens: 4096 });
-const local = managed && await installedUiVenus();
-if (managed && !local) throw Error('Local UI-Venus installation missing.');
-if (local) process.once('exit', local.stop);
+const [, , baseURL, model, report] = process.argv;
+if (!baseURL || !model) throw Error('Supply a Chat Completions base URL and a vision model name.');
+const config = modelConfig({ baseURL, model, apiKeyEnv: process.env.OMU_MODEL_KEY_ENV });
 const panels = [];
 let passed = 0, count = 0;
 for (const { name, png, targets } of await locatorScreens()) {
   const taps = [];
   for (const { description, bounds } of targets) {
     const signal = AbortSignal.timeout(120_000);
-    const infer = local ? local.locator.createClient(signal)
-      : chatClient({ ...config, maxRetries: 0, requestTimeoutMs: 55_000 }, fetch, undefined, signal, true);
+    const infer = chatClient({ ...config, maxRetries: 0, requestTimeoutMs: 55_000 }, fetch, undefined, signal, true);
     let reply, tap;
     const locator = async (...args) => {
       reply = await infer(...args);
@@ -52,9 +45,9 @@ for (const { name, png, targets } of await locatorScreens()) {
     const start = performance.now();
     const result = await runConversation(phone, 'android:simulated', 'android', [{ user: description }], planner,
       signal, async () => {}, () => {}, () => true, undefined, true, undefined, async () => [],
-      { locator, locatorFormat: 'point-1000' });
+      { locator });
     const ok = bounds ? tap && tap[0] >= bounds[0] && tap[0] <= bounds[2] && tap[1] >= bounds[1] && tap[1] <= bounds[3]
-      : !tap && /^\[\s*-1,\s*-1\s*\]$/.test(reply?.content?.trim());
+      : !tap && reply?.content?.trim() === 'null';
     count++;
     if (ok) passed++;
     if (tap) taps.push(tap);
@@ -72,7 +65,6 @@ for (const { name, png, targets } of await locatorScreens()) {
     panels.push({ input, top: 12, left: 12 + panels.length * 402 });
   }
 }
-if (local) local.stop();
 if (report) {
   const png = await sharp({ create: { width: 12 + panels.length * 402, height: 868, channels: 3,
     background: '#cbd1dc' } }).composite(panels).png().toBuffer();

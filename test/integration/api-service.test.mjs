@@ -826,6 +826,18 @@ test('the model can choose to wait and recheck the page before reporting a numbe
   assert.notEqual(model.calls[0].observation.observationId, model.calls[1].observation.observationId);
 });
 
+test('capture can request icons without requiring a configured SDK', async (t) => {
+  const python = process.env.OMU_ICONLENS_PYTHON;
+  delete process.env.OMU_ICONLENS_PYTHON;
+  t.after(() => { if (python !== undefined) process.env.OMU_ICONLENS_PYTHON = python; });
+  const { accepted, wait } = await setup(t);
+  const capture = await wait((await accepted('capture', { includeIcons: true, includeRefs: true })).id);
+  assert.equal(capture.status, 'succeeded', capture.reason);
+  assert.ok(capture.result.observationId);
+  assert.equal(capture.result.iconStatus, 'disabled');
+  assert.deepEqual(capture.result.icons, []);
+});
+
 test('HTTP drives the shared device, conversation and agent services without Desktop', async (t) => {
   const client = await setup(t);
   const { request, get, accepted, wait, image, device, actions } = client;

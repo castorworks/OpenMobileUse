@@ -63,7 +63,7 @@ async function startDaemon(t, scenario, environment = {}) {
     '--appium-url', 'http://127.0.0.1:1',
   ], {
     env: {
-      ...env, OMU_API_TOKEN: fixtureSecret, OMU_STATE_DIR: root, OMU_UI_VENUS_DIR: join(root, 'no-locator'),
+      ...env, OMU_API_TOKEN: fixtureSecret, OMU_STATE_DIR: root,
       ADB_PATH: join(root, 'missing-adb'), HDC_PATH: join(root, 'missing-hdc'), ...environment,
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

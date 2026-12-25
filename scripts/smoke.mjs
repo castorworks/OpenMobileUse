@@ -26,6 +26,19 @@ function checkText(lines) {
 }
 checkText(await recognizePortableText(image, { width, height }, AbortSignal.timeout(25_000)));
 console.log('Portable OCR OK');
+if (['win32', 'darwin'].includes(process.platform)) {
+  const lens = await import(pathToFileURL(join(root, 'dist', 'perception', 'iconlens.js')));
+  const env = {};
+  lens.useBundledIconLens(env);
+  Object.assign(process.env, env);
+  try {
+    const scan = await lens.scanIcons(image, AbortSignal.timeout(20_000));
+    assert.equal(scan.iconStatus, 'ok');
+    console.log('Bundled IconLens inference OK');
+  } finally {
+    lens.stopIconLens();
+  }
+}
 if (process.platform === 'darwin') {
   checkText(JSON.parse(execFileSync(join(root, 'dist', 'recognize-text'), [], { ...options, input: image })));
   console.log('Apple Vision OCR OK');

@@ -108,6 +108,9 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
     if (names.has('inspect_screen'))
       add('inspect_screen 提供整页内容和布局。', 'inspect_screen shows full page content and layout.');
   }
+  if (state.screenText?.some(t => t.source === 'iconLens'))
+    add('iconLens 是图标名称猜测。优先用原生控件，结合位置和上下文核对后才可点击。不能用猜测证明操作成功。',
+      'IconLens names are guesses. Prefer native controls. Check position and context before tapping. A guess cannot prove success.');
   if (names.has('tap') && state.screenText?.some(t => t.source === 'located'))
     add('located 是本轮定位候选。核对目标与页面后可用 tap 点击其 ref，随后验证效果。候选描述不能证明操作成功。',
       'A located ref is a candidate for this screen only. Check the page and intended target before using tap, then verify the effect. The description proves no result.');

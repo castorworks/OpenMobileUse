@@ -1,6 +1,13 @@
 import { cp, copyFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
+export async function copyIconLensRuntime(project, destination) {
+  for (const folder of ['runtime', 'vendor']) {
+    const relative = join(folder, 'iconlens');
+    await cp(join(project, relative), join(destination, relative), { recursive: true, verbatimSymlinks: true });
+  }
+}
+
 export async function copyServiceRuntime(project, destination) {
   const dist = join(project, 'dist');
   // Older builds may have left exported files alongside the runtime.

@@ -83,7 +83,7 @@ flowchart LR
 
 | `kind` | 输入 | 主要结果 |
 | --- | --- | --- |
-| `capture` | `includeLayout?` | `observedAt`、前台应用、截图和控件坐标系各自的尺寸、方向、控件、稳定性、可操作时的 `observationId`、PNG 产物。原始布局需要诊断权限。 |
+| `capture` | `includeLayout?`、`includeRefs?`、`includeIcons?` | `observedAt`、前台应用、截图和控件坐标系各自的尺寸、方向、控件、稳定性、可操作时的 `observationId`、PNG 产物。启用 `includeIcons` 后返回 `iconStatus` 和本地图标候选 `icons`。原始布局需要诊断权限。 |
 | `diagnose` | 空对象 | 工具链、`probes`、`controllable` 和待确认动作摘要。 |
 | `step` | `step`、`observationId?`、`livePreview?`、`recordSkill?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可选择返回临时录制步骤或将动作加入指定对话的录制。 |
 | `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?`、`guideRef?` | `conversationId`、轮次、`answer`、`replyRequested`、可选的 `autoContinuable`、`modelCalls` 和已确认动作数 `confirmedStepCount`。省略对话 ID 时创建新对话。模型参考技能时，结果中的 `guideRef` 包含 ID、版本和名称。 |

@@ -20,6 +20,8 @@ async function prune(relative = '') {
   }
 }
 await prune();
+const iconWorker = join('perception', 'iconlens_worker.py');
+await copyFile(join(projectRoot, 'src', iconWorker), join(distRoot, iconWorker));
 // Ship only the source helper. The Java runtime and HOScrcpy SDK are optional
 // host dependencies, so ordinary builds do not need a JDK or a network.
 const hos = join('service', 'devices', 'hos');

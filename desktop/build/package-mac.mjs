@@ -11,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { copyDesktopRuntime, copyServiceRuntime } from './copy-runtime.mjs';
+import { copyDesktopRuntime, copyServiceRuntime, copyIconLensRuntime } from './copy-runtime.mjs';
 
 if (process.platform !== 'darwin') throw Error('Build the Mac desktop app on macOS.');
 const project = fileURLToPath(new URL('../../', import.meta.url));
@@ -61,6 +61,7 @@ try {
   await copyFile(join(project, 'package-lock.json'), join(appDir, 'package-lock.json'));
   run('npm', ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', appDir]);
   await copyServiceRuntime(project, appDir);
+  await copyIconLensRuntime(project, appDir);
   const appBrand = join(appDir, 'docs', 'brand');
   await mkdir(appBrand, { recursive: true });
   for (const name of [iconName, 'open-mobile-use-wordmark.png'])

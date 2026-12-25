@@ -11,15 +11,14 @@ import { checkTaskLock } from '../../skills/readiness.js';
 // host. Reject a retired command before planning, even in a compound request.
 export function isRetiredInvocation(query: string) {
   const text = instruction(query);
-  return /^(?:运行\s*|run\s+)[a-z][\w.-]*@\d+/iu.test(text) ||
+  return /^\/locate(?:\s|$)/i.test(text) || /^(?:运行\s*|run\s+)[a-z][\w.-]*@\d+/iu.test(text) ||
     /^(?:执行|运行|重放|回放|启动|播放)\s*(?:一下\s*)?(?:我的\s*)?(?:录制的?\s*)?脚本/iu.test(text) ||
     /^(?:执行|运行|重放|回放|启动|播放).+脚本$/iu.test(text) ||
     /^(?:run|execute|replay|play|start)\s+(?:(?:the|my)\s+)?(?:recorded\s+)?script\b/iu.test(text) ||
     /\bscript:[a-f0-9-]{36}\b/i.test(text);
 }
 
-type LocalOperation = { kind: 'dismissPopup' | 'skipAd' } | { kind: 'handoffText'; appName: string; label: string }
-  | { kind: 'locate'; description: string };
+type LocalOperation = { kind: 'dismissPopup' | 'skipAd' } | { kind: 'handoffText'; appName: string; label: string };
 
 function instruction(query: string) {
   return query.trim().replace(/^(?:(?:请|帮我|麻烦|please\b)\s*)+/iu, '').replace(/[。！!.]$/u, '').trim();
@@ -39,7 +38,6 @@ function literal(raw: string) {
 // These requests never need the planner. Keep handoff values on the device
 // and never expose an otherwise blocked dialog to a general model turn.
 export function localOperation(query: string): LocalOperation | undefined {
-  if (/^\/locate(?:\s|$)/i.test(query.trim())) return { kind: 'locate', description: query.trim().slice(7).trim() };
   const s = instruction(query);
   if (/^(?:关闭(?:当前)?(?:应用内|提示)?弹窗|(?:dismiss|close) (?:the )?(?:in-app )?pop-?up)$/iu.test(s))
     return { kind: 'dismissPopup' };
@@ -80,7 +78,7 @@ async function dismiss(device: StepDevice, view: View, kind: 'dismissPopup' | 's
   throw Error('POPUP_DISMISS_UNVERIFIED');
 }
 
-export async function executeLocal(operation: Exclude<LocalOperation, { kind: 'locate' }>, view: View, device: StepDevice,
+export async function executeLocal(operation: LocalOperation, view: View, device: StepDevice,
   platform: Platform, signal: AbortSignal) {
   if (operation.kind === 'handoffText') {
     for (const value of [operation.appName, operation.label]) {

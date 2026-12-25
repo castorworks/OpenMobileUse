@@ -493,37 +493,23 @@ test('image chat and visual agent tasks require an exact locator profile with im
   assert.equal(state.opens, 0);
 });
 
-for (const [name, locatorFormat, local] of [
-  ['built-in UI-Venus', 'point-1000', true],
+for (const [name, locatorFormat, shared] of [
+  ['default deepseek-flash', undefined, true],
   ['explicit default JSON', undefined, false],
   ['explicit point-1000', 'point-1000', false],
 ]) test('chat calls the configured locator only with image permission using ' + name, async t => {
   const requests = [];
-  const localLocator = {
-    id: 'UI-Venus-1.5-2B', allowsImages: true, locatorFormat: 'point-1000',
-    createClient: t.mock.fn(signal => async (messages, tools, _deadline, count) => {
-      count();
-      requests.push({ model: 'grounder', messages, tools, active: signal instanceof AbortSignal && !signal.aborted });
-      return { role: 'assistant', content: '[500,500]', tool_calls: [] };
-    }),
-  };
-  const planner = { id: 'default', allowsImages: true, localLocator,
-    config: { model: 'planner', baseURL: 'https://planner.invalid' } };
+  const planner = { id: 'default', allowsImages: true,
+    config: { model: 'deepseek-flash', baseURL: 'https://planner.invalid' } };
   const { service, state, id } = await fixture(t, {
-    profiles: local ? [planner] : [
+    profiles: shared ? [planner] : [
       { ...planner, locatorProfile: 'icons' },
       { id: 'icons', allowsImages: true, locatorFormat, config: { model: 'grounder', baseURL: 'https://locator.invalid' } },
     ],
     resources: { beginConversation: () => ({ id: randomUUID(), turn: 1 }) },
   });
   const profiles = service.capabilities().modelProfiles;
-  assert.deepEqual(profiles[0], { id: 'default', allowsImages: true, locatorProfile: local ? localLocator.id : 'icons' });
-  if (local) {
-    assert.equal(profiles.length, 1);
-    await assert.rejects(accept(service, id, 'chat', {
-      message: 'Read the heading', modelProfile: localLocator.id, useImages: true,
-    }), { code: 'MODEL_PROFILE_UNAVAILABLE' });
-  }
+  assert.deepEqual(profiles[0], { id: 'default', allowsImages: true, ...(!shared && { locatorProfile: 'icons' }) });
   state.width = 240;
   state.height = 480;
   state.image = await sharp(Buffer.from(`<svg width="240" height="480">
@@ -543,7 +529,7 @@ for (const [name, locatorFormat, local] of [
     const request = JSON.parse(body);
     requests.push({ url, ...request });
     if (requests.length > 7) return Response.json({}, { status: 403 });
-    if (request.model === 'grounder') return Response.json({ choices: [{
+    if (!request.tools?.length) return Response.json({ choices: [{
       finish_reason: 'stop', message: { role: 'assistant', content: locatorFormat ? '[500,500]' : '{"x":0.5,"y":0.5}' },
     }] });
     const current = request.messages.findLast(m => m.role === 'user' && typeof m.content === 'string');
@@ -560,9 +546,12 @@ for (const [name, locatorFormat, local] of [
     (await accept(service, id, 'chat', { message, record: false, useImages: vision })).id, undefined, 3000);
   const textOnly = await chat('Read the heading');
   assert.equal(textOnly.status, 'succeeded', textOnly.reason);
+  const details = id => service.events(id).items.filter(e => e.type === 'run.progress' && e.data.phase).map(e => e.data);
+  const textPhases = details(textOnly.id);
+  assert.deepEqual(textPhases.map(e => e.phase), ['native', 'decision']);
+  assert.match(textPhases[1].name, /deepseek-flash.*without a screenshot/);
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].model, 'planner');
-  assert.equal(localLocator.createClient.mock.callCount(), 0);
+  assert.equal(requests[0].model, 'deepseek-flash');
   assert.ok(!requests[0].tools.some(t => t.function.name === 'locate'));
   assert.ok(!requests[0].messages.some(m => Array.isArray(m.content)));
   vision = true;
@@ -570,17 +559,16 @@ for (const [name, locatorFormat, local] of [
   assert.equal(run.status, 'succeeded', run.reason);
   assert.equal(state.taps, 1);
   assert.equal(run.result.modelCalls, requests.length);
-  assert.equal(localLocator.createClient.mock.callCount(), local ? 1 : 0);
-  const located = requests.filter(r => r.model === 'grounder');
+  const phases = details(run.id);
+  for (const phase of ['native', 'ocr', 'iconLens', 'location', 'decision'])
+    assert.ok(phases.some(e => e.phase === phase && e.status === 'observed' && e.durationMs >= 0), phase);
+  assert.match(phases.find(e => e.phase === 'location').name, shared ? /deepseek-flash/ : /grounder/);
+  assert.ok(!JSON.stringify(phases).includes(description));
+  const located = requests.filter(r => !r.tools?.length);
   assert.equal(located.length, 1);
-  if (local) {
-    assert.equal(located[0].active, true);
-    assert.deepEqual(located[0].tools, []);
-    assert.ok(requests.filter(r => r.url).every(r => r.model === 'planner'));
-  } else {
-    assert.equal(located[0].url, 'https://locator.invalid/chat/completions');
-    assert.equal(located[0].tools, undefined);
-  }
+  assert.equal(located[0].url, shared ? 'https://planner.invalid/chat/completions' : 'https://locator.invalid/chat/completions');
+  assert.equal(located[0].model, shared ? 'deepseek-flash' : 'grounder');
+  assert.equal(located[0].tools, undefined);
   assert.ok(located[0].messages.some(m => Array.isArray(m.content) && m.content.some(p => p.type === 'image_url')));
   const prompt = JSON.stringify(located[0].messages);
   assert.ok(prompt.includes(description));
@@ -588,26 +576,13 @@ for (const [name, locatorFormat, local] of [
   assert.ok(!located[0].messages.some(m => m.role === 'assistant' || m.role === 'tool'));
   if (locatorFormat) assert.ok(!prompt.includes('candidates'));
 
-  // The diagnostic must never ask the planner, tap, or add a recording step.
+  // Retired host-only commands must never send their arguments to a model.
   const before = requests.length;
-  const diagnostic = useImages => accept(service, id, 'chat', { message: '/locate ' + description, useImages });
-  await assert.rejects(diagnostic(false), { code: 'MODEL_IMAGES_FORBIDDEN' });
-  if (local) {
-    const check = await waitForRun(service, (await diagnostic(true)).id, undefined, 3000);
-    assert.equal(check.status, 'succeeded', check.reason);
-    assert.ok(check.result.answer.includes('{"x":0.5,"y":0.5}'));
-    assert.equal(check.result.confirmedStepCount, 0);
-    assert.equal(check.result.modelCalls, 1);
-    assert.equal(localLocator.createClient.mock.callCount(), 2);
-    assert.equal(requests.length, before + 1);
-    assert.equal(requests[before].url, undefined);
-    assert.equal(requests[before].model, 'grounder');
-    assert.ok(JSON.stringify(requests[before].messages).includes(description));
-  } else {
-    await assert.rejects(diagnostic(true), { code: 'MODEL_PROFILE_UNAVAILABLE' });
-    assert.equal(requests.length, before);
-    assert.equal(localLocator.createClient.mock.callCount(), 0);
-  }
+  for (const useImages of [true, false])
+    await assert.rejects(accept(service, id, 'chat', {
+      message: '/locate ' + description, useImages,
+    }), { code: 'UNSUPPORTED_COMMAND' });
+  assert.equal(requests.length, before);
   assert.equal(state.taps, 1);
 });
 

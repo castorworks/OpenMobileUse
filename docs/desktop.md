@@ -18,6 +18,8 @@ When the service advertises continuation support, Desktop requests up to two add
 2. Select **Chat** on the left and enter a task. Press Enter to send or Shift + Enter for a new line. The phone screen appears on the right. **Execution details** shows progress and results. A blocked task ends with a failure reason. Select **Stop** while a task is running.
 3. Select **Skills** → **Teach by example** to demonstrate a task. You can also write a new skill, import `SKILL.md` or select **Learn from chat** above a recorded conversation.
 
+Expand **Execution details** to see control and OCR counts, IconLens candidates or skip reasons, visual lookup results, and the time spent on each stage. A decision identifies the model and whether it used a screenshot on that call. Finding a candidate does not confirm a tap.
+
 [Skills](skills.md) help the model decide what to do from the current screen. Select **Use in chat** to reference a saved skill for one turn.
 
 If the workbench cannot reach the service, open settings and select **Diagnose service connection** to check the HTTP service, run readiness, and access token. If a discovered device cannot connect, select **Connection diagnostics** in the right panel to see which check failed.
@@ -84,7 +86,7 @@ The service sends the task, foreground app, and a summary of visible controls to
 
 With screenshots enabled, ask “Open the search box in my notes” or “Open the menu for the Design brief file.” Chat prefers a clearly matching control or text label. For an unlabeled icon, it can call `locate` on its own and describe the function and surrounding area. The location is valid for one observation. The service checks the screen again before tapping.
 
-A single-model service uses [local UI-Venus](cli.md#install-and-test-ui-venus-locally) when installed, otherwise the chat model. Hosts can also [configure a separate locator](cli.md#locating-graphical-buttons-by-description). Screenshot settings name potential image recipients. Send `/locate the magnifying glass at the top` to check a candidate point using the managed local model without tapping.
+With screenshots enabled, the chat model (such as `deepseek-flash`) handles visual location by default. Hosts can also [configure a separate locator](cli.md#locating-graphical-buttons-by-description). Screenshot settings name potential image recipients.
 
 The chat model can choose to tap, swipe, go back, launch an app, enter text in an ordinary field or summarize what it sees. For example, it can use the Android Home action when you ask to return to the home screen. If the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run’s instructions on the phone.
 

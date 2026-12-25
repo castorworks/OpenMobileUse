@@ -4,6 +4,7 @@
   "private": true,
   "main": "main.cjs",
   "scripts": {
+    "postinstall": "node ../scripts/install-iconlens.mjs",
     "start": "node --env-file=electron.env node_modules/electron/cli.js ."
   },
   "devDependencies": {

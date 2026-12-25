@@ -90,6 +90,14 @@ node dist/cli.js observe --device <uuid> --json
 
 直接调用 HTTP 时，向 `POST /api/runs` 提交 `kind: "capture"` 和 `input: {"includeRefs":true}`。运行完成后读取 `result.observationId` 和 `result.controls[].ref`，再对同一设备提交 `kind: "step"` 和 `input: {"observationId":"<id>","step":{"action":"tap","ref":"<ref>"}}`。遇到 `STALE_OBSERVATION` 或 `INVALID_CONTROL_REF` 时重新观察和判断。动作结果不确定时先核对，避免重复操作。
 
+### 内置图标识别
+
+Windows x64 和 macOS 13 及以上（Apple 芯片和 Intel）安装 OpenMobileUse 时会自动安装 [IconLens](https://github.com/castorworks/icon-lens) 1.0.0、CPU 推理运行时和模型。源码及 npm 首次安装需要联网，打包好的 Mac 应用已包含这些文件。无需系统 Python、显卡或手动启用。
+
+服务首次需要识别图标时加载模型，空闲 60 秒后释放。推理在本机离线完成。即使关闭截图上传，规划模型也可能收到图标名称和中心坐标。图片发送仍遵循原有设置。IconLens 及适用权重遵循[上游许可](https://github.com/castorworks/icon-lens/blob/v1.0.0/LICENSE)，第三方声明见 `vendor/iconlens`。
+
+运行 `omu observe --device <uuid> --icons` 或在 capture 输入中增加 `includeIcons: true`。查看 `iconStatus`，其中 `ok` 表示成功，`disabled` 表示未配置，`busy` 表示正在处理其他截图，`unavailable` 表示识别失败或超过 15 秒，`skipped` 表示页面受限或不稳定。`icons` 每项包含候选名称、检测置信度、截图像素边界框 [左, 上, 右, 下] 和归一化中心 x/y。检测置信度高时名称也可能有误，操作前需核对目标。
+
 ## 单步操作
 
 单步命令直接操作前台界面，无需配置模型。
@@ -188,49 +196,11 @@ node dist/cli.js chat --device "$DEVICE" --message '打开设置，确认蓝牙�
 
 例如，读取搜索结果时，模型可以选择带文字的控件，或请定位模型查找没有标签的搜索图标。如果需要的结果已经可见，模型可以直接回答。若双列列表的读取顺序很重要，请在指令中注明。
 
-使用工作台保存的主模型、单模型环境变量或自动发现的 Ollama 时，服务优先用已安装的本地 UI-Venus 定位。未安装时由已授权的对话模型处理。设置 `OMU_MODEL_PROFILES` 后只使用显式配置。要单独指定视觉模型，在主配置的 `locatorProfile` 中填入另一个模型的配置 ID。以下示例使用两个兼容 Chat Completions 的服务。请换成实际地址和模型名，重启服务，使用 `chat --model-profile main --vision`。工作台中可选择同一个配置并开启对话截图。
+默认复用当前对话模型进行视觉定位。使用 DeepSeek 时，默认模型 `deepseek-flash` 支持截图输入。服务端须允许图片输入（单模型环境变量 `OMU_ALLOW_MODEL_IMAGES=true`），调用方也须开启 `--vision` 或 `useImages: true`。关闭识图时仍可使用本地 OCR 和已启用的 IconLens。旧版仅限本机的 `/locate` 诊断命令已停用，其参数不会转给远程模型。
 
-```json
-[
-  {"id":"main","baseURL":"http://127.0.0.1:8000/v1","model":"chat-model","allowsImages":true,"locatorProfile":"icons"},
-  {"id":"icons","baseURL":"http://127.0.0.1:18347/v1","model":"UI-Venus-1.5-2B","allowsImages":true,"locatorFormat":"point-1000"}
-]
-```
+如果需要单独的视觉模型，可在 `OMU_MODEL_PROFILES` 中将主模型的 `locatorProfile` 指向另一配置的 ID。两个配置都须允许接收截图。省略 `locatorFormat` 时，定位模型返回候选编号 `{"ref":"i2"}`、归一化坐标 `{"x":0.87,"y":0.09}` 或 `null`。显式设置 `locatorFormat: "point-1000"` 时，返回千分制整数坐标对或 `[-1,-1]`。
 
-两个配置都须允许接收截图。单独配置定位模型后，对话模型仍可按需查看画面。关闭识图时不会调用定位模型。定位模型需要支持图片输入和纯文本 JSON 回复，无需支持工具调用。
-
-- 上例在定位模型上设了 `locatorFormat: "point-1000"`。模型接收一条图片在前、描述在后的消息，返回相对整张截图的整数坐标，如 `[870,90]`。原点在左上角，两个值都须大于 0 且小于 1000。找不到时返回 `[-1,-1]`。
-- 省略 `locatorFormat` 时，请求还会提供可用的图标中心。模型返回候选编号 `{"ref":"i2"}`、0 到 1 之间的相对坐标 `{"x":0.87,"y":0.09}` 或 `null`。服务不会根据数值猜测坐标单位。
-
-#### 安装和复测本机 UI-Venus
-
-在主机用户目录下的 `.cache/openmobileuse/UI-Venus-1.5-2B-Q4_K_M` 放置以下文件。也可在启动服务时用 `OMU_UI_VENUS_DIR` 指定这个目录，设为空字符串可关闭自动发现。推理程序会在本机运行，只使用可信的发行包。
-
-```text
-UI-Venus-1.5-2B.Q4_K_M.gguf
-UI-Venus-1.5-2B.mmproj-Q8_0.gguf
-llama/llama-server.exe  (Windows)
-llama/llama-server      (macOS)
-```
-
-把对应系统的 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 多模态发行包及其依赖一起解压到 `llama` 下。从 [UI-Venus-1.5-2B 的社区量化仓库](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main) 获取两个 GGUF 文件。重启服务后，允许识图的默认配置会在 `/api/capabilities` 返回 `locatorProfile` 为 `UI-Venus-1.5-2B`。第一次定位时服务在随机本机端口启动推理进程，空闲 5 分钟或服务关闭后终止。运行故障时不会把这次定位请求转发给其他模型。
-
-开启识图后，可单独发送 `/locate 顶部的搜索放大镜` 检查当前页面的候选坐标。这条只读命令仅使用服务托管的本机模型，不调用主模型，不点击。坐标以左上角为原点，范围为 0 到 1。要用模拟页面复测，在源码根目录执行 `npm run build` 后运行 `node scripts/locator-eval.mjs --local`。
-
-#### 独立运行定位服务
-
-可用支持多模态的 [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) 运行 [UI-Venus-1.5-2B](https://huggingface.co/inclusionAI/UI-Venus-1.5-2B)。从[社区 GGUF 仓库](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main) 下载下方命令中的两个文件。确保 `llama-server` 在 PATH 中，进入权重目录启动只监听本机的服务。
-
-```sh
-llama-server --offline --no-webui --host 127.0.0.1 --port 18347 --temp 0 --parallel 1 --timeout 60 --ctx-size 4096 --alias UI-Venus-1.5-2B -m UI-Venus-1.5-2B.Q4_K_M.gguf --mmproj UI-Venus-1.5-2B.mmproj-Q8_0.gguf
-```
-
-在另一个终端进入源码根目录运行以下命令。脚本用模拟页面和预设的规划步骤调用真实定位模型，检查最终模拟点击是否落在目标内，以及目标缺失时是否跳过点击。它不会连接手机。可省略最后的 PNG 路径。红圈标记实际派发的模拟点击，已有文件不会被覆盖。
-
-```sh
-npm run build
-node scripts/locator-eval.mjs http://127.0.0.1:18347/v1 UI-Venus-1.5-2B locator-eval.png
-```
+可用 `node scripts/locator-eval.mjs https://api.deepseek.com deepseek-flash` 评测视觉定位。需配置 `DEEPSEEK_API_KEY`。评测会将合成画面发送给指定模型并产生 API 费用。
 
 ## Agent 自主导航
 

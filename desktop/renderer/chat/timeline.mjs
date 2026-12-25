@@ -90,6 +90,11 @@ export function turnAnswer(turn) {
   return turn.assistant;
 }
 
+const phases = new Map([
+  ['native', 'nativePhase'], ['ocr', 'ocrPhase'], ['iconLens', 'iconsPhase'],
+  ['location', 'locationPhase'], ['decision', 'decisionPhase'],
+]);
+
 export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   if (!row.firstChild) {
     const details = element('details', undefined, 'turn-process');
@@ -111,7 +116,8 @@ export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   if (user.textContent !== turn.user) user.textContent = turn.user;
   const [summary, list, activity] = details.children;
   const running = runActive(turn);
-  const events = turn.events || [];
+  // Activity is already shown live under the list and in the collapsed summary.
+  const events = (turn.events || []).filter(event => event.name !== 'activity' || event.status);
   const stateText = turnStatusText(turn, hasFollowingTurn);
   const phase = turn.activity ? nice(turn.activity) : events.length ? '' : t('connectingDevice');
   if (row.dataset.status !== turn.status && (running || runActive({ status: row.dataset.status }))) details.open = running;
@@ -139,6 +145,21 @@ export function updateTurn(row, turn, hasFollowingTurn, loadDetails) {
   for (let i = list.children.length; i < events.length; i++) {
     const event = events[i];
     const li = element('li');
+    const phaseKey = phases.get(event.phase);
+    if (phaseKey && event.status === 'observed') {
+      li.className = 'event-detail';
+      const ms = event.durationMs;
+      const elapsed = !Number.isFinite(ms) ? '' : ms < 1000
+        ? t('phaseMillis', { ms }) : t('seconds', { seconds: (ms / 1000).toFixed(1) });
+      li.append(
+        element('small', t(phaseKey), 'phase-label'),
+        element('span', event.name),
+        element('small', elapsed, 'phase-time'),
+        element('time', clock(event.at)),
+      );
+      list.append(li);
+      continue;
+    }
     const ok = ['dispatched', 'succeeded', 'observed'].includes(event.status);
     li.className = ok ? 'event-ok' : 'event-review';
     li.append(

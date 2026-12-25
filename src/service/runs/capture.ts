@@ -4,6 +4,7 @@ import {
   checkDeviceLock, sameBackCapture, screenAvailable, uniqueSelector, type CommandStep, type View,
 } from '../../execution/step-model.js';
 import { captureView } from '../../perception/capture.js';
+import { scanIcons } from '../../perception/iconlens.js';
 import { availableSkills, deviceSkills } from '../../skills/registry.js';
 import type { ArtifactStore } from '../../storage/artifact-store.js';
 import { ServiceError, type RunData, type RunResult as Result } from '../../storage/run-store.js';
@@ -136,6 +137,9 @@ export class RunCaptures {
     signal.throwIfAborted();
     this.screen?.(row.deviceId, blockedReason ?? (view.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined));
     const stable = !metadata.controlsChangedDuringCapture;
+    const detection = request.input.includeIcons === true
+      ? blockedReason || !stable ? { iconStatus: 'skipped', icons: [] } : await scanIcons(image, signal)
+      : undefined;
     const token = stable ? randomUUID() : undefined;
     const gestureToken = !stable && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
     const backToken = !stable && !blockedReason &&
@@ -186,6 +190,7 @@ export class RunCaptures {
       status: 'succeeded',
       result: {
         kind: 'capture', observedAt: metadata.observedAt, stable, blockedReason, screenState,
+        ...detection,
         ...(view.visualFallback && { visualFallback: true }),
         availableSkills: availableSkills(skills),
         observationId: token, gestureObservationId: gestureToken, backObservationId: backToken,

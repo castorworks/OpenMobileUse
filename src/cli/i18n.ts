@@ -160,7 +160,7 @@ omu guides [--import SKILL.md] --json
 omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
 omu inspect --device <deviceId> --output <dir> [--include-layout]
-omu observe --device <deviceId> [--format compact|json] [--json]
+omu observe --device <deviceId> [--format compact|json] [--json] [--icons]
 omu act <step> --device <deviceId> --observation <observationId> [step options] [--json]
 omu act tap --device <deviceId> --observation <observationId> --ref <ref>
 omu act input --device <deviceId> --observation <observationId> --ref <ref> --stdin

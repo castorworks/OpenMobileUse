@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { useBundledIconLens, stopIconLens } from '../perception/iconlens.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,7 +11,6 @@ import { imageLocator } from '../service/runs/submission.js';
 import { createApiServer, defaultPort } from '../api/server.js';
 import { modelConfig, type ModelProfile } from '../ai/models/chat.js';
 import { detectLocalOllama } from '../ai/models/local.js';
-import { installedUiVenus } from '../ai/models/ui-venus.js';
 
 const sharedStateDir = () => resolve(process.env.OMU_STATE_DIR ?? join(homedir(), '.openmobileuse'));
 const apiStateDir = (directory?: string) =>
@@ -24,7 +24,7 @@ function profilesFromEnvironment() {
   if (configuredKey) privateVariables.add(configuredKey);
   try {
     if (raw !== undefined) {
-      type Entry = Parameters<typeof modelConfig>[0] & Omit<ModelProfile, 'config' | 'localLocator'>;
+      type Entry = Parameters<typeof modelConfig>[0] & Omit<ModelProfile, 'config'>;
       let entries: unknown;
       try { entries = JSON.parse(raw); }
       catch { throw new ApiError(400, 'INVALID_MODEL_PROFILES'); }
@@ -96,19 +96,12 @@ export async function serveFromArgs(args: string[]) {
   const appiumMode = values['appium-mode'] ?? process.env.OMU_APPIUM_MODE ?? 'managed';
   if (appiumMode !== 'external' && appiumMode !== 'managed') throw new ApiError(400, 'INVALID_APPIUM_MODE');
   const bootstrapToken = process.env.OMU_API_TOKEN;
-  const explicitProfiles = process.env.OMU_MODEL_PROFILES !== undefined;
   let profiles = profilesFromEnvironment();
+  useBundledIconLens();
   if (profiles === undefined) {
     const local = await detectLocalOllama(process.env.OMU_ALLOW_MODEL_IMAGES === 'true');
     profiles = local ? [local] : [];
   }
-  // Explicit profile lists own their screenshot routing. The standard
-  // desktop/CLI model can use an installed local grounder without changing
-  // the planner, its saved credentials, or the image permission.
-  const planner = profiles[0];
-  const venus = planner?.allowsImages && !explicitProfiles
-    ? await installedUiVenus() : undefined;
-  if (venus) planner.localLocator = venus.locator;
   const service = await createApiServer({
     directory: apiStateDir(values['state-dir']), lockDirectory: sharedStateDir(),
     host: values.host ?? process.env.OMU_API_HOST, port, bootstrapToken, profiles,
@@ -123,17 +116,13 @@ export async function serveFromArgs(args: string[]) {
   const stop = () => { void service.close().catch(() => {}); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  if (venus) process.once('exit', venus.stop);
   try {
     console.log(JSON.stringify({ url: service.url }));
     await once(service.server, 'close');
     await service.close();
   } finally {
-    if (venus) {
-      process.off('exit', venus.stop);
-      venus.stop();
-    }
     process.off('SIGINT', stop);
+    stopIconLens();
     process.off('SIGTERM', stop);
   }
 }

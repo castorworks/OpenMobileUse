@@ -2,6 +2,7 @@ import { parseArgs } from 'node:util';
 
 export function observeArgs(args: string[]) {
   const { values } = parseArgs({ args, options: {
+    icons: { type: 'boolean' },
     device: { type: 'string' }, json: { type: 'boolean' }, format: { type: 'string', default: 'compact' },
   } });
   if (values.format !== 'compact' && values.format !== 'json') throw Error('INVALID_OBSERVE_FORMAT');
@@ -20,5 +21,5 @@ export function compactObservation(report: Record<string, unknown>) {
       editable: editable || undefined, focused: focused || undefined }];
   });
   return { runId, deviceId, status, app, stable, observationId, observedAt, blockedReason,
-    screenState, visualFallback, elements };
+    screenState, visualFallback, elements, icons: report.icons, iconStatus: report.iconStatus };
 }

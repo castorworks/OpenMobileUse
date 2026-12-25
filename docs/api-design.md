@@ -83,7 +83,7 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 
 | `kind` | Input | Main result |
 | --- | --- | --- |
-| `capture` | `includeLayout?` | `observedAt`, foreground app, screenshot and control coordinate dimensions, orientation, controls, stability, `observationId` when actions are allowed, and the PNG artifact. Raw layout requires diagnostic permission. |
+| `capture` | `includeLayout?`, `includeRefs?`, `includeIcons?` | `observedAt`, foreground app, screenshot and control coordinate dimensions, orientation, controls, stability, `observationId` when actions are allowed, and the PNG artifact. Request `includeIcons` for `iconStatus` and local icon predictions in `icons`. Raw layout requires diagnostic permission. |
 | `diagnose` | Empty object | Toolchain, `probes`, `controllable`, and a summary of actions awaiting review. |
 | `step` | `step`, `observationId?`, `livePreview?`, `recordSkill?`, `conversationId?`, `conversationETag?` | Action result and verification. Choose a temporary recorded step or the specified conversation recording. |
 | `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?`, `guideRef?` | `conversationId`, turn, `answer`, `replyRequested`, optional `autoContinuable`, `modelCalls`, and `confirmedStepCount`. Omitting the conversation ID creates a conversation. When the model uses a skill the result includes `guideRef` with its ID, revision and name. |

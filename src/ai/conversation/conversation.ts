@@ -9,8 +9,8 @@ import { retryableModelError, retryDelay } from './retry.js';
 import { runConversationGraph } from './graph.js';
 import type { Decide } from '../loop/protocol.js';
 import { conversationLanguage, conversationText, type ConversationTextKey } from './i18n.js';
-import { screenControls, topControlAt, normalizedCenter, inspectFrame, visualIcons } from './perception.js';
-import { locateTarget, ScreenLocator, type LocatorOptions } from './locate.js';
+import { addIconHints, screenControls, topControlAt, normalizedCenter, inspectFrame } from './perception.js';
+import { ScreenLocator, type LocatorOptions } from './locate.js';
 import { ConversationProgress } from './progress.js';
 import { accessGate } from './access-gate.js';
 import { EvidenceNotes, pageLabel, type SavedEvidence } from './evidence-notes.js';
@@ -96,7 +96,11 @@ export async function runConversation(
   useImages = false,
   preview?: (image?: Buffer) => Promise<Buffer | void>,
   recognizeText?: ScreenTextRecognizer,
-  options?: LocatorOptions & { guidance?: ConversationGuide; initialView?: View; intent?: ActionIntent },
+  options?: LocatorOptions & {
+    guidance?: ConversationGuide; initialView?: View; intent?: ActionIntent;
+    plannerName?: string; locatorName?: string;
+    detail?: (phase: 'native' | 'ocr' | 'iconLens' | 'location' | 'decision', name: string, elapsedMs: number) => void;
+  },
   continuation?: Continuation,
   serviceDeadline?: number,
 ): Promise<ConversationResult> {
@@ -110,6 +114,8 @@ export async function runConversation(
   if (previous) context[context.length - 1] = { user: previous.request };
   const language = conversationLanguage(context);
   const localizedText = (key: ConversationTextKey, values?: Record<string, string>) => conversationText(language, key, values);
+  const plannerName = options?.plannerName ?? localizedText('chatModel');
+  const locatorName = options?.locatorName ?? plannerName;
   const request = context.at(-1)?.user ?? '';
   const guidance = options?.guidance;
   if (previous?.review)
@@ -135,7 +141,7 @@ export async function runConversation(
   let pendingDecision: Decision | undefined;
   let iteration = -1;
   const intent = options?.intent ?? (direct
-    ? { observeOnly: direct.kind === 'locate', readOnly: false, forbidInput: true, hasForbiddenWrites: true, requested: [] }
+    ? { observeOnly: false, readOnly: false, forbidInput: true, hasForbiddenWrites: true, requested: [] }
     : await classifyIntent(request, loop));
   const outstanding = new Set(intent.requested);
   if (platform === 'android') device = withObservationChecks(device, { signal: bounded });
@@ -357,6 +363,7 @@ export async function runConversation(
       iteration++;
       if (!hasSpace()) throw Error('RECORDING_FULL');
       activity?.(localizedText(blocker ? 'findingAlternateRoute' : 'observingPhone'));
+      const readStart = performance.now();
       let view: View;
       try {
         view = (!iteration && options?.initialView) || single.readback?.view || await readObservation(() => device.snapshot(), bounded, screenTransitionDelays);
@@ -369,20 +376,6 @@ export async function runConversation(
       available(view);
       if (previous && !iteration) activity?.(localizedText('resumed'));
       receipts.observeForeground(view.app);
-      if (direct?.kind === 'locate') {
-        if (!useImages || !options?.locator) throw Error('MODEL_PROFILE_UNAVAILABLE');
-        activity?.(localizedText('locateTarget'));
-        const frame = await inspectFrame(device, identity, view, bounded, {
-          inspectScreen: true, sendImage: false, recognizeText,
-        });
-        available(view, frame.screenText, frame.ocrView);
-        if (!frame.ocrImage) return partial('SCREEN_TEXT_UNAVAILABLE', localizedText('noVisualEvidence'));
-        const hit = await locateTarget(loop, direct.description, frame.ocrImage, view, visualIcons(view), options);
-        if (!hit) return partial('VISUAL_TARGET_UNCLEAR', localizedText('unclearTarget'));
-        guardObservation(identity, view, { kind: 'visualTap', point: hit }, available)(await observe(device, bounded));
-        const answer = localizedText('locatedPoint', { point: JSON.stringify(normalizedCenter(hit)) });
-        return { status: 'succeeded', answer, modelCalls: loop.modelCalls };
-      }
       if (direct) {
         const { kind, ...args } = direct;
         const step = recordStep(view, { action: kind, ...args });
@@ -463,14 +456,24 @@ export async function runConversation(
       pendingFocus = undefined;
       const inspectScreen = capabilities.screenshot && (!!locate || visualFallback ||
         (!justFocused && !tappable.length && !nativeControls.fields.length) || inspectTextInApp === view.app);
+      if (options?.detail) {
+        const summary = localizedText(visualFallback ? 'noNativeTree' : 'nativeSummary', {
+          count: String(controls.length), taps: String(tappable.length), fields: String(nativeControls.fields.length),
+        });
+        const why = !inspectScreen || useNativeView || visualFallback ? '' : localizedText(
+          locate ? 'requestedLookup' : inspectTextInApp === view.app ? 'requestedScreen' : 'noNativeTargets');
+        options.detail('native', why ? summary + ' · ' + why : summary, performance.now() - readStart);
+      }
       if (insertion && (insertion.app !== view.app || insertion.window !== view.window ||
           (focused && focused.identity !== insertion.identity) || lastAction !== 'input_focused')) insertion = undefined;
       const preferText = inspectScreen && sendImage && !visualFallback && !visualPoint &&
         inspectTextInApp !== view.app && !tracker.repeating;
       let captured;
+      const frameStart = performance.now();
       try {
         if (inspectScreen && !useNativeView)
-          activity?.(localizedText(locate ? 'locateTarget' : sendImage && !preferText ? 'readingScreenshot' : 'recognizingScreenText'));
+          activity?.(localizedText(!locate && sendImage && !preferText && !visualFallback && !visualPoint
+            ? 'readingScreenshot' : 'recognizingScreenText'));
         captured = await inspectFrame(device, identity, view, bounded, {
           inspectScreen, sendImage: sendImage && !locate, preferText, visualPoint, captureIssue, imageIssue, recognizeText,
           insertedText: insertion?.text,
@@ -500,8 +503,17 @@ export async function runConversation(
       }
       const { frame, modelFrame, textStatus, screenText, matched } = captured;
       if (screenText.size) available(view, screenText, captured.ocrView);
+      if (captured.ocrImage || (inspectScreen && !useNativeView && textStatus === 'SCREEN_TEXT_UNAVAILABLE'))
+        options?.detail?.('ocr', localizedText(textStatus === 'SCREEN_TEXT_UNAVAILABLE' ? 'ocrFailed' : 'ocrSummary', {
+          count: String(screenText.size), matches: String(matched.size),
+        }), performance.now() - frameStart);
+      const locationStart = performance.now();
+      if (locate && captured.ocrImage) activity?.(localizedText('modelLocating', { model: locatorName }));
       const location = locate && captured.ocrImage
         ? await locator.resolve(lookup, captured.ocrImage, view, nativeControls.icons, bounded) : undefined;
+      if (location) options?.detail?.('location', localizedText(location.target ? 'locationHit' :
+        location.status === 'LOCATOR_UNAVAILABLE' ? 'locationFailed' : 'locationMiss', { model: locatorName }),
+        performance.now() - locationStart);
       if (location?.target) matched.set(location.ref, location.target);
       const locationStatus = location?.status;
       // A planner can reject images while a separate locator still accepts
@@ -510,6 +522,20 @@ export async function runConversation(
       const lookupOnly = noEvidence && canLocate && !locate && !!captured.ocrImage;
       if (noEvidence && !lookupOnly && (!locationStatus || !sendImage))
         return partial('SCREEN_TEXT_UNAVAILABLE', localizedText('noVisualEvidence'), true);
+      if (!noEvidence && (captured.ocrImage || frame)) {
+        const iconStart = performance.now();
+        if (process.env.OMU_ICONLENS_PYTHON) activity?.(localizedText('readingIcons'));
+        const scan = await addIconHints(captured, bounded);
+        if (scan && options?.detail) {
+          const status = ({
+            ok: 'iconSummary', disabled: 'iconsDisabled', unavailable: 'iconsFailed', busy: 'iconsBusy',
+          } as const)[scan.iconStatus];
+          const summary = localizedText(status, { count: String(scan.detected), offered: String(scan.offered) });
+          const samples = [...new Set([...matched.values()].filter(item => item.iconLens &&
+            /^[\w-]{1,32}$/.test(item.label)).map(item => item.label))].slice(0, 3);
+          options.detail('iconLens', [summary, ...samples].join(' · '), performance.now() - iconStart);
+        }
+      }
       // Explicit inspection is scoped to one observation. A later page with
       // readable native labels should not inherit a slow OCR pass.
       inspectTextInApp = '';
@@ -551,8 +577,8 @@ export async function runConversation(
         locationStatus,
         visualIconCenters: (frame || canLocate) && centers.length ? centers.map(normalizedCenter) : undefined,
         screenText: [
-          ...[...matched].map(([ref, { label, x, y, located }]) =>
-            ({ ref, text: label, x, y, source: located ? 'located' : 'matchedIcon' })),
+          ...[...matched].map(([ref, { label, x, y, located, iconLens }]) =>
+            ({ ref, text: label, x, y, source: iconLens ? 'iconLens' : located ? 'located' : 'matchedIcon' })),
           ...[...screenText].map(([ref, line]) => ({ ref, ...line })),
         ],
       };
@@ -594,7 +620,8 @@ export async function runConversation(
     type Round = Extract<Awaited<ReturnType<typeof observeRound>>, { round: unknown }>['round'];
 
     async function decideRound({ frame, observation, metadata, modelTools, modelFrame, token }: Round) {
-      activity?.(localizedText(frame ? 'modelObserving' : 'choosingNextStep'));
+      const started = performance.now();
+      activity?.(localizedText(frame ? 'modelObserving' : 'choosingNextStep', { model: plannerName }));
       let response;
       try {
         response = await loop.nextProjected((history, limit, previous) =>
@@ -624,6 +651,8 @@ export async function runConversation(
       }
       replyIssue = undefined;
       malformedReplies = 0;
+      options?.detail?.('decision', localizedText(frame ? 'visualDecision' : 'textDecision', { model: plannerName }),
+        performance.now() - started);
       checkTime();
       pendingDecision = response.decision;
       return { choice: pendingDecision, reply: pendingDecision.reply };
@@ -776,7 +805,7 @@ export async function runConversation(
         else if (name === 'pause_video_center') description = localizedText('pauseVideoCenter');
         else if (name === 'verified_search') description = localizedText('verifySearch', { query: a.query });
         else if (known || name === 'tap_visual')
-          description = localizedText('tapVisual', { label: known?.label ?? a.label.trim().slice(0, 48) });
+          description = localizedText(known?.iconLens ? 'tapIcon' : 'tapVisual', { label: known?.label ?? a.label.trim().slice(0, 48) });
         else if (name === 'finish_visual') description = localizedText('verifyScreen');
         else if (name === 'read_screen_text') description = localizedText('readScreenText');
         else if (name === 'tap' && visual)
@@ -881,7 +910,7 @@ export async function runConversation(
             const tap = name !== 'finish_visual';
             const label = known?.label ?? (tap ? a.label : a.message).trim();
             if (!label) throw Error('INVALID_ARGUMENTS');
-            const anchor = known?.anchor ?? await imageTarget(frame!, visualTarget);
+            const anchor = known?.anchor ?? await imageTarget((frame ?? captured.ocrImage)!, visualTarget);
             const signature = JSON.stringify([view.app, view.window, anchor]);
             if (tap && signature === lastDispatch) outcome = 'NO_PROGRESS';
             else {

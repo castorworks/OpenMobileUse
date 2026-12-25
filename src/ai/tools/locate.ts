@@ -20,8 +20,7 @@ function decodePoint(reply: string | null | undefined, candidates?: Map<string, 
   let result: unknown;
   try { result = JSON.parse(reply); } catch { return; }
   if (!candidates) {
-    // UI-Venus returns a point on a 1000-unit grid, or [-1, -1] for
-    // an absent target. Never infer coordinate units from the magnitude.
+    // This explicit format uses a 1000-unit grid. Never infer units from the magnitude.
     if (!Array.isArray(result) || result.length !== 2 ||
         !result.every(v => Number.isInteger(v) && v > 0 && v < 1000)) return;
     return { x: result[0] / 1000, y: result[1] / 1000 };

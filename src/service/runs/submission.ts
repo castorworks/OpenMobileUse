@@ -40,7 +40,7 @@ export function requireProfile(profiles: readonly ModelProfile[], name?: string)
 export function imageLocator(profiles: readonly ModelProfile[], planner: ModelProfile) {
   if (planner.allowsImages !== true) throw new ServiceError(403, 'MODEL_IMAGES_FORBIDDEN');
   const id = planner.locatorProfile;
-  if (id === undefined) return planner.localLocator;
+  if (id === undefined) return;
   if (typeof id !== 'string' || !/^[\w.-]+$/.test(id) || id === planner.id)
     throw new ServiceError(400, 'INVALID_MODEL_PROFILE');
   const [locator, duplicate] = profiles.filter(profile => profile.id === id);
@@ -155,14 +155,6 @@ export class RunSubmission {
         // Keep just the reference in the job. Reopen it with current grants after queueing.
         resolveChatGuide(resources, principal, platform, input.message, input.guideRef, direct);
       } else {
-        if (direct?.kind === 'locate') {
-          if (!direct.description || direct.description.length > 100) throw new ServiceError(422, 'INVALID_MESSAGE');
-          if (input.useImages !== true) throw new ServiceError(403, 'MODEL_IMAGES_FORBIDDEN');
-          const planner = requireProfile(profiles, typeof input.modelProfile === 'string' ? input.modelProfile : undefined);
-          const locator = imageLocator(profiles, planner);
-          if (!locator || !('createClient' in locator)) throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
-          return { modelProfile: planner.id, locatorProfile: locator.id };
-        }
         if (direct) return {};
         // Only a local invocation can resume without a model.
         // Verify the host checkpoint after checking the conversation and ETag.

@@ -8,13 +8,6 @@ export type ModelProfile = {
   allowsImages?: boolean;
   locatorProfile?: string;
   locatorFormat?: 'point-1000';
-  // A host-managed sidecar is never selectable as a planner.
-  localLocator?: {
-    id: string;
-    allowsImages: true;
-    locatorFormat: 'point-1000';
-    createClient(signal: AbortSignal): Decide;
-  };
   config: ReturnType<typeof modelConfig> | LangChainConfig;
 };
 

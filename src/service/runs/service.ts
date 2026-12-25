@@ -192,9 +192,8 @@ export class RunService {
       deviceMonitor: true,
       kinds: [...kinds],
       drivers: this.devices.statuses(),
-      modelProfiles: this.profiles.map(({ id, allowsImages, locatorProfile, localLocator }) => ({
+      modelProfiles: this.profiles.map(({ id, allowsImages, locatorProfile }) => ({
         id, allowsImages: allowsImages === true,
-        ...(allowsImages && locatorProfile === undefined && localLocator && { locatorProfile: localLocator.id }),
         ...(locatorProfile && locatorProfile !== id && profileIds.has(locatorProfile) && { locatorProfile }),
       })),
       limits: { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs },

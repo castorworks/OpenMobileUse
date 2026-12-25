@@ -90,6 +90,14 @@ The default `--format compact` returns JSON with `elements`. Use `--format json`
 
 For HTTP clients, submit `kind: "capture"` with `input: {"includeRefs":true}` to `POST /api/runs`. Read the completed run's `result.observationId` and `result.controls[].ref`. Submit `kind: "step"` with `input: {"observationId":"<id>","step":{"action":"tap","ref":"<ref>"}}` for the same device. On `STALE_OBSERVATION` or `INVALID_CONTROL_REF`, observe and reassess. If dispatch is uncertain, check the outcome before any further action.
 
+### Built-in icon recognition
+
+Installing OpenMobileUse on Windows x64 or macOS 13+ (Apple silicon and Intel) installs [IconLens](https://github.com/castorworks/icon-lens) 1.0.0, its CPU runtime and model in the application. Source and npm installs need network access on first install. The packaged Mac app includes the files. No system Python, GPU, separate install or activation is required.
+
+The service loads the model on the first screenshot that needs icon recognition and releases it after 60 idle seconds. Inference runs offline. The planner can receive icon labels and centers even when screenshot sharing is off. Image permissions still apply. IconLens and applicable weights use the [upstream license](https://github.com/castorworks/icon-lens/blob/v1.0.0/LICENSE). See the notices in `vendor/iconlens`.
+
+Use `omu observe --device <uuid> --icons` or add `includeIcons: true` to the capture input. Check `iconStatus` for `ok`, `disabled`, `busy`, `unavailable` (including a 15-second timeout), or `skipped` (blocked or unstable screen). Each entry in `icons` has a predicted name, detection confidence, pixel bounds [left, top, right, bottom] and normalized center x/y. Verify the intended control independently. The name can be wrong even at high detection confidence.
+
 ## Single-Step Commands
 
 Single-step commands control the foreground app directly and run without a model.
@@ -188,49 +196,11 @@ With vision enabled, the chat model can call `locate`. The locator receives the 
 
 For example, when reading search results, the model can use a labeled control or ask the locator for an unlabeled search icon. If the requested results are already visible, it can answer directly. Specify how to read a two-column list if the order matters.
 
-With a single saved model, a model configured by environment variables or a discovered Ollama model, the service uses the local UI-Venus installation when present. Otherwise the authorized chat model handles location requests. Setting `OMU_MODEL_PROFILES` disables automatic discovery. To use a separate vision model, set `locatorProfile` to another profile ID in that list. The example uses two local Chat Completions endpoints. Replace the URLs and model names, restart the service and use `chat --model-profile main --vision`. The workbench can select the same profile with chat screenshots enabled.
+Visual location uses the current chat model by default. The default DeepSeek model, `deepseek-flash`, accepts screenshots. Enable image input on the host (`OMU_ALLOW_MODEL_IMAGES=true` for a single environment-configured model) and request `--vision` or `useImages: true`. Local OCR and configured IconLens remain available with vision off. The former host-only `/locate` diagnostic is retired. Its arguments are never forwarded to a remote model.
 
-```json
-[
-  {"id":"main","baseURL":"http://127.0.0.1:8000/v1","model":"chat-model","allowsImages":true,"locatorProfile":"icons"},
-  {"id":"icons","baseURL":"http://127.0.0.1:18347/v1","model":"UI-Venus-1.5-2B","allowsImages":true,"locatorFormat":"point-1000"}
-]
-```
+For a separate vision model, set the planner's `locatorProfile` to another profile ID in `OMU_MODEL_PROFILES`. Both profiles must allow images. By default the locator returns a candidate `{"ref":"i2"}`, normalized coordinates `{"x":0.87,"y":0.09}`, or `null`. Explicit `locatorFormat: "point-1000"` selects an integer pair on a 1000-unit grid or `[-1,-1]`.
 
-Both profiles must allow screenshots. The chat model can still request screenshots independently. Turning vision off also disables the locator. The locator needs image input and plain JSON output. It needs no tool support.
-
-- The example sets `locatorFormat: "point-1000"` on the locator. It receives one user message with the image first and the description second. It returns an integer pair such as `[870,90]` on a grid spanning the screenshot, with the origin at the top left. Both values must be greater than 0 and less than 1000. A missing target returns `[-1,-1]`.
-- Without `locatorFormat`, the request also includes available icon centers. The model returns a candidate ID such as `{"ref":"i2"}`, a point between 0 and 1 such as `{"x":0.87,"y":0.09}`, or `null`. The host never guesses the units.
-
-#### Install and test UI-Venus locally
-
-Put these files in `.cache/openmobileuse/UI-Venus-1.5-2B-Q4_K_M` under the service user's home directory. To select a different directory, set `OMU_UI_VENUS_DIR` before starting the service. An empty value disables discovery. Use a trusted build because the server runs locally.
-
-```text
-UI-Venus-1.5-2B.Q4_K_M.gguf
-UI-Venus-1.5-2B.mmproj-Q8_0.gguf
-llama/llama-server.exe  (Windows)
-llama/llama-server      (macOS)
-```
-
-Extract the multimodal [llama.cpp release](https://github.com/ggml-org/llama.cpp/releases) for your system with its dependencies into `llama`. Download both GGUF files from the [UI-Venus-1.5-2B community repository](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main). After restart, `/api/capabilities` lists `UI-Venus-1.5-2B` as the default image-enabled profile's `locatorProfile`. The first lookup starts the server on a random loopback port. It stops after five idle minutes or on service shutdown. A failed lookup is never rerouted to a different model.
-
-With screenshots enabled, send `/locate the magnifying glass at the top` as a standalone chat message. This read-only command uses only the managed local locator. It returns a candidate point between 0 and 1 relative to the top left of the screen, without calling the planner or tapping. For a synthetic test, run `npm run build` and then `node scripts/locator-eval.mjs --local` from the source checkout.
-
-#### Run a standalone locator
-
-Use a multimodal build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) to run [UI-Venus-1.5-2B](https://huggingface.co/inclusionAI/UI-Venus-1.5-2B). Download the two files named below from the [community GGUF repository](https://huggingface.co/mradermacher/UI-Venus-1.5-2B-GGUF/tree/main). With `llama-server` on PATH, run this command from the weights directory to listen on loopback only.
-
-```sh
-llama-server --offline --no-webui --host 127.0.0.1 --port 18347 --temp 0 --parallel 1 --timeout 60 --ctx-size 4096 --alias UI-Venus-1.5-2B -m UI-Venus-1.5-2B.Q4_K_M.gguf --mmproj UI-Venus-1.5-2B.mmproj-Q8_0.gguf
-```
-
-In another terminal, run these commands from the source checkout. The script uses synthetic screens, a scripted planner and the real locator. It checks the simulated tap against the expected area and checks that a missing target produces no tap. It never connects to a phone. The optional PNG shows dispatched taps in red and will never overwrite an existing file.
-
-```sh
-npm run build
-node scripts/locator-eval.mjs http://127.0.0.1:18347/v1 UI-Venus-1.5-2B locator-eval.png
-```
+Run `node scripts/locator-eval.mjs https://api.deepseek.com deepseek-flash` with `DEEPSEEK_API_KEY` to evaluate visual location. This sends synthetic screens to the specified model and incurs API charges.
 
 ## Agent Navigation
 

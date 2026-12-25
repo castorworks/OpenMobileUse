@@ -1537,6 +1537,10 @@ components:
       type: object
       properties:
         includeRefs: {type: boolean, default: false, description: Request native control references for use with this capture's observationId.}
+        includeIcons:
+          type: boolean
+          default: false
+          description: Request local IconLens predictions. Returns iconStatus and icons with name, detection confidence, screenshot pixel bbox [left, top, right, bottom] and normalized center x/y.
         includeLayout: {type: boolean, default: false}
         reconcilePendingActions:
           type: boolean
@@ -2050,6 +2054,24 @@ components:
           type: array
           items: {$ref: '#/components/schemas/Control'}
         actionWidth: {type: integer, minimum: 1}
+        iconStatus: {type: string, enum: [ok, disabled, busy, unavailable, skipped]}
+        icons:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            required: [name, confidence, bbox, x, y]
+            additionalProperties: false
+            properties:
+              name: {type: string, maxLength: 96}
+              confidence: {type: number, minimum: 0, maximum: 1, description: Detection confidence only}
+              bbox:
+                type: array
+                minItems: 4
+                maxItems: 4
+                items: {type: number, minimum: 0}
+              x: {type: number, minimum: 0, maximum: 1}
+              y: {type: number, minimum: 0, maximum: 1}
         actionHeight: {type: integer, minimum: 1}
         app: {type: string}
       additionalProperties: false
@@ -2222,6 +2244,7 @@ components:
               status: {type: string, minLength: 1}
               phase: {type: string, minLength: 1}
               message: {type: string}
+              durationMs: {type: integer, minimum: 0, description: Elapsed time for this phase of the conversation.}
             additionalProperties: false
         additionalProperties: false
       - type: object

@@ -122,9 +122,7 @@ export class RunExecution {
       ? resolveChatGuide(this.resources, json<ServicePrincipal>(row.principal), platform, command,
           request.input.guideRef, direct) : undefined;
     const guideRef = guide && { id: guide.id, version: guide.version };
-    // A diagnostic stays on the host, including after a queued run or restart.
-    if (direct?.kind === 'locate' && (!locator || !('createClient' in locator))) throw Error('MODEL_PROFILE_UNAVAILABLE');
-    const popup = direct?.kind === 'handoffText' || direct?.kind === 'locate' ? undefined : direct?.kind;
+    const popup = direct?.kind === 'handoffText' ? undefined : direct?.kind;
     // The source value is transient. Do not persist it as a preview image.
     const handoff = direct?.kind === 'handoffText';
     // A locked screen can interrupt a continuation before the first observation.
@@ -141,7 +139,7 @@ export class RunExecution {
     const assessment = isChat && !direct && !previous?.review && model
       ? new AgentTurn(model, chatDeadline, check) : undefined;
     const intent = assessment && await classifyIntent(command, assessment);
-    const passive = isChat && (direct?.kind === 'locate' || previous?.review ||
+    const passive = isChat && (previous?.review ||
       (!direct && (!intent || intent.observeOnly)));
     let prepared: { view: View; at: number } | undefined;
     if (prepareOnly || (request.kind !== 'step' && device.screen && !passive)) {
@@ -212,8 +210,10 @@ export class RunExecution {
       return decide;
     };
     const decide = model && guarded(model);
+    const displayModel = (entry?: ModelProfile) => entry && ('model' in entry.config &&
+      /^[\w./:-]{1,100}$/.test(entry.config.model) ? entry.config.model : entry.id);
     const locatorOptions = locator && {
-      locator: guarded('createClient' in locator ? locator.createClient(signal) : client(locator, true)),
+      locator: guarded(client(locator, true)),
       locatorFormat: locator.locatorFormat,
     };
     if (request.kind === 'chat') {
@@ -278,6 +278,10 @@ export class RunExecution {
         undefined,
         {
           guidance: guide, intent,
+          plannerName: displayModel(profile), locatorName: displayModel(locator),
+          detail: (phase, name, elapsedMs) => this.results.event(row.id, 'run.progress', {
+            phase, name, status: 'observed', durationMs: Math.round(elapsedMs),
+          }),
           initialView: prepared && performance.now() - prepared.at < 500 ? prepared.view : undefined,
           ...locatorOptions,
         },

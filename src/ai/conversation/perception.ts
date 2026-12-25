@@ -1,5 +1,6 @@
 import { imageFrame, matchNavigation, modelImage, type NavigationAnchor } from '../../perception/image/matching.js';
 import { readScreenText, type ScreenTextRecognizer } from '../../perception/ocr/text.js';
+import { scanIcons } from '../../perception/iconlens.js';
 import {
   anonymousInput, isIconControl, isScreenContainer, pointInView, uniqueSelector, visibleCenter,
   type Control, type Point, type Selector, type StepDevice, type View,
@@ -124,7 +125,7 @@ export async function inspectFrame(
   },
 ) {
   const screenText = new Map<string, { text: string; x: number; y: number }>();
-  const matched = new Map<string, NavigationAnchor & Point & { located?: boolean }>();
+  const matched = new Map<string, Point & { label: string; anchor?: NavigationAnchor['anchor']; located?: boolean; iconLens?: boolean }>();
   let textStatus = captureIssue ?? imageIssue;
   let frame: Buffer | undefined;
   let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;
@@ -173,4 +174,19 @@ export async function inspectFrame(
     }
   }
   return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText, matched, readable };
+}
+
+export async function addIconHints(
+  captured: Awaited<ReturnType<typeof inspectFrame>>, signal: AbortSignal, detect = scanIcons,
+) {
+  const image = captured.ocrImage ?? captured.frame;
+  if (!image) return;
+  const { icons, iconStatus } = await detect(image, signal);
+  let count = 0;
+  for (const { name, confidence, x, y } of icons) {
+    if (confidence < 0.7 || count >= 24) break;
+    if ([...captured.matched.values()].some(p => Math.hypot(p.x - x, p.y - y) < 0.01)) continue;
+    captured.matched.set('i' + ++count, { label: name, ...normalizedCenter({ x, y }), iconLens: true });
+  }
+  return { iconStatus, detected: icons.length, offered: count };
 }

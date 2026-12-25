@@ -7,8 +7,9 @@
   "bin": {
     "omu": "./dist/cli.js"
   },
-  "files": ["dist/", "!dist/skill-examples/", "docs/", "skills/open-mobile-use/", "examples/tasks/", "examples/benchmarks/"],
+  "files": ["dist/", "!dist/skill-examples/", "docs/", "skills/open-mobile-use/", "examples/tasks/", "examples/benchmarks/", "scripts/install-iconlens.mjs", "vendor/iconlens/"],
   "scripts": {
+    "postinstall": "node scripts/install-iconlens.mjs",
     "build": "tsc --noEmitOnError && node scripts/prepare-dist.mjs",
     "test": "npm run build && node --test \"test/**/*.test.mjs\"",
     "eval:prompts": "npm run build && node scripts/prompt-eval.mjs",
@@ -17,7 +18,7 @@
     "omu": "node dist/cli.js",
     "serve": "node dist/cli.js serve",
     "appium": "appium --address 127.0.0.1 --log-level warn",
-    "build:service": "npm run build && node scripts/build-ocr.mjs",
+    "build:service": "npm run build && node scripts/build-ocr.mjs && node scripts/install-iconlens.mjs",
     "package:service": "npm run build:service && npm pack --ignore-scripts",
     "build:desktop": "npm run build:service",
     "package:desktop": "npm run build:desktop && node desktop/build/package-mac.mjs",

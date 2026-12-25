@@ -222,7 +222,12 @@ async function smoke() {
       guidedChat = choice;
       return 'guided-chat';
     },
-    runDetails: (_id, run) => ({ events: [{ name: 'Verify ' + run, status: 'observed' }] }),
+    runDetails: (_id, run) => ({ events: [
+      { name: 'activity', message: 'Transient activity' },
+      { name: '3 icon candidates', phase: 'iconLens', status: 'observed', durationMs: 241 },
+      { name: 'deepseek-flash used the screenshot', phase: 'decision', status: 'observed', durationMs: 1700 },
+      { name: 'Verify ' + run, status: 'observed' },
+    ] }),
   };
   const workbench = Object.fromEntries(Object.entries(replies).map(([name, respond]) => [name, (...args) => {
     calls.push(name);
@@ -487,6 +492,9 @@ async function smoke() {
   assert.ok(!calls.includes('runDetails'));
   await evaluate("$('transcript').querySelector('summary').click()");
   await check("$('transcript').textContent.includes('Verify chat-2')");
+  await check(`$('transcript').querySelector('.event-detail .phase-label')?.textContent === 'IconLens' &&
+    $('transcript').querySelector('.phase-time')?.textContent.includes('241') &&
+    $('transcript').textContent.includes('deepseek-flash') && !$('transcript').textContent.includes('Transient activity')`);
   await evaluate("$('older-turns').click()");
   await check("$('transcript').children.length === 2 && $('older-turns').hidden && !!$('transcript').querySelector('details[open]')");
   await check("$('transcript').textContent.includes('Result unconfirmed') && $('transcript').textContent.includes('Turn incomplete')");
