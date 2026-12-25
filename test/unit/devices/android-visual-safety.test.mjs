@@ -39,6 +39,19 @@ function rejectsProbe(result, code, detail) {
   return assert.rejects(result, { message: code + ': ANDROID_VISUAL_' + detail });
 }
 
+test('Android ignores the last ANR snapshot but still requires a unique, unprotected live window', async () => {
+  const display = 'WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\r\n';
+  const history = 'WINDOW MANAGER LAST ANR (dumpsys window lastanr)\r\n' +
+    windows + '\r\n' + display + '  mCurrentFocus=Window{aaa u0 installer/.Install}\r\n';
+  const live = 'WINDOW MANAGER POLICY STATE (dumpsys window policy)\r\n' + display;
+  assert.equal(await check(history + live + windows), await check());
+  await rejectsProbe(check(history), 'OBSERVATION_INCOMPLETE', 'WINDOW_DUMP_UNAVAILABLE');
+  await rejectsProbe(check(history + live), 'OBSERVATION_INCOMPLETE', 'FOCUS_UNAVAILABLE');
+  await rejectsProbe(check(history + live + windows + '\nmCurrentFocus=Unknown'), 'OBSERVATION_INCOMPLETE', 'FOCUS_AMBIGUOUS');
+  await rejectsProbe(check(history + live + windows.replace('SPLIT_TOUCH', 'SECURE')),
+    'SENSITIVE_OR_BLOCKED_SCREEN', 'WINDOW_SECURE');
+});
+
 test('only matching system status bar and display insets identify an excluded strip', async () => {
   const evidence = [
     '    mStable=[0,102][1080,2310]',

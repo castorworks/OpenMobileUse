@@ -119,10 +119,21 @@ function contentInsets(dump: string, { width, height, rotation }: Display): Cont
   return { statusBarHeight: top, contentBottom: bottom === stableBottom && !transientNavigation ? bottom : undefined };
 }
 
+// Some WindowManager builds prepend the last ANR, including a complete
+// historical display and window list. Only the policy section starts live
+// data again. Never pick a focus from an unbounded or truncated ANR dump.
+function currentWindowReport(dump: string) {
+  const history = /^WINDOW MANAGER LAST ANR \(dumpsys window lastanr\)[ \t]*$/m.exec(dump);
+  if (!history) return dump;
+  const suffix = dump.slice(history.index + history[0].length);
+  const policy = /^WINDOW MANAGER POLICY STATE \(dumpsys window policy\)[ \t]*$/m.exec(suffix);
+  return policy ? dump.slice(0, history.index) + suffix.slice(policy.index) : '';
+}
+
 // Start independent, read-only probes together. Verify them only against
 // the live Appium observation that was read alongside these reports.
 export async function visualWindowProbe(adapter: AndroidAdapter) {
-  const dump = adapter.shell(['dumpsys', 'window'], 4000).catch(() => '');
+  const dump = adapter.shell(['dumpsys', 'window'], 4000).then(currentWindowReport).catch(() => '');
   const [state, windows, editor] = await Promise.all([
     adapter.screen.getLockState(dump).catch(() => undefined),
     dump,
