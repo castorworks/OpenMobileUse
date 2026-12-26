@@ -1,5 +1,5 @@
 import { hasWrittenValue, matchingControls, type Control, type Selector, type View } from '../../execution/step-model.js';
-import { searchBaseline, searchField, searchForm, searchResultMarker, submitButtons } from '../../features/search/verified-search.js';
+import { searchAttemptKey, searchBaseline, searchField, searchForm, searchResultMarker, submitButtons } from '../../features/search/verified-search.js';
 
 type Edit = { before: View; field: Control; selector: Selector; text: string };
 type Unconfirmed = Edit & {
@@ -14,6 +14,9 @@ type Unconfirmed = Edit & {
 const resultKey = (node: Control) => JSON.stringify([node.id, node.role, node.labels]);
 const displays = (node: Control, text: string) =>
   !node.editable && !node.secret && node.labels[0] === text && /Text(?:View)?$/.test(node.role);
+
+export const searchRowKey = (view: View, field: Control) =>
+  JSON.stringify([view.app, view.window, field.role, field.bounds.x, field.bounds.y]);
 
 // A re-render can replace an edit control including its id. Position alone
 // isn't an identity: also require its unique, non-value label in the same window.
@@ -50,13 +53,24 @@ export class InputEvidence {
   private readonly attempts: { app: string; fieldId: string; text: string }[] = [];
   private pending: Unconfirmed[] = [];
 
+  replaceSearch(before: View, field: Control) {
+    // Supersede only the unsubmitted edit on this row, never a submit receipt.
+    const key = searchRowKey(before, field);
+    this.pending = this.pending.filter(edit => !edit.search || edit.submitted ||
+      searchRowKey(edit.before, edit.field) !== key);
+  }
+
   defer({ before, field, selector, text }: Edit, written = false) {
-    // The driver reported INPUT_NOT_VERIFIED. A full readback resolves the
-    // edit even in a search box. Only a real submit can create a submit receipt.
-    if (written) return;
     const search = searchField(before) === field ? searchBaseline(before, field) : undefined;
-    if (this.pending.some(edit => edit.before.app === before.app && edit.text === text &&
-        (edit.field.id === field.id || (edit.search && search)))) return;
+    if (search) {
+      if (!written && this.pending.some(edit => edit.search &&
+          searchRowKey(edit.before, edit.field) === searchRowKey(before, field) &&
+          searchAttemptKey(edit.text) === searchAttemptKey(text))) return;
+      this.replaceSearch(before, field);
+    }
+    if (written) return;
+    if (!search && this.pending.some(edit => edit.before.app === before.app && edit.text === text &&
+        edit.field.id === field.id)) return;
     this.attempts.push({ app: before.app, fieldId: field.id, text });
     const recordSearch = !!search && text.length <= 200 && searchForm(before)?.field === field;
     const alreadyVisible = before.controls.some(c => displays(c, text));
@@ -69,7 +83,7 @@ export class InputEvidence {
   attempted(app: string, field: Control, text: string) {
     // A refreshed query control may have a new resource id. Do not issue
     // the same write again to the same search row while awaiting its effect.
-    if (this.pending.some(edit => edit.search && edit.before.app === app && edit.text === text &&
+    if (this.pending.some(edit => edit.search && edit.before.app === app && searchAttemptKey(edit.text) === searchAttemptKey(text) &&
         edit.field.role === field.role && edit.field.bounds.x === field.bounds.x &&
         edit.field.bounds.y === field.bounds.y)) return true;
     return this.attempts.some(previous => previous.app === app && previous.text === text &&
@@ -89,14 +103,16 @@ export class InputEvidence {
       (!edit.submitted && replacementValue(edit, view)));
   }
 
-  selected(view: View, node: Control) {
+  selected(view: View, node: Control, ocrQuery?: string) {
     if (node.editable || !this.pending.length) return;
     const field = searchField(view);
     const buttons = field && submitButtons(view, field);
     let deferSubmit = false;
     for (const edit of this.pending) {
       if (edit.before.app !== view.app || !edit.text.trim()) continue;
-      if (edit.search && field?.value === edit.text && buttons?.length === 1 && buttons[0] === node) {
+      if (edit.search && field && (field.value === edit.text || ocrQuery === edit.text) &&
+          buttons?.length === 1 && buttons[0] === node) {
+        edit.search.bounds = { ...field.bounds };
         for (const label of searchBaseline(view, field).previous) edit.search.previous.add(label);
         edit.submitted = true;
         deferSubmit ||= edit.recordSearch;
@@ -148,7 +164,8 @@ export class InputEvidence {
   }
 
   // A pending edit in another app must not hide the active form's guard.
-  pendingSearchFor(app: string) {
-    return this.pending.find(edit => edit.search && edit.before.app === app);
+  pendingSearchFor(app: string, query?: string) {
+    return this.pending.find(edit => edit.search && edit.before.app === app &&
+      (query === undefined || edit.text === query));
   }
 }

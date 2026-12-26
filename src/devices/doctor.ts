@@ -21,7 +21,7 @@ export function openDevice(
 export function diagnose(error: unknown) {
   const msg = String((error as Error)?.message || '');
   const code = reason(error);
-  if (['SENSITIVE_OR_BLOCKED_SCREEN', 'DEVICE_AUTH_REQUIRED', 'DEVICE_LOCKED'].includes(code) ||
+  if (['SENSITIVE_OR_BLOCKED_SCREEN', 'DEVICE_AUTH_REQUIRED', 'DEVICE_LOCKED', 'LOCK_STATE_UNAVAILABLE'].includes(code) ||
       isTransientObservation(code)) return code;
   if (/^APPIUM_[A-Z_]+$/.test(msg)) return msg;
   if (/DEVICE_BUSY/.test(msg)) return 'DEVICE_BUSY';

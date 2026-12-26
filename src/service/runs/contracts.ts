@@ -4,18 +4,11 @@ import type { Checkpoint } from '../../ai/conversation/continuation.js';
 import type { ConversationGuide } from '../../ai/conversation/context.js';
 import type { DemonstrationStep } from '../../automation/recording/step.js';
 import type { Platform } from '../../devices/types.js';
-import type { RunData, RunKind, RunRow, TerminalStatus } from '../../storage/run-store.js';
+import type { RunData, RunRow, TerminalStatus } from '../../storage/run-store.js';
+import type { RunRequest } from '../../shared/runs.js';
+export type { RunRequest };
 import type { NativeDriverOptions, ServiceDevice, ServiceDrivers } from '../devices/drivers.js';
 
-export type RunRequest = {
-  deviceId: string;
-  kind: RunKind;
-  input: Record<string, unknown>;
-  onBusy?: 'reject' | 'queue';
-  startWithinMs?: number;
-  timeoutMs?: number;
-  preview?: boolean;
-};
 export type ServicePrincipal = { subject: string; tokenId?: string };
 export type GuideRef = Pick<ConversationGuide, 'id' | 'version'>;
 type ConversationLink = {

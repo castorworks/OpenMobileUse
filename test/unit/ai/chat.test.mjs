@@ -16,6 +16,57 @@ const lateReply = JSON.stringify({
   ],
 });
 
+test('usage is reported once per successful HTTP response before validating the model decision', async () => {
+  const receipts = [];
+  const model = 'provider/model-v1';
+  const usage = { prompt_tokens: 35, completion_tokens: 7, prompt_cache_hit_tokens: 10,
+    prompt_cache_miss_tokens: 25, prompt_tokens_details: { cached_tokens: 10 },
+    completion_tokens_details: { reasoning_tokens: 3 }, private: 'not a counter' };
+  const message = { role: 'assistant', content: 'answer', reasoning_content: 'private' };
+  const samples = [
+    { model, usage, choices: [{ finish_reason: 'length', message }] },
+    { model, usage: { prompt_tokens: 8, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 5 } },
+      choices: [{ finish_reason: 'stop', message: { ...message, refusal: 'unavailable' } }] },
+    { model, usage: { prompt_tokens: 1, completion_tokens: 0 }, choices: [{ finish_reason: 'content_filter' }] },
+    { usage: { prompt_tokens: 0, completion_tokens: 0 }, choices: [{ finish_reason: 'stop', message }] },
+  ];
+  const decide = chatClient({ ...config, requestTimeoutMs: 2000 }, async () => Response.json(samples.shift()),
+    undefined, undefined, true, receipt => receipts.push(receipt));
+  const call = () => decide([{ role: 'user', content: 'private' }], [], Date.now() + 5000, () => {});
+  await assert.rejects(call(), /MODEL_REPLY_TRUNCATED/);
+  await assert.rejects(call(), /MODEL_REFUSED/);
+  await assert.rejects(call(), /MODEL_CONTENT_FILTERED/);
+  assert.equal((await call()).content, 'answer');
+  assert.deepEqual(receipts, [
+    { model, promptTokens: 35, completionTokens: 7, cachedTokens: 10, cacheMissTokens: 25 },
+    { model, promptTokens: 8, completionTokens: 0, cachedTokens: 5 },
+    { model, promptTokens: 1, completionTokens: 0 },
+    { promptTokens: 0, completionTokens: 0 },
+  ]);
+});
+
+test('usage never guesses counters, copies credentials or counts a failed HTTP attempt', async () => {
+  const receipts = [];
+  const ok = { prompt_tokens: 12, completion_tokens: 3 };
+  const key = 'mock-secret';
+  const samples = [undefined, { total_tokens: 15 }, { ...ok, prompt_tokens: '12' },
+    { ...ok, completion_tokens: -2 }, { ...ok, prompt_tokens: 4.2 }, { ...ok, completion_tokens: 2 ** 54 },
+    { ...ok, prompt_cache_hit_tokens: -2, prompt_cache_miss_tokens: '3', prompt_tokens_details: { cached_tokens: null } }];
+  let first = true;
+  const decide = chatClient({ ...config, key, maxRetries: 0, requestTimeoutMs: 2000 }, async () => {
+    if (first) {
+      first = false;
+      return Response.json({ usage: ok }, { status: 400 });
+    }
+    return Response.json({ ...JSON.parse(lateReply), model: key, usage: samples.shift() });
+  }, undefined, undefined, false, receipt => receipts.push(receipt));
+  const call = () => decide([], [], Date.now() + 5000, () => {});
+  await assert.rejects(call(), /MODEL_HTTP_400/);
+  const count = samples.length;
+  for (let i = 0; i < count; i++) await call();
+  assert.deepEqual(receipts, [{ promptTokens: 12, completionTokens: 3 }]);
+});
+
 test('a 1M context keeps long history and reserves output without sending host settings to the provider', async () => {
   const options = modelConfig({ ...config, contextTokens: 1_000_000 });
   const decide = chatClient(options, async (_url, { body }) => {
@@ -67,6 +118,20 @@ test('image and tool costs are reserved before selecting history, independent of
   assert.equal(history.length, 0);
   assert.equal(messages.at(-1).content[1].image_url.url, image.url);
   assert.throws(() => messagesFor('run', [], screen, tools, limit - 1, image), /CONTEXT_BUDGET/);
+});
+
+test('an adaptive read timeout can recover on retry and resets at the next decision', async () => {
+  const history = [];
+  let calls = 0;
+  const decide = chatClient({ ...config, requestTimeoutMs: (_bytes, _tokens, retry) => {
+    history.push(retry);
+    return retry ? 1000 : 25;
+  } }, async (_url, { signal }) => {
+    if (++calls === 1) await sleep(500, undefined, { signal });
+    return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: 'done' } }] });
+  }, undefined, undefined, true);
+  for (let i = 0; i < 2; i++) assert.equal((await decide([], [], Date.now() + 3000, () => {})).content, 'done');
+  assert.deepEqual(history, [false, true, false]);
 });
 
 test('a stalled response body times out and retries with increasing backoff', async () => {

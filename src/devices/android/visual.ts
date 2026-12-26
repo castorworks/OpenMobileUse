@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { observationFailure, observationSignal } from '../../execution/observation.js';
-import { screenshotSize, visualView } from '../../perception/capture.js';
+import { observationFailure, observationSignal, reportObservationCheck } from '../../execution/observation.js';
+import { screenshotSize, verifiedAndroidVisualView } from '../../perception/capture.js';
 import { xmlControls } from '../../perception/layout/native.js';
 import { AppiumError, observed, request } from '../appium/protocol.js';
 import type { View } from '../types.js';
@@ -17,7 +17,19 @@ function missingHierarchy(error: unknown) {
     /root AccessibilityNodeInfo|root node (?:is|was) null|cannot get (?:the )?root node/i.test(error.message);
 }
 
-type HierarchyFailure = 'missing-root' | 'empty-controls';
+type HierarchyFailure = 'missing-root' | 'empty-controls' | 'source-timeout';
+
+// The service deduplicates diagnostics by name. Distinguish a stalled
+// hierarchy from a blocked screenshot or post-capture foreground check.
+async function readPhase<T>(read: Promise<T>, phase: 'WINDOW' | 'SOURCE' | 'SCREENSHOT' | 'VERIFY') {
+  try {
+    return await observed(read);
+  } catch (error) {
+    if (!observationSignal()?.aborted && error instanceof Error && error.message === 'OBSERVATION_TIMEOUT')
+      reportObservationCheck('OBSERVATION_TIMEOUT', 'ANDROID_' + phase + '_TIMEOUT');
+    throw error;
+  }
+}
 
 async function nativeView(url: string, view: View): Promise<View | HierarchyFailure | undefined> {
   // A truncated reply often clears on the next read. Keep a short recovery
@@ -26,7 +38,7 @@ async function nativeView(url: string, view: View): Promise<View | HierarchyFail
   let onlyEmpty = true;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      const layout = await observed(request<string>(url + '/source', 'GET'));
+      const layout = await readPhase(request<string>(url + '/source', 'GET'), 'SOURCE');
       if (typeof layout !== 'string' || !layout.trim()) throw Error('LAYOUT_UNAVAILABLE');
       const controls = xmlControls('android', layout, view.app, view.width, view.height);
       if (controls.length) return { ...view, layout, controls };
@@ -34,6 +46,8 @@ async function nativeView(url: string, view: View): Promise<View | HierarchyFail
       observationSignal()?.throwIfAborted();
       if (!missingHierarchy(error)) throw error;
       if (error instanceof AppiumError) return 'missing-root';
+      if (error instanceof Error && error.message === 'OBSERVATION_TIMEOUT' && performance.now() - start >= 500)
+        return 'source-timeout';
       onlyEmpty = false;
     }
     if (performance.now() - start >= 500 || attempt === 3) break;
@@ -95,7 +109,7 @@ function shareFailure(prior: Failure, window: string, now: number) {
 // Share the cooldown across runs on one phone. A fresh observation always
 // checks the active window and takes a new screenshot, including on rebind.
 export class AndroidHierarchy {
-  constructor(private readonly localFrame?: (id: string, view: View) => Promise<Buffer | undefined>) {}
+  constructor(private readonly localFrame?: (id: string, view: View, sourceTimedOut: boolean) => Promise<Buffer | undefined>) {}
 
   private readonly failures = new Map<string, Failure>();
 
@@ -109,23 +123,26 @@ export class AndroidHierarchy {
     }
   }
 
-  async read(adapter: AndroidAdapter, describe: () => Promise<View>, verify: (view: View) => Promise<void>) {
+  async read(adapter: AndroidAdapter, describe: () => Promise<View>, verify: (view: View, localIdentity?: string) => Promise<void>) {
     const { id, url } = adapter.session;
     const prior = this.failures.get(id);
     const [view, probe] = await Promise.all([
-      describe(), prior && performance.now() < prior.retryAt ? visualWindowProbe(adapter) : undefined,
+      readPhase(describe(), 'WINDOW'), prior && performance.now() < prior.retryAt ? visualWindowProbe(adapter) : undefined,
     ]);
     const { app, window } = view;
     const now = performance.now();
     const sameActivity = prior?.app === app && prior.window === window;
-    const reuse = prior?.app === app && now < prior.retryAt && (sameActivity || shareFailure(prior, window, now));
+    // A slow /source can still block the session after an in-app transition.
+    // Only the verified bridge can provide a fresh window identity here.
+    const bridge = prior?.confirmed && prior.cause === 'source-timeout' && adapter.usingBridge && !!view.windowIdentity;
+    const reuse = prior?.app === app && now < prior.retryAt && (sameActivity || bridge || shareFailure(prior, window, now));
     let failure: Failure;
     if (!reuse) {
       clearTimeout(prior?.expiry);
       this.failures.delete(id);
       const native = await nativeView(url, view);
       if (typeof native === 'object') {
-        await verify(view);
+        await readPhase(verify(view), 'VERIFY');
         return native;
       }
       // Empty controls are weaker evidence than a missing root. Only share
@@ -135,26 +152,38 @@ export class AndroidHierarchy {
         (native === 'empty-controls' && (page === 'launcher' || page === 'search')));
       const appUntil = shareable ? performance.now() + 60_000 : 0;
       const expiry = setTimeout(() => this.failures.delete(id), 75_000).unref();
-      failure = { app, window, cause: native, retryAt: appUntil || performance.now() + 30_000, appUntil, expiry, confirmed: false,
+      // A real timeout blocks UiAutomator2's queue beyond the request
+      // deadline. Don't spend a second 20s probe on the same short task.
+      const retryDelay = native === 'source-timeout' && this.localFrame ? 65_000 : 30_000;
+      failure = { app, window, cause: native, retryAt: appUntil || performance.now() + retryDelay, appUntil, expiry, confirmed: false,
         sample: sameActivity ? prior?.sample : undefined };
       this.failures.set(id, failure);
     } else {
       failure = prior;
       // A transient activity can disappear during screenshot capture. Drop
       // its predecessor's pixels without losing an already verified failure.
-      if (!sameActivity) failure.sample = undefined;
+      if (!sameActivity) {
+        failure.sample = undefined;
+        // A new activity can have a working native hierarchy. Keep the
+        // longer cooldown only on the activity which actually timed out.
+        if (failure.cause === 'source-timeout') failure.retryAt = Math.min(failure.retryAt, now + 30_000);
+      }
     }
     // The source request may have taken ten seconds. Discard any earlier
     // probe and verify the device again immediately before the screenshot.
     const before = reuse && probe ? probe(app, window, view) : await checkVisualWindow(adapter, app, window, view);
-    const local = this.localFrame && await this.localFrame(id, { ...view, windowIdentity: before.identity })
-      .catch(() => undefined);
+    if (view.windowIdentity && view.windowIdentity !== before.identity)
+      throw Error('STALE_OBSERVATION: ANDROID_VISUAL_WINDOW_CHANGED');
+    const local = this.localFrame && await this.localFrame(id, { ...view, windowIdentity: before.identity },
+      failure.cause === 'source-timeout').catch(() => undefined);
     observationSignal()?.throwIfAborted();
-    const image = local ?? await adapter.session.screenshot();
+    const image = local ?? await readPhase(adapter.session.screenshot(), 'SCREENSHOT');
     // A blank frame can arrive before the post-capture protection check.
     // Finish the probes together and give a confirmed block priority.
     const [safety, foreground, pixels] = await Promise.allSettled([
-      checkVisualWindow(adapter, app, window, view), verify(view), sample(image, view),
+      checkVisualWindow(adapter, app, window, view),
+      readPhase(verify(view, local && failure.cause === 'source-timeout' ? before.identity : undefined), 'VERIFY'),
+      sample(image, view),
     ]);
     if (safety.status === 'rejected') throw safety.reason;
     if (foreground.status === 'rejected') throw foreground.reason;
@@ -181,6 +210,6 @@ export class AndroidHierarchy {
       verified.visualMotion = stable.motion;
       if (priorSample && !priorSample.motion) motionSources.set(verified, priorSample.fingerprint);
     }
-    return visualView(verified, stable.fingerprint, image);
+    return verifiedAndroidVisualView(verified, stable.fingerprint, image);
   }
 }

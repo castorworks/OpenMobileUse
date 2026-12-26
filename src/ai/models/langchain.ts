@@ -4,7 +4,7 @@ import {
 import { Runnable, raceWithSignal, type RunnableConfig } from '@langchain/core/runnables';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { completionsTransport, type Endpoint, type RequestTimeout } from './transport.js';
-import type { Message, Reply, Tool } from '../loop/protocol.js';
+import type { Message, ModelUsage, Reply, Tool } from '../loop/protocol.js';
 
 function toChatMessage(input: Message): BaseMessage {
   switch (input.role) {
@@ -56,11 +56,41 @@ function wireMessage(message: BaseMessage) {
 }
 
 export type LangChainConfig = { langChain: BaseChatModel; contextTokens?: number; keyEnv?: string };
+type UsageListener = (usage: ModelUsage) => void;
+type ProviderUsage = {
+  prompt_tokens?: unknown;
+  completion_tokens?: unknown;
+  prompt_cache_hit_tokens?: unknown;
+  prompt_cache_miss_tokens?: unknown;
+  prompt_tokens_details?: { cached_tokens?: unknown };
+};
 export type Completion = {
   model?: unknown;
+  usage?: ProviderUsage;
   error?: unknown;
   choices?: { finish_reason?: string; message?: Partial<Reply> & { refusal?: unknown } }[];
 };
+
+function tokenCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+// Charge a response once, before validating its stop reason or tool calls.
+// Construct the receipt explicitly so neither provider metadata nor message
+// content reaches the usage observer.
+function reportUsage(listener: UsageListener, usage: ProviderUsage, model: unknown, secret?: string) {
+  const { prompt_tokens: promptTokens, completion_tokens: completionTokens,
+    prompt_cache_miss_tokens: cacheMissTokens } = usage;
+  if (!tokenCount(promptTokens) || !tokenCount(completionTokens)) return;
+  const cachedTokens = tokenCount(usage.prompt_cache_hit_tokens)
+    ? usage.prompt_cache_hit_tokens : usage.prompt_tokens_details?.cached_tokens;
+  const receipt: ModelUsage = { promptTokens, completionTokens };
+  if (tokenCount(cachedTokens)) receipt.cachedTokens = cachedTokens;
+  if (tokenCount(cacheMissTokens)) receipt.cacheMissTokens = cacheMissTokens;
+  if (typeof model === 'string' && /^[a-zA-Z0-9._:/-]{1,160}$/.test(model) &&
+      !/^sk[-_]/i.test(model) && !(secret && model.includes(secret))) receipt.model = model;
+  listener(receipt);
+}
 
 type CallOptions = RunnableConfig & {
   tools?: Tool[];
@@ -105,6 +135,7 @@ class ChatCompletions extends Runnable<BaseMessage[], Completion, CallOptions> {
 // a profile by ID but cannot supply model code or callbacks.
 async function nativeCompletion(
   model: BaseChatModel, messages: Message[], options: CallOptions, requestTimeout?: RequestTimeout,
+  onUsage?: UsageListener,
 ): Promise<Completion> {
   // BaseChatModel automatically enables these even with callbacks: [].
   if (['LANGSMITH_TRACING_V2', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_TRACING',
@@ -138,6 +169,12 @@ async function nativeCompletion(
   }
   if (!AIMessage.isInstance(reply)) throw Error('MODEL_PROVIDER_ERROR');
   const { finish_reason, stop_reason, model_name } = reply.response_metadata;
+  const usage = reply.usage_metadata;
+  if (onUsage && usage) reportUsage(onUsage, {
+    prompt_tokens: usage.input_tokens,
+    completion_tokens: usage.output_tokens,
+    prompt_cache_hit_tokens: usage.input_token_details?.cache_read,
+  }, model_name);
   if (finish_reason === 'length' || stop_reason === 'max_tokens')
     return { choices: [{ finish_reason: 'length' }] };
   if (finish_reason === 'content_filter') throw Error('MODEL_CONTENT_FILTERED');
@@ -169,13 +206,16 @@ type Inference = (messages: Message[], options: CallOptions) => Promise<Completi
 
 export function bindChatModel(
   config: Endpoint | (LangChainConfig & { requestTimeoutMs?: RequestTimeout }), transport: typeof fetch,
+  onUsage?: UsageListener,
 ): Inference {
   if ('langChain' in config)
-    return (messages, options) => nativeCompletion(config.langChain, messages, options, config.requestTimeoutMs);
+    return (messages, options) => nativeCompletion(config.langChain, messages, options, config.requestTimeoutMs, onUsage);
   const model = new ChatCompletions(config.model, completionsTransport(config, transport));
-  return (messages, options) => {
+  return async (messages, options) => {
     const { tools, ...call } = options;
     const bound = tools ? model.bindTools(tools) : model;
-    return bound.invoke(messages.map(toChatMessage), call);
+    const result = await bound.invoke(messages.map(toChatMessage), call);
+    if (onUsage && result?.usage) reportUsage(onUsage, result.usage, result.model, config.key);
+    return result;
   };
 }

@@ -51,7 +51,9 @@ export class HarmonyScreenProbe {
   // A system overlay may temporarily hide the lock screen's native controls.
   async isLocked() {
     const flags = await this.lockFlags();
-    return flags.device === 'true' || flags.screen === 'true';
+    if (flags.device === 'true' || flags.screen === 'true') return true;
+    if (flags.device === 'false' && flags.screen === 'false') return false;
+    throw Error('LOCK_STATE_UNAVAILABLE');
   }
 
   async getLockState(): Promise<ScreenState> {

@@ -1,4 +1,6 @@
 import { DesktopEmulator } from '../setup/emulator.mjs';
+import { randomUUID } from 'node:crypto';
+import { prepareReplay } from '../../../dist/automation/recording/replay.js';
 import { nativeText } from '../i18n.mjs';
 import { Preferences } from '../preferences/preferences.mjs';
 import { WorkbenchConnection } from './connection.mjs';
@@ -34,10 +36,15 @@ function guideHeaders(id, version) {
 export { errorCode };
 
 export class Workbench {
+  #review;
+
   constructor(emit, options = {}) {
     this.emit = emit;
     this.preferences = options.preferences || new Preferences(options.secure, options.systemLanguage);
-    this.service = new WorkbenchConnection(emit, this.preferences, options, () => this.runs.reset());
+    this.service = new WorkbenchConnection(emit, this.preferences, options, () => {
+      this.#review = undefined;
+      this.runs.reset();
+    });
     this.runs = new RunTracker(emit, this.service);
     this.live = new LivePreview(emit);
     this.targets = new SkillTargets();
@@ -200,6 +207,65 @@ export class Workbench {
   async importGuide(handle) { return { markdown: await readGuide(handle) }; }
   exportGuide({ markdown }) { return parseGuide(markdown).markdown; }
 
+  async exportRecording(deviceId, chatId, revision) {
+    if (!uuid.test(deviceId) || !uuid.test(chatId) || !revision) throw Error('INVALID_RECORDING');
+    const { api, signal } = this.context();
+    const { platform, steps } = await api.json(conversationPath(chatId) + '/recording', { signal });
+    if (await this.conversationTag(api, signal, chatId, deviceId) !== revision) throw Error('PRECONDITION_FAILED');
+    if (!Array.isArray(steps) || !steps.length || !['android', 'ios', 'harmony'].includes(platform))
+      throw Error('INVALID_RECORDING');
+    return JSON.stringify({ schemaVersion: 1, platform, steps }, null, 2) + '\n';
+  }
+
+  // Opening a file is local. Retain the exact document in the main process
+  // so the renderer cannot substitute new steps after the review.
+  async reviewRecording(handle, deviceId, platform) {
+    this.#review = undefined;
+    if (!uuid.test(deviceId)) throw Error('INVALID_RECORDING');
+    const { api, signal } = this.context();
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > 8 * 1024 * 1024) throw Error('INVALID_RECORDING');
+    let recording;
+    try { recording = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await handle.readFile())); }
+    catch { throw Error('INVALID_RECORDING'); }
+    await prepareReplay(recording, platform);
+    signal.throwIfAborted();
+    const ticket = randomUUID();
+    this.#review = { ticket, recording, deviceId, api, version: this.service.disconnectVersion };
+    return { ticket, count: recording.steps.length, source: JSON.stringify(recording, null, 2) };
+  }
+
+  discardReplay(ticket) {
+    if (this.#review?.ticket === ticket) this.#review = undefined;
+  }
+
+  async confirmReplay(ticket, deviceId) {
+    const { api, signal } = this.context();
+    const review = this.#review;
+    if (!review || ticket !== review.ticket) throw Error('REPLAY_REVIEW_EXPIRED');
+    this.#review = undefined;
+    const current = () => review.deviceId === deviceId && review.api === this.context().api &&
+      review.version === this.service.disconnectVersion && !signal.aborted;
+    if (!current()) throw Error('REPLAY_REVIEW_EXPIRED');
+    const device = await api.json(devicePath(deviceId), { signal });
+    if (!current() || device.id !== deviceId || device.platform !== review.recording.platform)
+      throw Error('REPLAY_REVIEW_EXPIRED');
+    if (device.state !== 'available') throw Error('DEVICE_UNAVAILABLE');
+    if (device.busy) throw Error('DEVICE_BUSY');
+    if (device.needsReview) throw Error('PENDING_ACTION_REVIEW_REQUIRED');
+    // Submit once. Never retain the recording in the retry cache or resubmit
+    // it in response to a lost acknowledgement.
+    const run = await api.submitRun({ deviceId, kind: 'replay', input: { recording: review.recording }, onBusy: 'reject' },
+      { signal, idempotencyKey: ticket }).catch(error => {
+      if (['API_TIMEOUT', 'API_UNREACHABLE'].includes(errorCode(error))) throw Error('REPLAY_SUBMISSION_UNCONFIRMED');
+      throw error;
+    });
+    signal.throwIfAborted();
+    if (run.deviceId !== deviceId || run.kind !== 'replay' || !uuid.test(run.id)) throw Error('API_INVALID_RESPONSE');
+    this.watch(api, signal, run);
+    return run.id;
+  }
+
   submit(api, signal, body) { return this.runs.submit(api, signal, body); }
   invoke(api, signal, body) { return this.runs.invoke(api, signal, body); }
   image(api, signal, run, artifact) { return readImage(api, signal, run, artifact); }
@@ -330,6 +396,7 @@ export class Workbench {
   }
 
   async shutdown() {
+    this.#review = undefined;
     this.targets.close();
     this.service.shutdown();
     const observers = Array.from(this.watchers.values(), (run) => run.done);

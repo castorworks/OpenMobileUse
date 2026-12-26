@@ -83,6 +83,24 @@ class OfflineModel extends BaseChatModel {
   }
 }
 
+test('native model usage counts reported tokens on successful and truncated decisions', async () => {
+  const usage_metadata = { input_tokens: 31, output_tokens: 7, total_tokens: 38,
+    input_token_details: { cache_read: 15, cache_creation: 4 } };
+  const model = new OfflineModel(
+    new AIMessage({ content: 'private', usage_metadata, response_metadata: { model_name: 'offline-test' } }),
+    new AIMessage({ content: '', usage_metadata, response_metadata: { finish_reason: 'length' } }),
+  );
+  const receipts = [];
+  const decide = chatClient({ langChain: model }, undefined, undefined, undefined, true, usage => receipts.push(usage));
+  const call = () => decide([{ role: 'user', content: 'message' }], [], Date.now() + 5000, () => {});
+  await call();
+  await assert.rejects(call(), /MODEL_REPLY_TRUNCATED/);
+  assert.deepEqual(receipts, [
+    { promptTokens: 31, completionTokens: 7, cachedTokens: 15, model: 'offline-test' },
+    { promptTokens: 31, completionTokens: 7, cachedTokens: 15 },
+  ]);
+});
+
 test('a native chat model receives fresh bindings and linked messages while AgentTurn rejects stale actions', async () => {
   const model = new OfflineModel(
     new AIMessage({ content: '', tool_calls: [{ id: 'a', name: 'wait', args: { observationId: 't1' } }] }),

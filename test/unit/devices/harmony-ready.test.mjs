@@ -61,7 +61,7 @@ test('Harmony distinguishes a swipe lock from authentication, even if a system o
   assert.equal(await phone.isLocked(), false);
   phone.shell = async () => { throw Error('unavailable'); };
   assert.deepEqual(await phone.screen.getLockState(), { power: 'unknown', lock: 'unknown' });
-  assert.equal(await phone.isLocked(), false);
+  await assert.rejects(phone.isLocked(), /LOCK_STATE_UNAVAILABLE/);
 });
 
 test('Harmony rechecks the power toggle and journals one verified lock gesture', async () => {

@@ -26,6 +26,8 @@ export interface Control {
   focused: boolean;
   editable: boolean;
   secret: boolean;
+  // Native evidence that this editor is rendering a placeholder, not input.
+  showingHint?: boolean;
   navigation?: boolean;
   checked?: boolean;
   value?: string;
@@ -99,12 +101,12 @@ export interface StepDevice {
   // previews, diagnostics and observation-bound manual steps never do.
   resumeScreen?(): Promise<View>;
   isLocked?(): Promise<boolean>;
-  listApps?(): Promise<InstalledApp[]>;
+  listApps?(options?: { includeNames?: boolean }): Promise<InstalledApp[]>;
   snapshot(): Promise<View>;
   screenshot(): Promise<Buffer>;
   perform(step: Step, view: View, node?: Control, signal?: AbortSignal, verify?: () => Promise<boolean>):
     Promise<void | CommentCloseProof>;
-  back(): Promise<void>;
+  back(signal?: AbortSignal): Promise<void>;
   goHome?(signal?: AbortSignal): Promise<string>;
   dismissKeyboard?(signal?: AbortSignal): Promise<void>;
   launch(step: LaunchStep, guard?: (targetApp: string) => void, signal?: AbortSignal): Promise<string>;

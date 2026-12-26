@@ -69,6 +69,62 @@ function namedTask(goal, visual = false) {
   }, 'android');
 }
 
+test('a required timeout cannot be skipped by jumping to the destination or finding the expected missing control', async () => {
+  const probe = { name: 'probe', app, step: { action: 'waitFor', id: 'optional', timeoutMs: 100 } };
+  const open = { name: 'open', app, step: { action: 'tap', id: 'open' } };
+  const absent = { name: 'absent', app, target: { id: 'optional' }, state: 'hidden',
+    afterAction: 'probe', afterOutcome: 'WAIT_TIMEOUT' };
+  const task = { schemaVersion: 1, id: 'test.timeout', apps: [app], goal: 'Probe once then recover',
+    actions: [probe, open], checkpoints: [absent, { name: 'done', app, afterAction: 'open', target: { id: 'done' } }] };
+  for (const patch of [{ afterAction: 'open' }, { afterOutcome: 'ERROR' }, { state: 'visible' }, { target: { id: 'x' } }])
+    await assert.rejects(parseTask({ ...task, checkpoints: [{ ...absent, ...patch }] }, 'android'), /INVALID_CHECKPOINT/);
+  const plan = await parseTask(task, 'android');
+  for (const found of [true, false]) {
+    const make = id => ({ id, role: 'Button', labels: [id], secret: false, enabled: true,
+      bounds: { x: 2, y: 2, width: 44, height: 15 } });
+    let taps = 0;
+    const device = { async snapshot() {
+      return { app, window: 'main', width: 100, height: 80, rotation: 0,
+        controls: [make(taps ? 'done' : 'open'), ...(found ? [make('optional')] : [])] };
+    }, async perform() { taps++; } };
+    const { decide, requests } = provider([['act', { action: 'open' }]], [['act', { action: 'probe' }]],
+      [['act', { action: 'open' }]]);
+    const result = await runTask(device, 'android:mock', plan, decide, false, AbortSignal.timeout(4000));
+    assert.deepEqual(current(requests[0]).actions, ['probe']);
+    assert.equal(result.actions[0].outcome, 'INVALID_ARGUMENTS');
+    assert.equal(taps, found ? 0 : 1);
+    if (found) assert.equal(result.reason, 'UNEXPECTED_WAIT_RESULT');
+    else {
+      assert.equal(result.status, 'succeeded', result.reason);
+      assert.equal(result.evidence[0].afterOutcome, 'WAIT_TIMEOUT');
+      assert.equal(result.actions[1].outcome, 'WAIT_TIMEOUT');
+      assert.equal(current(requests[2]).lastOutcome, 'WAIT_TIMEOUT');
+    }
+  }
+});
+
+test('adjacent checks share two independent reads only if every target is present in both', async () => {
+  for (const delayed of [false, true]) {
+    const phone = fixture();
+    const task = await namedTask('Check both fields');
+    task.checks.push({ ...task.checks[0], name: 'second', selector: { id: 'another' } });
+    const snapshot = phone.device.snapshot;
+    phone.device.snapshot = async () => {
+      const view = await snapshot();
+      if (phone.writes.length && (!delayed || phone.confirmations() > 1))
+        view.controls.push({ ...view.controls[0], id: 'another' });
+      return view;
+    };
+    const { decide } = provider([['act', { action: 'select' }]]);
+    const result = await runTask(phone.device, 'android:test', task, decide, false, signal);
+    assert.equal(result.status, 'succeeded', result.reason);
+    assert.deepEqual(result.evidence.map(item => item.name), ['confirmed', 'second']);
+    assert.equal(phone.confirmations(), delayed ? 4 : 2);
+    assert.equal(phone.writes.length, 1);
+    assert.equal(result.modelCalls, 1);
+  }
+});
+
 test('a transient visual failure on the final task check retries the read without a second model call or write', async t => {
   const { device, writes } = fixture();
   const task = await namedTask('Select item');
@@ -166,6 +222,44 @@ test('only the latest requested crop enables a visual tap and the host maps its 
   assert.deepEqual(phone.writes, [{ kind: 'tap', point: {
     x: (20 + 0.25 * 79) / 199, y: (10 + 0.75 * 39) / 119,
   } }]);
+});
+
+test('a visual tap rechecks local pixels before dispatch even when the native tree stays unchanged', async () => {
+  const task = await namedTask('Select the marked item', true);
+  const phone = fixture();
+  const colors = ['orange', 'blue'];
+  phone.device.screenshot = () => sharp({
+    create: { width: 100, height: 60, channels: 3, background: colors.shift() },
+  }).png().toBuffer();
+  const { requests, decide } = provider(
+    [['request_view', { action: 'select' }]], [['tap_visual', { action: 'select', x: 0.4, y: 0.5 }]], [['stop_task']],
+  );
+  const result = await runTask(phone.device, 'android:test', task, decide, true, signal);
+  assert.deepEqual(colors, []);
+  assert.equal(result.actions[1].outcome, 'STALE_OBSERVATION');
+  assert.equal(schema(requests[2], 'tap_visual'), undefined);
+  assert.doesNotMatch(JSON.stringify(requests[2]), /image_url/);
+  assert.deepEqual(phone.writes, []);
+});
+
+test('a transition completed during a repeated wait is verified before deciding that progress stalled', async () => {
+  const task = await namedTask('Select item');
+  task.limits.turns = 3;
+  const phone = fixture();
+  const snapshot = phone.device.snapshot;
+  const before = await snapshot();
+  let switched = false;
+  phone.device.snapshot = async () => switched ? snapshot() : before;
+  const { decide, requests } = provider([['act', { action: 'select' }]], [['wait']], [['wait']]);
+  const result = await runTask(phone.device, 'android:test', task, async (...args) => {
+    const reply = await decide(...args);
+    if (requests.length === 3) setTimeout(() => { switched = true; }, 50);
+    return reply;
+  }, false, signal);
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(phone.writes.length, 1);
+  assert.equal(phone.confirmations(), 2);
+  assert.equal(result.modelCalls, 3);
 });
 
 test('on a changed observation the crop is withdrawn and finish cannot bypass the missing checkpoint', async () => {

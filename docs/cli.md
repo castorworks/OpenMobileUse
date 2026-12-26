@@ -21,9 +21,22 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0, 1 or 2 (default). Each safe follow-up has its own time and model budget. Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
+Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0, 1 or 2 (default). `--max-model-calls` limits all attempts across automatic continuations, including classification, planning, location, review and retries. It defaults to 256. Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
+
+Use `chat --mode observe` for the current screen and `--mode read` for navigation without editing or recognized writes. For text entry, use `--mode operate` and exclude external effects as needed with `--forbid-effects send,publish,submit,delete,order,pay,transfer`. These options only narrow permissions. Check the phone after `ACTION_NOT_VERIFIED` before considering another action.
 
 Monitoring samples device status once. The service persists Android and HarmonyOS screen policies. A device override takes precedence until reset to `inherit`. Omit the device only to set a global default with all-device access. Keeping a display awake does not unlock the device.
+
+## Recording and replay
+
+```text
+omu recording --conversation <uuid> --through 3 --output demo.json --json
+omu replay --device <deviceId> --recording demo.json --json
+```
+
+Export requires `artifacts:read` and creates a new file. Omit `--through` to include all recorded steps through the latest completed turn. Keep recordings private. They may contain typed text, labels or image patches. Windows and macOS use the same UTF-8 JSON with `schemaVersion: 1`. Existing versionless conversation recordings are also accepted.
+
+Replay **operates the phone**. Review the complete file, device and starting screen first. The service runs without a model and supports verified native taps, ordinary text entry, app navigation, state checks and vertical scrolls with sufficient screen landmarks. Platform mismatches, sensitive steps, raw coordinate taps and unsupported visual actions are rejected. Geometry-dependent steps also require matching dimensions and orientation. Include `check` or `waitFor` to verify the final state. On failure check `completedSteps` and the actual device before issuing any new action.
 
 ## Interface Language
 
@@ -182,6 +195,8 @@ On iOS, use `back` with the page's navigation or cancel button. On HarmonyOS and
 
 ## Free-Form Chat
 
+For a foreground `chat` that continues automatically, `segments` lists individual runs. The CLI reports total `stepCount`, `confirmedStepCount`, and `modelCalls` for this request. It omits a total if an individual count is missing. `durationMs` spans the first start through final completion. The answer and `runId` come from the final run. If the request recorded steps, `--output` uses the conversation recording through that final turn, including earlier turns when you reuse a conversation.
+
 `chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. `--output` accepts only a new Markdown file ending in `.md`.
 
 If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat can look up installed apps by display name. If names are unavailable or ambiguous, include the package or bundle ID in the request. Single-step `launch --app` uses an identifier or `settings`.
@@ -228,6 +243,19 @@ node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-searc
 The report shows `succeeded` once all checkpoints pass. A blocker, missing permission, model or device error, or exhausted budget ends the run with a failure reason.
 
 ### Task Files and Visual Targeting
+
+The [app round-trip example](../examples/tasks/agent-switch-roundtrip-android.json) switches from WeChat to Douyin and back. Use a test phone with both apps installed. For a foreground-only checkpoint use `"foreground": true` in place of `target` and `state`. Its `afterAction` must launch or switch to that exact package. Android also supports an optional `window` Activity name. The service requires the launch receipt and two matching foreground observations. Verify page content and search results separately.
+
+For Android WeChat in Simplified Chinese, a task can use a restricted local route when the native hierarchy is unavailable. Put `{"name":"discover","app":"com.tencent.mm","route":"wechatDiscovery"}` in `actions` and `{"name":"verified","app":"com.tencent.mm","route":"wechatDiscovery","afterAction":"discover"}` in `checkpoints`. Use each route at most once. Omit `step`, `visual` and selector fields for these pairs. A task with a route permits only routes and app launches or switches inside WeChat. It does not send screen images or chat text to the model.
+
+- `wechatHome` verifies the launcher tab strip. Immediately after switching to WeChat from another app, it can press Back once if an idle, verified `ChattingUI` was restored. It leaves search pages alone.
+- `wechatDiscovery` verifies the Discover tab, selecting it if needed. It checks the highlighted tab and visible Channels and Scan entries.
+- `wechatSearch` requires the visible 搜一搜 row in Discover and checks the public search activity. If the row is unavailable, the task stops.
+- `wechatGlobalSearch` requires the magnifier in Discover and checks the separate global search activity. Neither search route enters a query.
+
+The [Android timeout recovery example](../examples/tasks/agent-settings-recovery-android.json) starts on the Display & brightness page of a Huawei Android 10 phone in Simplified Chinese. Check the starting screen and labels first. It waits for a deliberately absent entry, verifies the timeout, returns to the Settings main page, opens Display & brightness again and checks two entries. Use a test device and supervise the model's actions.
+
+To verify a timeout recovery path, set `"afterOutcome": "WAIT_TIMEOUT"` on a checkpoint. Its `afterAction` must refer to a `waitFor` in the same app with the identical selector and opposite state. The host requires that wait to time out and rechecks the condition on two observations before admitting the next action. An unexpectedly successful wait ends the run with `UNEXPECTED_WAIT_RESULT`. Omit the field for ordinary checkpoints.
 
 The task JSON includes `schemaVersion: 1`, `id`, `goal`, permitted foreground `apps`, named `actions`, and ordered `checkpoints`. Optional limits include `limits.turns` (default 20, maximum 100) and `limits.ms` (default 120000, maximum 600000). Each action specifies its app and one permitted device operation. A checkpoint specifies the required action in `afterAction`, the target app, the control, and the required state.
 

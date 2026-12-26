@@ -29,7 +29,6 @@ type Contact = {
   started: number;
   moved: boolean;
   releasing: boolean;
-  view?: Promise<View | undefined>;
   sample?: View;
   finish(error?: Error): void;
   done: Promise<void>;
@@ -130,6 +129,7 @@ export class NativeGestures {
     }
     const ms = Math.max(1, Math.round(performance.now() - active.started));
     active.releasing = input.phase === 'up';
+    if (Math.hypot((input.x - first.x) * first.width, (input.y - first.y) * first.height) > 5) active.moved = true;
     try {
       const sent = channel.send(input);
       if (sent instanceof Promise) await sent;
@@ -144,7 +144,6 @@ export class NativeGestures {
       throw new ServiceError(409, 'NATIVE_TOUCH_UNAVAILABLE');
     }
     active.last = input;
-    if (Math.hypot((input.x - first.x) * first.width, (input.y - first.y) * first.height) > 5) active.moved = true;
     if (input.phase !== 'up') return;
     active.finish();
     await active.done;
@@ -172,10 +171,10 @@ export class NativeGestures {
     // press or a drag back to the start must never be recorded as a tap.
     if ((!active.moved && ms >= 500) || ms > 10000 ||
         (active.moved && input.x === first.x && input.y === first.y)) return recording;
-    const view = await active.view;
-    if (!view) return recording;
+    const view = active.sample;
+    if (!view || !isAppIdentifier(view.app)) return recording;
     try {
-      checkLiveGeometry(input, view);
+      checkLiveGeometry(first, view);
       screenAvailable(view);
       recording.step = recordStep(view, active.moved
         ? { action: 'swipe', fromX: first.x, fromY: first.y, toX: input.x, toY: input.y, durationMs: ms }
@@ -218,24 +217,23 @@ export class NativeGestures {
             } catch { contact.finish(Error('NATIVE_TOUCH_UNAVAILABLE')); }
           };
           channel.signal.addEventListener('abort', contact.cancel, { once: true });
-          if (first.conversationId) {
-            contact.view = this.drivers.touchView?.(target, channel.signal).catch(() => undefined);
-          }
+          // Only a sample completed at the origin can describe this touch.
+          // Reading may outlive the contact, but must never delay its release.
+          const sample = async () => {
+            if (!this.drivers.touchView || this.sampling.has(deviceId) || ended || contact.releasing || contact.moved) return;
+            this.sampling.add(deviceId);
+            try {
+              const view = await this.drivers.touchView(target, channel.signal);
+              if (!ended && !contact.releasing && !contact.moved) contact.sample = view;
+            } catch { /* A missing sample must not cancel or delay a live gesture. */ }
+            finally { this.sampling.delete(deviceId); }
+          };
+          if (first.conversationId) void sample();
           try {
             const sent = channel.send(first);
             if (sent instanceof Promise) void sent.then(ready, () => contact.finish(Error('NATIVE_TOUCH_UNAVAILABLE')));
             else ready();
-            if (first.recordSkill && this.drivers.touchView && !this.sampling.has(deviceId)) {
-              this.sampling.add(deviceId);
-              setImmediate(async () => {
-                try {
-                  if (ended || contact.releasing) return;
-                  const view = await this.drivers.touchView!(target, channel.signal);
-                  if (!ended && !contact.releasing && !contact.moved) contact.sample = view;
-                } catch { /* A missing sample must not cancel or delay a live gesture. */ }
-                finally { this.sampling.delete(deviceId); }
-              });
-            }
+            if (first.recordSkill) setImmediate(sample);
           } catch {
             contact.cancel();
             reject(new ServiceError(409, 'NATIVE_TOUCH_UNAVAILABLE'));

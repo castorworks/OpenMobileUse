@@ -1,12 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { kinds, type RunKind } from '../shared/runs.js';
+export { kinds, type RunKind };
 import { HistoryQuery, type HistoryFilter } from './history-query.js';
 
 export interface RunData {
   db: DatabaseSync;
   transaction<T>(work: () => T): T;
 }
-export const kinds = ['capture', 'diagnose', 'step', 'chat', 'agent'] as const;
-export type RunKind = typeof kinds[number];
 export type RunStatus = 'queued' | 'running' | 'cancelling' |
   'succeeded' | 'failed' | 'cancelled';
 export type TerminalStatus = Extract<RunStatus, 'succeeded' | 'failed' | 'cancelled'>;
@@ -54,7 +54,7 @@ function json<T>(value: string): T {
 }
 
 export class RunStore {
-  readonly manualInputs = new Map<string, unknown>();
+  readonly transientInputs = new Map<string, unknown>();
   private readonly manualReceipts = new Map<string, Record<string, unknown>>();
   private readonly db: DatabaseSync;
   private readonly tx: RunData['transaction'];
@@ -92,6 +92,11 @@ export class RunStore {
         subject TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, runId TEXT NOT NULL REFERENCES service_runs(id),
         PRIMARY KEY (subject, key)
       );
+      CREATE TABLE IF NOT EXISTS service_expired_runs (
+        subject TEXT NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, runId TEXT NOT NULL,
+        finishedAt TEXT NOT NULL, PRIMARY KEY (subject,key)
+      );
+      CREATE INDEX IF NOT EXISTS service_expired_runs_age ON service_expired_runs(finishedAt);
       CREATE TABLE IF NOT EXISTS service_events (
         runId TEXT NOT NULL REFERENCES service_runs(id), sequence INTEGER NOT NULL, type TEXT NOT NULL,
         at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (runId, sequence)
@@ -176,7 +181,7 @@ export class RunStore {
   listRuns(filter: RunFilter = {}) {
     const query = new HistoryQuery(filter, 'runs');
     if (filter.status) query.add('status=?', filter.status);
-    if (filter.view === 'workbench') query.add("kind IN ('agent','chat')");
+    if (filter.view === 'workbench') query.add("kind IN ('agent','chat','replay')");
     else query.add('kind IN (SELECT value FROM json_each(?))', JSON.stringify(kinds));
     if (filter.activeOnly) query.add(`status IN ${active}`);
     return this.db.prepare(`
@@ -257,7 +262,7 @@ export class RunStore {
     if (!changed) return false;
     publish(result);
     this.event(id, 'run.status', { status: result.status, reason: result.reason });
-    this.manualInputs.delete(id);
+    this.transientInputs.delete(id);
     if (skillStep && result.status === 'succeeded') {
       this.manualReceipts.set(id, { skillStep, skillList, skillLaunch });
       setTimeout(() => this.manualReceipts.delete(id), 60_000).unref();

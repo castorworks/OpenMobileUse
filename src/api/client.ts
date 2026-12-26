@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { previewMediaType } from './preview.js';
+import type { RunKind, RunRequest } from '../shared/runs.js';
+export type { ActionConstraints, RunKind, RunRequest } from '../shared/runs.js';
 
 export const defaultApiURL = 'http://127.0.0.1:18765';
-export type RunKind = 'capture' | 'diagnose' | 'step' | 'chat' | 'agent';
 export type RunStatus =
   | 'queued' | 'running' | 'cancelling'
   | 'succeeded' | 'failed' | 'cancelled';
@@ -44,15 +45,6 @@ export type AntiIdleSettings = {
   devices: { id: string; mode: 'inherit' | 'on' | 'off'; status: string }[];
 };
 
-export type RunRequest = {
-  deviceId: string;
-  kind: RunKind;
-  input: Record<string, unknown>;
-  onBusy?: 'reject' | 'queue';
-  startWithinMs?: number;
-  timeoutMs?: number;
-  preview?: boolean;
-};
 type RequestOptions = {
   method?: string;
   timeoutMs?: number;

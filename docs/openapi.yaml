@@ -532,7 +532,7 @@ paths:
       parameters:
       - name: Idempotency-Key
         in: header
-        description: "Use a new key for each intended execution. The same principal, key, and request reuse the original run."
+        description: "Use a new key for each intended execution. Retries reuse the original run. If the device history cap evicts it within runRetentionMs, retries return 409 IDEMPOTENCY_RESULT_EXPIRED without dispatching."
         required: true
         schema: {type: string, minLength: 1, maxLength: 128}
       requestBody:
@@ -592,7 +592,7 @@ paths:
         schema: {$ref: '#/components/schemas/RunStatus'}
       - name: view
         in: query
-        description: Workbench includes chat and agent runs.
+        description: Workbench includes chat, agent and replay runs.
         schema: {type: string, enum: [workbench]}
       - name: activeOnly
         in: query
@@ -1087,7 +1087,7 @@ paths:
     get:
       operationId: downloadConversationRecording
       tags: [Conversations]
-      summary: "Read confirmed demonstration steps through a specified turn for skill learning"
+      summary: "Read confirmed demonstration steps through a specified turn for learning or reviewed replay"
       x-omu-permission: artifacts:read
       parameters:
       - name: conversationId
@@ -1198,7 +1198,7 @@ components:
       enum: [android, harmony, ios]
     Kind:
       type: string
-      enum: [capture, diagnose, step, chat, agent]
+      enum: [capture, diagnose, step, chat, agent, replay]
     RunStatus:
       type: string
       enum: [queued, running, cancelling, succeeded, failed, cancelled]
@@ -1471,6 +1471,10 @@ components:
         properties:
           action: {type: string, enum: [goHome, dismissKeyboard]}
         additionalProperties: false
+    WechatRoute:
+      type: string
+      enum: [wechatHome, wechatDiscovery, wechatSearch, wechatGlobalSearch]
+      description: A restricted Android com.tencent.mm route. The action and its checkpoint must name the same route. The host verifies the tab strip locally. Only wechatHome after switching into a chat can issue one Back. wechatSearch requires the direct Discover entry and distinct public search activity. wechatGlobalSearch requires the toolbar magnifier and global search activity. Neither enters text.
     TaskDefinition:
       type: object
       required: [schemaVersion, id, goal, apps, actions, checkpoints]
@@ -1486,7 +1490,13 @@ components:
           type: array
           items:
             type: object
-            required: [name, app, step]
+            required: [name, app]
+            oneOf:
+              - required: [step]
+              - required: [route]
+                properties: {app: {const: com.tencent.mm}}
+            dependentRequired:
+              visual: [step]
             properties:
               name: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,80}$'}
               app: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
@@ -1494,6 +1504,7 @@ components:
                 $ref: '#/components/schemas/NativeStep'
                 not:
                   required: [observation]
+              route: {$ref: '#/components/schemas/WechatRoute'}
               visual: {type: boolean}
             additionalProperties: false
           minItems: 1
@@ -1502,12 +1513,35 @@ components:
           type: array
           items:
             type: object
-            required: [name, app, target, afterAction]
+            required: [name, app, afterAction]
+            oneOf:
+              - required: [target]
+              - required: [foreground]
+              - required: [route]
+                properties: {app: {const: com.tencent.mm}}
+            dependentRequired:
+              window: [foreground]
+              state: [target]
+              afterOutcome: [target]
             properties:
               name: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,80}$'}
               app: {type: string, pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'}
               target: {$ref: '#/components/schemas/Selector'}
+              route: {$ref: '#/components/schemas/WechatRoute'}
+              foreground:
+                type: boolean
+                const: true
+                description: Require two matching observations of the named destination after launchApp, launch or switchApp. Verifies the foreground app only, or the declared Android activity when window is set. Cannot be combined with target, state or afterOutcome.
+              window:
+                type: string
+                maxLength: 255
+                pattern: '^\.?[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$'
+                description: Android activity class in short or fully qualified form. Requires foreground true.
               afterAction: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,80}$'}
+              afterOutcome:
+                type: string
+                const: WAIT_TIMEOUT
+                description: Require the named waitFor to time out and independently verify the opposite state of the same target twice. Omit for normal successful actions.
               state:
                 type: string
                 enum: [visible, hidden]
@@ -1678,6 +1712,7 @@ components:
             properties:
               source: {enum: [native, ocr]}
               value: {type: string}
+              truncated: {type: boolean, description: "True for a native label shortened by the host. Only the recorded prefix is verified."}
     CollectedItem:
       type: object
       required: [title, details, reviews]
@@ -1742,6 +1777,23 @@ components:
       type: object
       required: [message]
       properties:
+        constraints:
+          type: object
+          additionalProperties: false
+          properties:
+            mode:
+              enum: [observe, read, operate]
+              description: Observe the current screen without interaction, allow read-only navigation, or permit requested operations. A caller can only narrow authority.
+            forbiddenEffects:
+              type: array
+              uniqueItems: true
+              items: {enum: [transfer, pay, order, delete, publish, send, submit]}
+        maxModelCalls:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 256
+          description: Maximum provider attempts across the chat and its automatic continuations, including intent, vision, review and retries.
         message:
           type: string
           minLength: 1
@@ -1777,6 +1829,31 @@ components:
       - required: [task]
     RunRequest:
       oneOf:
+      - type: object
+        required: [deviceId, kind, input]
+        properties:
+          deviceId: {type: string, format: uuid}
+          kind: {type: string, const: replay}
+          input:
+            type: object
+            required: [recording]
+            additionalProperties: false
+            properties:
+              recording:
+                type: object
+                required: [platform, steps]
+                additionalProperties: false
+                properties:
+                  schemaVersion: {type: integer, const: 1}
+                  platform: {$ref: '#/components/schemas/Platform'}
+                  steps:
+                    type: array
+                    minItems: 1
+                    maxItems: 1000
+                    items: {$ref: '#/components/schemas/DemonstrationStep'}
+          timeoutMs: {type: integer, minimum: 1}
+          onBusy: {const: reject}
+        additionalProperties: false
       - type: object
         required: [deviceId, kind, input]
         properties:
@@ -2002,11 +2079,27 @@ components:
         durationMs: {type: integer, minimum: 0}
         error: {type: string, pattern: '^[A-Z][A-Z0-9_]+$'}
       additionalProperties: false
+    TokenUsage:
+      type: object
+      description: Provider-reported totals for this turn or round. If reportedCalls is below modelCalls the totals are partial. Missing fields do not mean zero cost.
+      required: [reportedCalls, promptTokens, completionTokens]
+      additionalProperties: false
+      properties:
+        reportedCalls: {type: integer, minimum: 1}
+        promptTokens: {type: integer, minimum: 0}
+        completionTokens: {type: integer, minimum: 0}
+        cachedTokens: {type: integer, minimum: 0}
+        cacheMissTokens: {type: integer, minimum: 0}
     RoundReport:
       type: object
       required: [status]
       properties:
         status: {$ref: '#/components/schemas/TerminalStatus'}
+        decisions: {type: integer, minimum: 0}
+        tokenUsage: {$ref: '#/components/schemas/TokenUsage'}
+        modelCalls: {type: integer, minimum: 0}
+        durationMs: {type: integer, minimum: 0}
+        missing: {type: array, items: {type: string}}
         steps:
           type: array
           items: {$ref: '#/components/schemas/StepReport'}
@@ -2085,6 +2178,12 @@ components:
       oneOf:
       - {$ref: '#/components/schemas/CaptureResult'}
       - type: object
+        required: [kind, completedSteps]
+        properties:
+          kind: {type: string, const: replay}
+          completedSteps: {type: integer, minimum: 0, maximum: 1000}
+        additionalProperties: false
+      - type: object
         required: [kind, controllable, probes]
         properties:
           kind: {type: string, const: diagnose}
@@ -2152,6 +2251,18 @@ components:
               was canceled, cleanup failed or an action needs review. Follow continuedBy when present. Never submit a duplicate.
           continuedBy: {type: string, format: uuid, description: Next chat run already accepted by the service.}
           modelCalls: {type: integer, minimum: 0}
+          modelUsage:
+            type: object
+            description: Attempt counts by phase. Transport retries are a subset of the phase counts.
+            required: [intent, planning, perception, review, retries]
+            additionalProperties: false
+            properties:
+              intent: {type: integer, minimum: 0}
+              planning: {type: integer, minimum: 0}
+              perception: {type: integer, minimum: 0}
+              review: {type: integer, minimum: 0}
+              retries: {type: integer, minimum: 0}
+          tokenUsage: {$ref: '#/components/schemas/TokenUsage'}
           completion: {$ref: '#/components/schemas/TaskCompletion'}
           replans: {type: integer, minimum: 0, maximum: 3, description: Accepted changes to the task plan, including resumed attempts.}
           evidence: {type: array, items: {$ref: '#/components/schemas/SavedEvidence'}}

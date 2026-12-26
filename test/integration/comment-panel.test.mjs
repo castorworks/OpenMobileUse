@@ -28,7 +28,10 @@ async function setup(t, after, dump = display) {
     const path = new URL(url).pathname;
     let value;
     if (path === '/session') value = { sessionId: 'test' };
-    else if (path.endsWith('/execute/sync')) value = JSON.parse(opts.body).script.includes('Package') ? app : 'detail';
+    else if (path.endsWith('/execute/sync')) {
+      const { script } = JSON.parse(opts.body);
+      value = script === 'mobile: isLocked' ? false : script.includes('Package') ? app : 'detail';
+    }
     else if (path.endsWith('/rotation')) value = { z: 0 };
     else if (path.endsWith('/window/rect')) value = { width: 1272, height: 2772 };
     else if (path.endsWith('/source')) {
@@ -46,6 +49,7 @@ async function setup(t, after, dump = display) {
     return Response.json({ value });
   });
   const d = await WebDriver.open('android', 'fixture', async (_kind, send) => send(), 'foreground');
+  t.mock.method(d, 'screenShell', async () => '');
   d.gestureDisplay = async () => dump;
   await d.snapshot();
   content = panel;

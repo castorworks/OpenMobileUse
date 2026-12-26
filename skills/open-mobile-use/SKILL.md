@@ -28,6 +28,10 @@ Choose the command for the requested operation. Do not execute this list as a se
 
 Use `devices --monitor` for a fresh status sample. Change screen settings only on request. A device override persists until changed. Use `inherit` to restore the global policy. Only omit `--device` on writes for an explicit global request. Check the returned status before claiming the display is kept awake. This does not unlock the phone.
 
+For a current-screen question use `chat --mode observe`. Use `--mode read` for read-only navigation. For text entry or editing use `--mode operate` and narrow permissions with `--forbid-effects send,publish,submit,delete,order,pay,transfer` as appropriate. `--max-model-calls` covers all automatic continuations including retries. Stop on `ACTION_NOT_VERIFIED` or `IDEMPOTENCY_RESULT_EXPIRED` and check the phone before doing anything else.
+
+Only export a conversation recording on request, to a private new file with `omu recording --conversation <uuid> --output <file.json> --json`. It can contain user data. For an explicitly requested replay, review all steps and the target device before using `omu replay --device <uuid> --recording <file.json> --json`. Never substitute coordinates for rejected steps. Check the goal after replay, especially if there is no final state check.
+
 ## Observe, act, verify
 
 For unlabeled icons, add `--icons` to `omu observe` on an IconLens-enabled service. Use `icons` only when `iconStatus` is `ok`. Names are guesses and confidence measures detection. Verify against the current screen and prefer native references. Icon names cannot prove success.

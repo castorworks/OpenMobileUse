@@ -113,6 +113,10 @@ export class ArtifactStore {
   async prune(limits: Retention, protectedRun: (deviceId: string, runId: string) => boolean) {
     const now = Date.now();
     const at = new Date(now).toISOString();
+    const cutoff = new Date(now - limits.runRetentionMs).toISOString();
+    this.db.prepare(`DELETE FROM service_expired_runs WHERE rowid IN (
+      SELECT rowid FROM service_expired_runs WHERE finishedAt < ? ORDER BY finishedAt LIMIT 1000
+    )`).run(cutoff);
     this.db.prepare('DELETE FROM service_observations WHERE expires <= ?').run(now);
     this.db.prepare(`
       DELETE FROM service_events WHERE rowid IN (
@@ -127,29 +131,35 @@ export class ArtifactStore {
         AND finishedAt < ? AND (finishedAt,id) > (?,?)
         AND NOT EXISTS(SELECT 1 FROM service_owned_sessions WHERE runId=service_runs.id)
         ORDER BY finishedAt,id LIMIT 64
-    `).all(new Date(now - limits.runRetentionMs).toISOString(), ...this.cursor);
+    `).all(cutoff, ...this.cursor);
     const last = old.at(-1);
     this.cursor = old.length < 64 ? ['', ''] : [String(last!.finishedAt), String(last!.id)];
     // Keep only the newest runs per device as a ring buffer. Active runs and
     // rows with pending device sessions are skipped and retried later.
     const limit = limits.runHistoryLimit ?? 0;
     const beyond = Number.isSafeInteger(limit) && limit > 0 ? this.db.prepare(`
-      SELECT r.id, r.deviceId FROM (
-        SELECT id, deviceId, status, createdAt,
-          ROW_NUMBER() OVER (PARTITION BY deviceId ORDER BY createdAt DESC, id DESC) AS position
-        FROM service_runs
-      ) r
-      WHERE r.position > ? AND r.status NOT IN ${active}
+      SELECT r.id, r.deviceId FROM service_devices d CROSS JOIN service_runs r
+      WHERE r.deviceId=d.id AND (r.createdAt,r.id) < (
+        SELECT createdAt,id FROM service_runs WHERE deviceId=d.id
+        ORDER BY createdAt DESC,id DESC LIMIT 1 OFFSET ?
+      ) AND r.status NOT IN ${active}
         AND (r.createdAt, r.id) > (?, ?)
         AND NOT EXISTS(SELECT 1 FROM service_owned_sessions s WHERE s.runId = r.id)
       ORDER BY r.createdAt, r.id LIMIT 64
-    `).all(limit, ...this.countCursor) : [];
+    `).all(limit - 1, ...this.countCursor) : [];
     const countLast = beyond.at(-1);
     this.countCursor = beyond.length < 64 ? ['', ''] : [String(countLast!.createdAt), String(countLast!.id)];
+    // Polling and cancellation start at the original run. Keep both links
+    // while an automatic continuation is still active on this device.
+    const hasLiveChild = this.db.prepare(`SELECT 1 FROM service_runs parent
+      JOIN service_runs child ON child.id=json_extract(parent.result, '$.continuedBy')
+      LEFT JOIN service_runs last ON last.id=json_extract(child.result, '$.continuedBy')
+      WHERE parent.id=? AND parent.kind='chat'
+        AND (child.status IN ${active} OR last.status IN ${active})`);
     const ids = [...new Set([
       ...old.map(r => ({ id: String(r.id), deviceId: String(r.deviceId) })),
       ...beyond.map(r => ({ id: String(r.id), deviceId: String(r.deviceId) })),
-    ].filter(r => !protectedRun(r.deviceId, r.id)).map(r => r.id))];
+    ].filter(r => !protectedRun(r.deviceId, r.id) && !hasLiveChild.get(r.id)).map(r => r.id))];
     if (ids.length) this.tx(() => {
       const expire = this.db.prepare(`UPDATE service_artifacts SET expiresAt=?
         WHERE runId=? AND purgedAt IS NULL AND (expiresAt IS NULL OR expiresAt>?)`);
@@ -180,8 +190,14 @@ export class ArtifactStore {
       const legacy = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_confirmed_steps'").get();
       const deletes = ['service_events', 'service_artifacts', 'service_idempotency', ...(legacy ? ['service_confirmed_steps'] : [])]
         .map(table => this.db.prepare('DELETE FROM ' + table + ' WHERE runId=?'));
+      // A small history ring must not shorten the retry guarantee. Retain
+      // only deduplication metadata, never request contents or screenshots.
+      const remember = this.db.prepare(`INSERT OR REPLACE INTO service_expired_runs(subject,key,digest,runId,finishedAt)
+        SELECT i.subject,i.key,i.digest,i.runId,r.finishedAt FROM service_idempotency i
+        JOIN service_runs r ON r.id=i.runId WHERE i.runId=? AND r.finishedAt>=?`);
       for (const id of ids) {
         if (pending.get(id)) continue;
+        remember.run(id, cutoff);
         for (const statement of deletes) statement.run(id);
         this.db.prepare('DELETE FROM service_runs WHERE id=?').run(id);
       }

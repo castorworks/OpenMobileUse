@@ -7,11 +7,13 @@ import {
   cliApiErrorHint, cliCommandHelp, cliErrorMessage, cliHelp, cliMessages, defaultCliLocale, readCliLanguage, type CliLocale,
 } from './i18n.js';
 import { diagnosticHint } from '../devices/diagnostic-hints.js';
+import { impacts, type Impact } from '../execution/intent.js';
 import { discoverLocalConnection } from '../service/local-connection.js';
 import { readStepArguments } from './steps.js';
 import { saveCapture, uuid } from './artifacts.js';
-import { progressEvents, runAndWait } from './runs.js';
+import { agentMetrics, progressEvents, runAndWait } from './runs.js';
 import { compactObservation, observeArgs } from './observe.js';
+import { object } from '../shared/validation.js';
 
 const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor', 'switchApp', 'dismissKeyboard',
   'longPress', 'doubleTap', 'drag', 'placeCursor', 'editMenu'];
@@ -33,6 +35,9 @@ function commonArgs(args: string[]) {
       device: { type: 'string' },
       guide: { type: 'string' },
       'max-continuations': { type: 'string' },
+      'max-model-calls': { type: 'string' },
+      'forbid-effects': { type: 'string' },
+      mode: { type: 'string' },
       monitor: { type: 'boolean' },
       detach: { type: 'boolean' },
       'timeout-ms': { type: 'string' },
@@ -100,6 +105,44 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   }
   const baseURL = process.env.OMU_API_URL ?? (await discoverLocalConnection())?.url;
   const api = new ApiClient({ baseURL, token: process.env.OMU_API_TOKEN ?? '' });
+  if (command === 'recording') {
+    const { values: { conversation, output, through } } = parseArgs({ args, options: {
+      conversation: { type: 'string' }, output: { type: 'string' }, through: { type: 'string' }, json: { type: 'boolean' },
+    } });
+    if (!conversation || !uuid.test(conversation) || !output || extname(output).toLowerCase() !== '.json' ||
+        (through !== undefined && !/^[1-9]\d{0,8}$/.test(through))) throw Error(cliCommandHelp(messages, command));
+    const tape = await api.json<{ platform: string; steps: unknown[] }>(
+      '/api/conversations/' + conversation + '/recording' + (through ? '?throughTurn=' + through : ''));
+    if (!Array.isArray(tape.steps) || !tape.steps.length) throw new ApiError('API_INVALID_RESPONSE', 200);
+    const recording = { schemaVersion: 1, platform: tape.platform, steps: tape.steps };
+    await writeFile(output, JSON.stringify(recording, null, 2) + '\n', { flag: 'wx', mode: 0o600, flush: true });
+    json({ output, platform: tape.platform, stepCount: tape.steps.length });
+    return;
+  }
+  if (command === 'replay') {
+    const { values: { device, recording, 'timeout-ms': timeout } } = parseArgs({ args, options: {
+      device: { type: 'string' }, recording: { type: 'string' }, 'timeout-ms': { type: 'string' }, json: { type: 'boolean' },
+    } });
+    if (!device || !uuid.test(device) || !recording || (timeout !== undefined && !/^[1-9]\d{0,8}$/.test(timeout)))
+      throw Error(cliCommandHelp(messages, command));
+    const file = await lstat(recording);
+    if (!file.isFile() || file.size > 8 * 1024 * 1024) throw Error('INVALID_RECORDING');
+    let tape: unknown;
+    try { tape = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await readFile(recording))); }
+    catch { throw Error('INVALID_RECORDING'); }
+    // Reject sensitive or unsupported content before sending it to a remote
+    // host. The service independently verifies the actual device platform.
+    if (!object(tape) || (tape.platform !== 'android' && tape.platform !== 'harmony' && tape.platform !== 'ios'))
+      throw Error('INVALID_RECORDING');
+    const { prepareReplay } = await import('../automation/recording/replay.js');
+    await prepareReplay(tape, tape.platform);
+    const { run, cancelError } = await runAndWait(api, { deviceId: device, kind: 'replay',
+      timeoutMs: timeout ? Number(timeout) : undefined, input: { recording: tape } });
+    json({ runId: run.id, deviceId: device, status: run.status, reason: run.reason,
+      completedSteps: run.result?.completedSteps ?? 0, cleanupError: run.cleanupError, cancelError });
+    process.exitCode = run.status === 'succeeded' ? 0 : 1;
+    return;
+  }
   if (command === 'runs') {
     const { values: { id, wait, cancel, device, active, cursor } } = parseArgs({ args, options: {
       device: { type: 'string' }, active: { type: 'boolean' }, cursor: { type: 'string' },
@@ -143,6 +186,15 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   const timeout = values['timeout-ms'];
   if (timeout !== undefined && (command !== 'chat' || !/^[1-9]\d{0,8}$/.test(timeout))) throw Error(messages.chatInvalidOptions);
   const limit = values['max-continuations'];
+  const calls = values['max-model-calls'];
+  const mode = values.mode;
+  const forbiddenEffects = values['forbid-effects']?.split(',').map(value => value.trim()) as Impact[] | undefined;
+  if ((calls !== undefined || mode !== undefined || forbiddenEffects) && (command !== 'chat' ||
+      (calls !== undefined && (!/^[1-9]\d{0,3}$/.test(calls) || Number(calls) > 1000)) ||
+      (mode !== undefined && mode !== 'observe' && mode !== 'read' && mode !== 'operate') ||
+      (forbiddenEffects && (new Set(forbiddenEffects).size !== forbiddenEffects.length ||
+        forbiddenEffects.some(effect => !impacts.includes(effect))))))
+    throw Error('INVALID_CHAT_OPTIONS');
   if (limit !== undefined && (command !== 'chat' || !/^[012]$/.test(limit))) throw Error(messages.chatInvalidOptions);
   if ((values.detach || values.conversation !== undefined) && command !== 'chat') throw Error(messages.chatInvalidOptions);
   if (values.monitor && command !== 'devices') throw Error(cliHelp(messages));
@@ -233,6 +285,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
       if (!conversationETag || current.deviceId !== deviceId) throw new ApiError('CONVERSATION_DEVICE_MISMATCH', 409);
     }
     request = { deviceId, kind: 'chat', timeoutMs: timeout ? Number(timeout) : undefined, input: { message, modelProfile, useImages: !!values.vision, guideRef,
+      constraints: mode || forbiddenEffects ? { mode: mode as 'observe' | 'read' | 'operate' | undefined, forbiddenEffects } : undefined,
+      maxModelCalls: calls ? Number(calls) : undefined,
       conversationId, conversationETag, maxContinuations: limit === undefined ? undefined : Number(limit) } };
     if (values.detach) {
       json(await api.submitRun(request));
@@ -250,17 +304,22 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     throw Error(cliHelp(messages));
   }
 
-  const { run, cancelError, runIds } = await runAndWait(api, request);
+  const { run, cancelError, runIds, chain } = await runAndWait(api, request);
   const { kind, ...result }: Record<string, unknown> = run.result ?? {};
+  const started = chain ? chain.startedAt : run.startedAt;
+  const steps = chain ? chain.confirmedStepCount : result.confirmedStepCount;
   const report = {
     ...result,
+    ...(chain && { segments: chain.segments, modelCalls: chain.modelCalls, modelUsage: chain.modelUsage,
+      tokenUsage: chain.tokenUsage, confirmedStepCount: steps }),
+    ...(command === 'agent' && Array.isArray(result.rounds) && agentMetrics(result.rounds)),
     runId: run.id,
     ...(runIds.length > 1 && { runIds }),
     deviceId,
     status: run.status,
-    started: run.startedAt,
-    durationMs: run.startedAt && run.finishedAt
-      ? Date.parse(run.finishedAt) - Date.parse(run.startedAt)
+    started,
+    durationMs: started && run.finishedAt
+      ? Date.parse(run.finishedAt) - Date.parse(started)
       : undefined,
     reason: run.reason,
     error: run.reason,
@@ -286,9 +345,9 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     let guideFile: string | undefined;
     let guideError: string | undefined;
     if (output) {
-      const { conversationId, turn, confirmedStepCount } = result;
+      const { conversationId, turn } = result;
       try {
-        if (!conversationId || confirmedStepCount === 0) throw new ApiError('RECORDING_NOT_FOUND', 404);
+        if (!conversationId || steps === 0) throw new ApiError('RECORDING_NOT_FOUND', 404);
         if (typeof conversationId !== 'string' || !uuid.test(conversationId) ||
             typeof turn !== 'number' || !Number.isSafeInteger(turn) || turn < 1)
           throw new ApiError('API_INVALID_RESPONSE', 200);
@@ -312,7 +371,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     } catch (error) {
       eventsError = error instanceof ApiError ? error.code : 'API_INVALID_RESPONSE';
     }
-    json({ ...report, stepCount: result.confirmedStepCount, events, eventsError, guideFile, guideError });
+    json({ ...report, stepCount: steps, events, eventsError, guideFile, guideError });
     succeeded &&= !guideError;
   } else if (observe && succeeded && observe.format === 'compact') {
     console.log(JSON.stringify(compactObservation(report)));
@@ -347,7 +406,7 @@ export async function runCli() {
     const options = readCliLanguage(process.argv.slice(2), locale);
     locale = options.locale;
     jsonOutput = options.args.includes('--json');
-    agentCommand = ['observe', 'act', 'runs', 'anti-idle'].includes(options.args[0]);
+    agentCommand = ['observe', 'act', 'runs', 'anti-idle', 'recording', 'replay'].includes(options.args[0]);
     await main(options.args, locale);
   } catch (error) {
     if (error instanceof ApiError) {

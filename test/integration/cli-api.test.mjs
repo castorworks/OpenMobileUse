@@ -263,6 +263,49 @@ test('CLI downloads captures and drafts SKILL.md from the current conversation r
   assert.equal(await readFile(output, 'utf8'), markdown);
 });
 
+test('chat exports the parent recording and counts every run when the last turn only summarizes', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'omu-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const output = join(directory, 'SKILL.md');
+  const child = '00dd3c42-025b-4d5c-a137-fbcf42142ebe';
+  const first = { ...summary('chat', 'failed'), conversationId: runId, reason: 'TIME_BUDGET',
+    startedAt: '2026-11-25T08:00:00Z', finishedAt: '2026-11-25T08:05:00Z',
+    result: { kind: 'chat', conversationId: runId, turn: 1, autoContinuable: true, replyRequested: false,
+      continuedBy: child, modelCalls: 12, confirmedStepCount: 1,
+      tokenUsage: { reportedCalls: 10, promptTokens: 500, completionTokens: 20, cachedTokens: 22, cacheMissTokens: 478 } } };
+  const last = { ...summary('chat', 'succeeded'), id: child, conversationId: runId,
+    startedAt: first.finishedAt, finishedAt: '2026-11-25T08:05:03Z',
+    result: { kind: 'chat', conversationId: runId, turn: 2, modelCalls: 1, confirmedStepCount: 0, answer: 'Done',
+      tokenUsage: { reportedCalls: 1, promptTokens: 80, completionTokens: 12, cachedTokens: 0 } } };
+  const markdown = '---\nname: Confirm settings\ndescription: Check the phone settings page.\n---\nVerify the title.';
+  const env = await fakeApi(t, (request, _response, send, body) => {
+    if (request.url === '/api/runs') return send(summary('chat', 'queued'), 202);
+    if (request.url === runPath) return send(first);
+    if (request.url === '/api/runs/' + child) return send(last);
+    if (request.url.includes('/events?')) return send({ items: [] });
+    if (request.url === '/api/conversations/' + runId + '/recording?throughTurn=2')
+      return send({ platform: 'android', steps: [{ action: 'goHome' }] });
+    assert.equal(request.url, '/api/guides/learn');
+    assert.deepEqual(body.recording.steps, [{ action: 'goHome' }]);
+    send({ markdown });
+  });
+  const report = JSON.parse((await cli(env, 'chat', '--device', deviceId, '--message', 'Confirm settings',
+    '--output', output, '--json')).stdout);
+  assert.deepEqual(report.runIds, [runId, child]);
+  assert.equal(report.runId, child);
+  assert.equal(report.answer, 'Done');
+  assert.equal(report.stepCount, 1);
+  assert.equal(report.confirmedStepCount, 1);
+  assert.equal(report.modelCalls, 13);
+  assert.deepEqual(report.tokenUsage, { reportedCalls: 11, promptTokens: 580, completionTokens: 32, cachedTokens: 22 });
+  assert.deepEqual(report.segments.map(part => part.tokenUsage), [first.result.tokenUsage, last.result.tokenUsage]);
+  assert.equal(report.started, first.startedAt);
+  assert.equal(report.durationMs, 303000);
+  assert.deepEqual(report.segments.map(part => [part.runId, part.confirmedStepCount, part.modelCalls]),
+    [[runId, 1, 12], [child, 0, 1]]);
+  assert.equal(await readFile(output, 'utf8'), markdown);
+});
+
 test('an interrupted CLI retries submission by key and waits for the cancellation terminal state', async (t) => {
   let key;
   let cancellations = 0;

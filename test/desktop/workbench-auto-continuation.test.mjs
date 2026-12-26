@@ -72,6 +72,44 @@ test('legacy services never trigger an extra POST from a timeout receipt', async
   assert.equal(bench.runs.chatChains.size, 0);
 });
 
+test('two already-finished children transfer takeover to the final ID and release the desktop once', async t => {
+  const { bench, api, events, run } = fixture(t);
+  bench.capabilities.maxContinuations = 2;
+  api.getRun = async id => {
+    const turn = Number(id.split('-')[1]);
+    const record = timeout(turn);
+    if (turn < 3) record.result.continuedBy = 'run-' + (turn + 1);
+    else return { ...summary(turn), status: 'succeeded', artifacts: [] };
+    return record;
+  };
+  await run();
+  let emit;
+  const ui = createSession({ onEvent(callback) { emit = callback; } }, () => ({}));
+  ui.selected = 'phone';
+  const s = ui.state();
+  let refreshes = 0;
+  bindEvents(ui, {
+    status: {}, preview: { markFrame() {}, refresh() { refreshes++; } }, render() {}, refreshLibrary() {},
+  });
+  const records = events.filter(event => event.type === 'run');
+  assert.deepEqual(records.map(event => event.record.id), ['run-1', 'run-1', 'run-2', 'run-3']);
+  emit(records[0]);
+  s.takeoverRun = 'run-1';
+  s.stopping = true;
+  emit(records[1]);
+  assert.equal(s.active.id, 'run-2');
+  emit(records[2]);
+  assert.equal(s.active.id, 'run-3');
+  assert.equal(s.takeoverRun, 'run-3');
+  assert.equal(refreshes, 0);
+  emit(records[3]);
+  emit(records[0]); // Stale parent progress must not reopen the task.
+  assert.equal(s.active, null);
+  assert.equal(s.lastChatRun.id, 'run-3');
+  assert.equal(s.stopping, false);
+  assert.equal(refreshes, 1);
+});
+
 test('a manual review, legacy response, cancellation, wrong device or history watcher cannot restart a task', async t => {
   for (const patch of [
     { reason: 'SENSITIVE_OR_BLOCKED_SCREEN' }, { reason: 'DEVICE_LOCKED' }, { status: 'failed', reason: 'RUN_TIMEOUT' },

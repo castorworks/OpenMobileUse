@@ -1,14 +1,18 @@
-import { historyGroupBytes, messagesFor, promptBytes, type History } from '../loop/context.js';
+import { defaultConversationBytes as defaultContextBytes, historyGroupBytes, messagesFor, promptBytes, type History } from '../loop/context.js';
 import type { PromptImage, Tool } from '../loop/protocol.js';
 import type { StepSummary } from '../loop/turn.js';
 import type { ToolArguments } from '../tools/definitions.js';
 import { conversationPrompt } from './prompts.js';
+import { subjectKind } from './fresh-content.js';
 import type { screenControls } from './perception.js';
 import type { Point } from '../../execution/step-model.js';
 
 type Evidence = {
   controls: ReturnType<typeof screenControls>['controls'];
   newLabelRefs?: string[];
+  freshNativeRefs?: string[];
+  freshContentRefs?: string[];
+  freshAuthorRefs?: string[];
   screenText: (Point & { ref: string; text: string; source?: string })[];
   visualIconCenters?: Point[];
 };
@@ -17,6 +21,23 @@ type Context = {
   platform?: string; dialogue: { user: string }[]; savedNotes: string[];
   guidance?: Pick<ConversationGuide, 'name' | 'markdown'>;
 };
+
+// Rank the host's fresh, fully visible native readings. A newly appearing
+// label may also be a counter, a filter, a timestamp or a toolbar action.
+function readingHints<T extends Evidence>(screen: T): T {
+  if (!screen.freshNativeRefs) return screen;
+  const fresh = new Set(screen.freshNativeRefs);
+  const content: string[] = [], authors: string[] = [];
+  const candidates = screen.controls.filter(c => fresh.has(c.ref) && !c.editable && c.checked === undefined)
+    .sort((a, b) => (a.y ?? 1) - (b.y ?? 1) || (a.x ?? 1) - (b.x ?? 1));
+  for (const c of candidates) {
+    const kind = subjectKind(c.label, c.id, c.role);
+    if (kind === 'body' || kind === 'title') content.push(c.ref);
+    if (kind === 'author') authors.push(c.ref);
+  }
+  return { ...screen, freshNativeRefs: undefined, freshContentRefs: content.length ? content.slice(0, 8) : undefined,
+    freshAuthorRefs: authors.length ? authors.slice(0, 8) : undefined };
+}
 
 // A ref removed from the observation must disappear from both the provider's
 // tool schema and the decoder that authorizes actions on the host.
@@ -46,10 +67,13 @@ function priorities(screen: Evidence, context: Context) {
   const request = context.dialogue.at(-1)?.user.toLowerCase() ?? '';
   const matches = (label: string) => label.length > 1 && request.includes(label.toLowerCase());
   const fresh = new Set(screen.newLabelRefs);
+  const content = new Set(screen.freshContentRefs);
+  const authors = new Set(screen.freshAuthorRefs);
   return [
     ...screen.controls.map((c, i) => ({
       key: c.ref,
-      rank: c.editable && c.focused ? -4 : c.atVisualTarget || matches(c.label) || matches(c.id) ? -3 :
+      rank: c.editable && c.focused ? -4 : content.has(c.ref) ? -3.5 :
+        c.atVisualTarget || matches(c.label) || matches(c.id) ? -3 : authors.has(c.ref) ? -2 :
         c.editable || fresh.has(c.ref) ? -1 : i,
     })),
     ...screen.screenText.map((line, i) => ({ key: line.ref, rank: line.source === 'located' ? -5 : matches(line.text) ? -3 : i })),
@@ -57,9 +81,6 @@ function priorities(screen: Evidence, context: Context) {
     ...context.savedNotes.map((_, i, notes) => ({ key: 'note' + i, rank: notes.length - i - 2 })),
   ].sort((a, b) => a.rank - b.rank);
 }
-
-// Bound a dense screen even when the provider did not declare a window.
-const defaultContextBytes = 128_000;
 
 // Bound reference text independently of the live screen. Keep the beginning
 // and the final verification notes, marking the gap even for a single long line.
@@ -74,18 +95,25 @@ function guideExcerpt({ name, markdown }: NonNullable<Context['guidance']>, limi
   return { name, markdown: opening + '\n[…]\n' + bytes.toString('utf8', tail), truncated: true };
 }
 
+// A large context can retain many turns without copying every old UI tree
+// into every later request. The cap applies only to unprojected observations,
+// never to the current screen, cited controls, reasoning or tool receipts.
+const maxFullHistoryScreenBytes = 4096;
+
 // Keep small text observations byte-for-byte. A guide is transient,
 // and a dense old page must not crowd out its own receipt. Reuse only the
 // host-validated refs when projecting a compact historical observation.
 function historyProjection(input: object, screen: Evidence, limit = defaultContextBytes) {
   const plain = 'guidance' in input ? screen : input;
-  if (Buffer.byteLength(JSON.stringify(plain)) < limit / 8) return () => plain;
-  return ({ target, evidence, details, reviews }: ToolArguments) => {
-    const refs = new Set([target, evidence, ...(details ?? []), ...(reviews ?? [])]);
+  if (Buffer.byteLength(JSON.stringify(plain)) < Math.min(limit / 8, maxFullHistoryScreenBytes)) return () => plain;
+  return ({ target, evidence, also, details, reviews }: ToolArguments) => {
+    const refs = new Set([target, evidence, ...(also ?? []), ...(details ?? []), ...(reviews ?? [])]);
     return {
       ...screen,
       controls: screen.controls.filter(c => refs.has(c.ref)),
       newLabelRefs: screen.newLabelRefs?.filter(ref => refs.has(ref)),
+      freshContentRefs: screen.freshContentRefs?.filter(ref => refs.has(ref)),
+      freshAuthorRefs: screen.freshAuthorRefs?.filter(ref => refs.has(ref)),
       screenText: screen.screenText.filter(c => refs.has(c.ref)),
       visualIconCenters: undefined,
       contextTrimmed: true,
@@ -98,11 +126,12 @@ export function conversationContext<T extends Evidence & { observationId: string
   previous?: StepSummary,
 ) {
   const metadata = context.guidance ? { ...context, guidance: guideExcerpt(context.guidance, limit) } : context;
-  let prompt = buildContext(screen, metadata, tools, history, limit, image);
+  const visible = readingHints(screen);
+  let prompt = buildContext(visible, metadata, tools, history, limit, image);
   if (previous && !history.length) {
     // The last exchange (possibly including long reasoning) was evicted.
     // Rebudget the receipt as data, never as an orphan role=tool message.
-    prompt = buildContext(screen, { ...metadata, previousStep: previous }, tools, history, limit, image);
+    prompt = buildContext(visible, { ...metadata, previousStep: previous }, tools, history, limit, image);
   }
   return { ...prompt, options: { observationIdInInput: true } };
 }
@@ -138,6 +167,8 @@ function buildContext<T extends Evidence, C extends Context>(
       ...screen,
       controls: screen.controls.filter(c => keep.has(c.ref)),
       newLabelRefs: screen.newLabelRefs?.filter(ref => keep.has(ref)),
+      freshContentRefs: screen.freshContentRefs?.filter(ref => keep.has(ref)),
+      freshAuthorRefs: screen.freshAuthorRefs?.filter(ref => keep.has(ref)),
       screenText: screen.screenText.filter(c => keep.has(c.ref)),
       visualIconCenters: screen.visualIconCenters?.filter((_, i) => keep.has('icon' + i)),
     };

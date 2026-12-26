@@ -103,6 +103,19 @@ test('long demonstrations preserve the first and last evidence', async t => {
   assert.equal(input.steps.at(-1).index, 1000);
 });
 
+test('an odd demonstration under a tight budget preserves both ends or fails before invoking', async t => {
+  const requests = model(t, guide);
+  const input = { goal: 'Show settings', recording: { platform: 'android',
+    steps: Array.from({ length: 3 }, () => ({ action: 'tap', inApp: 'com.example.mobile', role: 'Button', label: '搜索' })) } };
+  try {
+    await learnGuide(input, { ...profile, config: { ...profile.config, contextTokens: 2048 } }, AbortSignal.timeout(3000));
+    assert.deepEqual(JSON.parse(requests[0].body.messages.at(-1).content).steps.map(s => s.index), [1, 3]);
+  } catch (error) {
+    assert.equal(error.code, 'CONTEXT_BUDGET');
+    assert.equal(requests.length, 0);
+  }
+});
+
 test('invalid input and cancellation do not contact a model', async t => {
   const requests = model(t, guide);
   for (const bad of [{ goal: ' ' }, { goal: 'x'.repeat(501) }, { recording: {} },

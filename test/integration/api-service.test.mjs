@@ -4,7 +4,7 @@ import { chatArguments } from '../helpers/chat-call.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -85,13 +85,14 @@ function mockDevices(image) {
 async function modelServer() {
   let dialogue;
   let choose;
+  let classify;
   const calls = [];
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const data of req) raw += data;
     const { messages, tools } = JSON.parse(raw);
     const classification = intentReply({ messages, tools });
-    if (classification) return res.end(JSON.stringify(classification));
+    if (classification) return res.end(JSON.stringify(classify?.(classification) ?? classification));
     const message = messages.findLast((entry) => entry.role === 'user' && typeof entry.content === 'string');
     const observation = JSON.parse(message.content);
     dialogue = JSON.parse(messages[1].content).dialogue;
@@ -100,7 +101,8 @@ async function modelServer() {
     const [name, args] = choose?.(observation, tools) ?? (names.includes('act') ? ['act', { action: 'open' }] :
       ['finish', { evidence: observation.controls[0]?.ref, message: 'Settings visible.' }]);
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ model: 'mock', choices: [{ finish_reason: 'tool_calls', message: {
+    res.end(JSON.stringify({ model: 'mock', usage: { prompt_tokens: 123, completion_tokens: 17,
+      prompt_cache_hit_tokens: 42, prompt_cache_miss_tokens: 81 }, choices: [{ finish_reason: 'tool_calls', message: {
       role: 'assistant',
       tool_calls: [{
         id: 'call', type: 'function', function: {
@@ -115,6 +117,7 @@ async function modelServer() {
     close: () => server.close(),
     get dialogue() { return dialogue; },
     set choose(handler) { choose = handler; },
+    set classify(handler) { classify = handler; },
     calls,
   };
 }
@@ -294,8 +297,153 @@ test('standalone CLI controls screen policy, monitors devices and follows a deta
   assert.deepEqual(actions, []);
 });
 
+test('CLI constraints apply on the service and explicit read-only operations cannot mutate the phone', async t => {
+  const { url, device, actions, model, submit, wait, accepted } = await setup(t);
+  const invoke = (...args) => promisify(execFile)(process.execPath, ['dist/cli.js', 'chat', '--device', device.id,
+    '--message', 'Inspect this screen', '--json', ...args], {
+    env: { ...process.env, OMU_API_URL: url, OMU_API_TOKEN: secret }, timeout: 15000,
+  });
+  const chat = await invoke('--mode', 'observe', '--forbid-effects', 'send,pay', '--max-model-calls', '2');
+  assert.equal(JSON.parse(chat.stdout).status, 'succeeded');
+  assert.deepEqual(JSON.parse(chat.stdout).modelUsage, { intent: 1, planning: 1, review: 0, perception: 0, retries: 0 });
+  assert.deepEqual(JSON.parse(chat.stdout).tokenUsage, { reportedCalls: 1, promptTokens: 123,
+    completionTokens: 17, cachedTokens: 42, cacheMissTokens: 81 });
+  assert.equal(model.calls.at(-1).names.includes('tap'), false);
+  await assert.rejects(invoke('--mode', 'almost'), { code: 2 });
+  assert.equal((await submit('chat', { message: 'skip ad', constraints: { mode: 'observe' } })).status, 422);
+  assert.equal((await submit('chat', { message: 'test', constraints: { forbiddenEffects: ['other'] } })).status, 400);
+  assert.equal((await submit('chat', { message: 'test', maxModelCalls: 0 })).status, 400);
+  model.choose = () => ['tap', { target: 'n1' }];
+  const denied = await wait((await accepted('chat', { message: 'Inspect', constraints: { mode: 'observe' } })).id);
+  assert.equal(denied.reason, 'ACTION_NOT_AUTHORIZED');
+  assert.deepEqual(actions, []);
+});
+
+test('automatic continuation inherits the original restrictions and only the remaining model attempts', async t => {
+  const { accepted, wait, drivers, model, actions } = await setup(t);
+  const open = drivers.open;
+  let sessions = 0;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    if (++sessions % 2) session.device.snapshot = async () => { throw Error('TIME_BUDGET'); };
+    return session;
+  };
+  for (const maxModelCalls of [3, 2]) {
+    const parent = await wait((await accepted('chat', { message: 'Inspect', maxModelCalls,
+      constraints: { mode: 'observe' }, maxContinuations: 1 })).id);
+    assert.equal(parent.reason, 'TIME_BUDGET');
+    assert.ok(parent.result.continuedBy);
+    const child = await wait(parent.result.continuedBy);
+    assert.equal(parent.result.modelCalls + child.result.modelCalls, maxModelCalls);
+    if (maxModelCalls === 3) {
+      assert.equal(child.status, 'succeeded');
+      assert.equal(model.calls[0].names.includes('tap'), false);
+    } else assert.equal(child.reason, 'MODEL_CALL_BUDGET');
+  }
+  assert.equal(model.calls.length, 1);
+  assert.deepEqual(actions, []);
+});
+
+test('later intent classification cannot widen an inferred observation-only task on timeout', async t => {
+  const { accepted, wait, drivers, model, actions } = await setup(t);
+  const open = drivers.open;
+  let calls = 0;
+  model.classify = response => {
+    if (++calls === 1) {
+      const fn = response.choices[0].message.tool_calls[0].function;
+      fn.arguments = JSON.stringify({ observationId: 'intent', mode: 'observe', effects: [] });
+    }
+    return response;
+  };
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    const snapshot = session.device.snapshot;
+    session.device.snapshot = async () => {
+      if (calls === 1) throw Error('TIME_BUDGET');
+      return snapshot();
+    };
+    return session;
+  };
+  const parent = await wait((await accepted('chat', { message: 'Inspect', maxContinuations: 1 })).id);
+  const child = await wait(parent.result.continuedBy);
+  assert.equal(child.status, 'succeeded', child.reason);
+  assert.equal(calls, 2);
+  assert.ok(!model.calls[0].names.includes('tap'));
+  assert.deepEqual(actions, []);
+});
+
+test('a timed-out like cannot be clicked a second time by a service continuation', async t => {
+  const { drivers, actions, wait, accepted, model } = await setup(t);
+  const open = drivers.open;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    const initial = await session.device.snapshot();
+    session.device.snapshot = async () => {
+      if (actions.length) throw Error('TIME_BUDGET');
+      return { ...initial, controls: [{ ...initial.controls[0], id: 'like', labels: ['点赞'] }] };
+    };
+    return session;
+  };
+  model.choose = () => ['tap', { target: 'n1' }];
+  const first = await wait((await accepted('chat', { message: '给这个视频点赞', record: false, maxContinuations: 1 })).id);
+  assert.equal(first.reason, 'TIME_BUDGET');
+  assert.equal(first.result.autoContinuable, undefined);
+  assert.equal(first.result.continuedBy, undefined);
+  assert.deepEqual(actions, ['tap']);
+});
+
+test('versioned CLI recording round trip and versionless HTTP replay are guarded, private and model-free', async t => {
+  const { url, directory, device, actions, submit, accepted, wait, get, model } = await setup(t, {});
+  const cli = async (...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['dist/cli.js', ...args, '--json'], {
+      env: { ...process.env, OMU_API_URL: url, OMU_API_TOKEN: secret }, timeout: 15000,
+    });
+    return JSON.parse(stdout);
+  };
+  const recording = { platform: 'android', steps: [
+    { ...action, inApp: app, reading: { label: 'Settings' } },
+    { action: 'check', inApp: app, id: 'done', reading: { label: 'Done' } },
+  ] };
+  const api = new ApiClient({ baseURL: url, token: secret });
+  const chat = await api.json('/api/conversations', { method: 'POST', body: { deviceId: device.id } });
+  const etag = (await api.request('/api/conversations/' + chat.id)).headers.get('etag');
+  const original = await wait((await accepted('step', { step: action, conversationId: chat.id, conversationETag: etag })).id);
+  assert.equal(original.status, 'succeeded', original.reason);
+  const file = join(directory, '录制.json');
+  const exported = await cli('recording', '--conversation', chat.id, '--output', file);
+  assert.equal(exported.stepCount, 1);
+  const tape = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(tape.schemaVersion, 1);
+  const invalid = join(directory, 'unsupported.json');
+  await writeFile(invalid, JSON.stringify({ ...tape, steps: [...tape.steps, { action: 'tap', x: 0, y: 0 }] }));
+  await assert.rejects(cli('replay', '--device', device.id, '--recording', invalid),
+    error => error.code === 2 && JSON.parse(error.stdout).error === 'UNSAFE_REPLAY_STEP');
+  assert.deepEqual(tape.steps, (await get('/api/conversations/' + chat.id + '/recording')).steps);
+  await assert.rejects(cli('recording', '--conversation', chat.id, '--output', file));
+  const played = await cli('replay', '--device', device.id, '--recording', file);
+  assert.equal(played.completedSteps, 1);
+  assert.equal(played.status, 'succeeded');
+  const key = randomUUID();
+  const run = await wait((await accepted('replay', { recording }, key)).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.completedSteps, 2);
+  assert.equal((await submit('replay', { recording }, key)).status, 200);
+  const wrong = await submit('replay', { recording: { ...recording, platform: 'ios' } });
+  assert.equal((await wrong.json()).code, 'RECORDING_PLATFORM_MISMATCH');
+  const bad = await submit('replay', { recording: { ...recording, steps: [...recording.steps, { action: 'unknown' }] } });
+  assert.equal(bad.status, 422);
+  const data = new ApiData(join(directory, 'api'));
+  try {
+    const row = data.db.prepare('SELECT request,job FROM service_runs WHERE id=?').get(run.id);
+    assert.deepEqual(JSON.parse(row.request).input, {});
+    assert.deepEqual(JSON.parse(row.job), {});
+  } finally { data.close(); }
+  assert.deepEqual(actions, ['tap', 'tap', 'tap']);
+  assert.equal(model.calls.length, 0);
+});
+
 test('cancelling the original run follows the committed link and prevents further continuations', async t => {
-  const { drivers, accepted, request, wait } = await setup(t);
+  const { drivers, accepted, request, wait } = await setup(t, undefined, { limits: { runHistoryLimit: 1 } });
   const open = drivers.open;
   let opens = 0;
   const gate = Promise.withResolvers();
@@ -312,6 +460,7 @@ test('cancelling the original run follows the committed link and prevents furthe
   try {
     const next = (await wait(root.id)).result.continuedBy;
     assert.ok(next);
+    await sleep(1200); // Allow a retention pass while the child holds the device.
     const stop = await request('/api/runs/' + root.id + '/cancel', { method: 'POST' });
     assert.equal((await stop.json()).id, next);
     gate.resolve();
@@ -507,7 +656,6 @@ test('continue after manual navigation gives the model the original request and 
   assert.equal(model.dialogue.at(-1).user, message);
   assert.equal(seen.length, 2);
   assert.ok(seen[1].obs.resumed);
-  assert.equal(seen[1].obs.readOnly, true);
   assert.equal(seen[1].tools.some(t => t.function.name === 'tap'), true);
   assert.equal(seen[1].obs.taskProgress, undefined);
   assert.deepEqual(actions, ['tap']);
@@ -896,6 +1044,12 @@ test('HTTP drives the shared device, conversation and agent services without Des
   };
   const agent = await wait((await accepted('agent', { task })).id);
   assert.equal(agent.status, 'succeeded', agent.reason);
+  assert.ok(agent.result.rounds[0].modelCalls >= 1);
+  assert.deepEqual(agent.result.rounds[0].tokenUsage,
+    { reportedCalls: 1, promptTokens: 123, completionTokens: 17, cachedTokens: 42, cacheMissTokens: 81 });
+  assert.ok(agent.result.rounds[0].decisions >= 1);
+  assert.ok(agent.result.rounds[0].durationMs >= 0);
+  assert.deepEqual(agent.result.rounds[0].missing, []);
   const workbench = '/api/runs?view=workbench&deviceId=' + device.id + '&limit=1';
   const first = await get(workbench);
   assert.deepEqual(first.items.map(r => r.id), [agent.id]);

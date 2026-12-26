@@ -114,7 +114,12 @@
             <button class="text-button" id="more-chats" data-i18n="moreChats" hidden>Load more chats</button>
             <button class="text-button" id="manage-chats" type="button" aria-haspopup="dialog" data-i18n="manageChats" disabled>Manage history</button>
             <button class="text-button" id="learn-chat" data-i18n="guideFromChat" hidden>Learn from chat</button>
+            <button type="button" class="text-button" id="export-recording" data-i18n="exportRecording"
+              data-i18n-title="recordingPrivacy" hidden>Export recording</button>
+            <button type="button" class="text-button" id="open-replay" aria-haspopup="dialog"
+              data-i18n="openReplay" disabled>Review replay…</button>
           </div>
+          <p id="replay-status" class="hint" role="status" hidden></p>
           <div class="chat-stream" id="chat-stream">
             <div class="chat-empty" id="chat-empty">
               <span class="empty-chat-icon" aria-hidden="true"></span>
@@ -310,6 +315,20 @@
           <button type="button" id="chat-delete-cancel" class="outline" data-i18n="cancel">Cancel</button>
         </div>
       </form>
+    </dialog>
+    <dialog id="replay-dialog" aria-labelledby="replay-heading" aria-describedby="replay-warning">
+      <h2 id="replay-heading" data-i18n="runReplay">Recording replay</h2>
+      <p id="replay-target"></p>
+      <p id="replay-warning" data-i18n="replayWarning"></p>
+      <pre id="replay-source" tabindex="0" data-i18n-aria-label="replaySteps"></pre>
+      <label class="checkbox">
+        <input type="checkbox" id="replay-reviewed" />
+        <span data-i18n="replayReviewed">I reviewed these steps and the destination.</span>
+      </label>
+      <div class="manage-actions">
+        <button type="button" id="replay-cancel" class="outline" data-i18n="cancel">Cancel</button>
+        <button type="button" id="replay-confirm" class="primary" data-i18n="confirmReplay" disabled>Run on phone</button>
+      </div>
     </dialog>
     <dialog id="guide-dialog" aria-labelledby="guide-heading">
       <h2 id="guide-heading"></h2>

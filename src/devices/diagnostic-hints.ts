@@ -19,6 +19,10 @@ const hints: Record<string, { en: string; 'zh-CN': string }> = {
     en: 'Unlock the phone and keep it connected.',
     'zh-CN': '请解锁手机并保持连接。',
   },
+  LOCK_STATE_UNAVAILABLE: {
+    en: 'Could not verify that the phone is unlocked. Check its connection and refresh the screen.',
+    'zh-CN': '无法确认手机已解锁，请检查设备连接并刷新画面。',
+  },
   DEVICE_AUTH_REQUIRED: {
     en: 'Complete the unlock verification on the phone.',
     'zh-CN': '请在手机上完成解锁验证。',

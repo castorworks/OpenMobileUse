@@ -1,12 +1,52 @@
 import { verifyForeground } from '../../execution/executor.js';
 import { observationSignal } from '../../execution/observation.js';
-import { isAppIdentifier, type LaunchStep } from '../../execution/step-model.js';
+import { checkVisualTarget, isAppIdentifier, pointInView, screenAvailable, type LaunchStep, type Step, type View } from '../../execution/step-model.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
 import { adbPath, run } from '../../host/toolchain.js';
 import { request } from '../appium/protocol.js';
 import type { AppiumSession, DeviceProbes, WebDriverOptions } from '../appium/session.js';
 import { ActionRejected } from '../session.js';
+import { motionPoints } from '../gestures.js';
 import { AndroidScreen } from './screen.js';
+import { checkVisualWindow } from './visual-safety.js';
+
+// A timed-out source command can keep UiAutomator2's command queue blocked.
+// Cross-check ActivityManager and the focused primary display instead of
+// letting a later verification wait behind that same request.
+function bridgeWindow(displays: string, activities: string, expected?: View, allowNewActivity = false) {
+  const primary = displays.split(/(?=^[ \t]*Display: mDisplayId=)/m)
+    .filter(section => /^[ \t]*Display: mDisplayId=0\b/.test(section));
+  if (primary.length !== 1) throw Error('FOREGROUND_WINDOW_AMBIGUOUS');
+  const focused = [...primary[0].matchAll(/^[ \t]*mCurrentFocus=(Window\{[\da-f]+ (u\d+) ([\w.]+)\/([\w.$]+)\})\s*$/gmi)];
+  const resumed = [...activities.matchAll(/^[ \t]*(?:mResumedActivity:|topResumedActivity=)\s*ActivityRecord\{[\da-f]+ (u\d+) ([\w.]+)\/([\w.$]+)(?=\s|\})/gmi)];
+  if (focused.length !== 1 || resumed.length !== 1) throw Error('FOREGROUND_WINDOW_AMBIGUOUS');
+  const [, identity, user, app, activity] = focused[0];
+  const full = (name: string) => name.startsWith('.') ? app + name : name;
+  if (resumed[0][1] !== user || resumed[0][2] !== app || full(resumed[0][3]) !== full(activity))
+    throw Error('STALE_OBSERVATION: ANDROID_RESUMED_ACTIVITY_CHANGED');
+  if (expected) {
+    const frames = [...primary[0].matchAll(/^\s*DisplayFrames\s+w=(\d+)\s+h=(\d+)\s+r=(?:ROTATION_)?(\d+)\b/gm)];
+    // Only a new observation can follow an activity transition. Never bind
+    // an outstanding gesture to a different user, app or window instance.
+    const changed = full(expected.window) !== full(activity);
+    const transition = allowNewActivity && changed && expected.windowIdentity?.split(' ')[1] === user;
+    if (expected.app !== app || (!transition && (expected.windowIdentity !== identity || changed)))
+      throw Error('STALE_OBSERVATION: ANDROID_VISUAL_WINDOW_CHANGED');
+    if (frames.length !== 1) throw Error('DISPLAY_GEOMETRY_UNAVAILABLE');
+    const [, width, height, angle] = frames[0].map(Number);
+    if (width !== expected.width || height !== expected.height ||
+        (angle < 4 ? angle * 90 : angle) !== expected.rotation)
+      throw Error('STALE_OBSERVATION: ANDROID_VISUAL_DISPLAY_CHANGED');
+  }
+  const window = expected && full(expected.window) === full(activity) ? expected.window : activity;
+  return { app, window, windowIdentity: identity };
+}
+
+export function bridgeForeground(displays: string, activities: string, expected?: View) {
+  return bridgeWindow(displays, activities, expected).app;
+}
+
+type BridgeGesture = { kind: 'back' } | Extract<Step, { kind: 'swipe' } | { kind: 'tap'; point: unknown }>;
 
 export function androidCapabilities(options: WebDriverOptions, legacyIdleTimeoutMs?: number) {
   const caps: Record<string, unknown> = {
@@ -23,8 +63,28 @@ export function androidCapabilities(options: WebDriverOptions, legacyIdleTimeout
   return caps;
 }
 
+// PackageManager exposes literal labels on some builds. A resource ID or
+// an activity class is not a display name. Ignore conflicting launcher rows.
+function launcherLabels(dump: string) {
+  const labels = new Map<string, string>();
+  for (const entry of dump.split(/^[ \t]*Activity #\d+:[ \t]*\r?$/m).slice(1)) {
+    const packages = new Set([...entry.matchAll(/^[ \t]*packageName=(\S+)/gm)].map(m => m[1]));
+    const [id] = packages;
+    if (packages.size !== 1 || !isAppIdentifier(id)) continue;
+    const candidates = entry.matchAll(/^[ \t]*(?:labelRes=\S+[ \t]+)?nonLocalizedLabel=([^\r\n]*?)(?=[ \t]+(?:icon|banner|logo)=|\r?$)/gm);
+    for (const match of candidates) {
+      const label = match[1].trim();
+      if (!label || label === 'null' || label.length > 100 || /^@|^0x[\da-f]+$/i.test(label)) continue;
+      labels.set(id, labels.has(id) && labels.get(id) !== label ? '' : label);
+      break;
+    }
+  }
+  return labels;
+}
+
 export class AndroidAdapter {
   private readonly adb = adbPath();
+  private labelCache?: { user: string; locale: string; expires: number; labels: Map<string, string> };
   readonly screen: AndroidScreen;
   readonly settings = bluetoothDefinition.apps.android;
 
@@ -44,8 +104,11 @@ export class AndroidAdapter {
   }
 
   shell(args: string[], timeout?: number) {
+    const read = args[0] === 'dumpsys' || (args[0] === 'am' && args[1] === 'get-current-user') ||
+      (args[0] === 'settings' && args[3] === 'get') ||
+      (args[0] === 'cmd' && args[1] === 'package' && args[2] === 'query-activities');
     return run(this.adb, ['-s', this.session.id, 'shell', ...args], timeout,
-      args[0] === 'dumpsys' ? observationSignal() : undefined);
+      read ? observationSignal() : undefined);
   }
 
   async currentUser() {
@@ -54,7 +117,97 @@ export class AndroidAdapter {
     return /^\d+$/.test(id) ? id : 'current';
   }
 
+  async launcherNames(user: string) {
+    const locale = await this.shell(['settings', '--user', user, 'get', 'system', 'system_locales'], 1000).catch(() => '');
+    observationSignal()?.throwIfAborted();
+    const cached = this.labelCache;
+    if (cached && cached.user === user && cached.locale === locale && cached.expires > performance.now())
+      return cached.labels;
+    const dump = await this.shell(['cmd', 'package', 'query-activities', '--user', user,
+      '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER'], 3000).catch(() => '');
+    observationSignal()?.throwIfAborted();
+    const labels = launcherLabels(dump);
+    // Bound the cache to this driver, user and language. Never reuse an
+    // unresolved profile or a transiently unavailable list.
+    if (labels.size && user !== 'current' && /^[\w,-]+$/.test(locale) && locale !== 'null')
+      this.labelCache = { user, locale, labels, expires: performance.now() + 15_000 };
+    return labels;
+  }
+
+  // This is a transport hint only. Each observation must independently
+  // verify its focused window, current activity and full display geometry.
+  private bridged?: View;
+  get usingBridge() { return !!this.bridged; }
+  clearBridge() { this.bridged = undefined; }
+
+  async recheckBridgeWindow() {
+    const last = this.bridged;
+    if (!last) return;
+    try {
+      const [displays, activities] = await this.bridgeReports();
+      const current = bridgeWindow(displays, activities, last, true);
+      return { ...last, ...current, controls: [], layout: null };
+    } catch (error) {
+      // Activity transitions can briefly report no focus or disagree about
+      // the resumed activity. Retry the reports, never reuse the old frame.
+      if (!(error instanceof Error && (error.message === 'FOREGROUND_WINDOW_AMBIGUOUS' ||
+          error.message === 'STALE_OBSERVATION: ANDROID_RESUMED_ACTIVITY_CHANGED')))
+        this.clearBridge();
+      throw error;
+    }
+  }
+
+  private bridgeReports() {
+    return Promise.all([
+      this.shell(['dumpsys', 'window', 'displays'], 4000),
+      this.shell(['dumpsys', 'activity', 'activities'], 4000),
+    ]);
+  }
+
+  async checkBridgeForeground(expected?: View) {
+    const [displays, activities] = await this.bridgeReports();
+    const app = bridgeForeground(displays, activities, expected);
+    if (expected) this.bridged = { ...expected, controls: [], layout: null };
+    return app;
+  }
+
+  async bridgeGesture(view: View, step: BridgeGesture, signal?: AbortSignal, verify?: () => Promise<boolean>) {
+    signal?.throwIfAborted();
+    if (!view.visualFallback || !view.windowIdentity || this.bridged?.windowIdentity !== view.windowIdentity)
+      throw Error('STALE_OBSERVATION');
+    screenAvailable(view);
+    checkVisualTarget(view, step);
+    let args: string[];
+    if (step.kind === 'back') args = ['keyevent', 'KEYCODE_BACK'];
+    else {
+      const points = step.kind === 'tap' ? [step.point] : [step.from, step.to];
+      if (points.some(p => ![p.x, p.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)))
+        throw Error('COORDINATE_OUT_OF_RANGE');
+      if (step.kind === 'tap') {
+        const { x, y } = pointInView(view, step.point);
+        args = ['tap', String(x), String(y)];
+      } else {
+        if (!Number.isInteger(step.duration) || step.duration < 1 || step.duration > 10_000) throw Error('INVALID_SWIPE');
+        const { from, to } = motionPoints(view, step);
+        args = ['swipe', String(from.x), String(from.y), String(to.x), String(to.y), String(step.duration)];
+      }
+    }
+    const [safety, [displays, activities]] = await Promise.all([
+      checkVisualWindow(this, view.app, view.window, view), this.bridgeReports(),
+    ]);
+    signal?.throwIfAborted();
+    bridgeForeground(displays, activities, view);
+    if (safety.identity !== view.windowIdentity || safety.statusBarHeight !== view.visualStatusBarHeight ||
+        safety.editorInactive !== view.visualEditorInactive) throw Error('STALE_OBSERVATION');
+    // Choose one transport before dispatch. A lost shell response must go
+    // through the normal receipt verifier, never a second WebDriver write.
+    await this.session.dispatch(step.kind, async () => {
+      if (await this.shell(['input', ...args])) throw Error('ANDROID_INPUT_UNCONFIRMED');
+    }, verify);
+  }
+
   foregroundApp() {
+    if (this.bridged) return this.checkBridgeForeground();
     return this.session.mobile<string>('getCurrentPackage');
   }
 

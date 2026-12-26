@@ -243,6 +243,16 @@ test('only a complete pre-dispatch Back lock receipt can clear an old collection
   }
 });
 
+test('a current authorization failure cannot clear a pending action review', async t => {
+  const store = await fixture(t);
+  const first = store.begin('Draft a reply');
+  const state = { request: 'Draft a reply', review: true, wroteState: true, constraints: { forbiddenEffects: ['send'] } };
+  store.save(first, state);
+  store.complete(first, 'failed', 'ACTION_NOT_AUTHORIZED');
+  store.restart();
+  assert.deepEqual(store.previous(store.begin('continue', first.id)), state);
+});
+
 test('continue can resume an older pre-dispatch authorization pause', async t => {
   const store = await fixture(t);
   const request = '打开微信，给 ricl 发消息，说你好';

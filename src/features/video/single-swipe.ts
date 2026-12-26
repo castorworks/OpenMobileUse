@@ -11,7 +11,7 @@ function swipeCommand(before: string, after: string) {
     .replace(/^(?:(?:请你?|麻烦你?|帮我|给我|先|再|并且?|继续|(?:please|kindly|just|only|exactly|first|now)\b)\s*)+/iu, '');
   if (lead && (!/^在.{1,40}$/u.test(lead) || /搜|查找|输入|填写|查看|阅读|说明|解释|包含|不要|禁止|每/u.test(lead)))
     return false;
-  return /^\s*(?:$|[,，。；;.!！\n]|之后|后|再|然后|接着|随后|并|就|即可|吧|告诉我|看看|\b(?:and|then|on|in|to|for|please)\b)/iu.test(after);
+  return /^\s*(?:列表|页面)?\s*(?:$|[,，。；;.!！\n]|之后|后|再|然后|接着|随后|并|就|即可|吧|告诉我|看看|\b(?:and|then|on|in|to|for|please)\b)/iu.test(after);
 }
 
 // Only a request made by the user can allocate a one-swipe limit. Reading a

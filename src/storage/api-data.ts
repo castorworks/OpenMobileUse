@@ -494,8 +494,11 @@ export class ApiData {
     `).get(id, turn);
     if (!row || row.status === 'succeeded') return;
     // Older builds paused before dispatch. Resume from the last observation on an explicit continuation.
-    if (row.reason === 'ACTION_NOT_AUTHORIZED')
-      return { request: String(row.content), ...(row.body ? JSON.parse(String(row.body)) as Checkpoint : {}), review: false };
+    if (row.reason === 'ACTION_NOT_AUTHORIZED') {
+      const saved = row.body ? JSON.parse(String(row.body)) as Checkpoint : undefined;
+      if (saved && (saved.trace || saved.wroteState || saved.constraints)) return saved;
+      return { request: String(row.content), ...saved, review: false };
+    }
     if (['ACTION_OUTCOME_UNKNOWN', 'ACTION_REVIEW_REQUIRED', 'RESUME_REVIEW_REQUIRED']
       .includes(String(row.reason))) return { request: String(row.content), review: true };
     // A hard service timeout can race the final turn deadline. Preserve the

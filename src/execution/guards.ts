@@ -29,7 +29,12 @@ export function screenAvailable(view: View) {
 export async function checkDeviceLock(device: StepDevice, state?: ScreenState) {
   if (!state && device.screen) state = await getLockState(device.screen);
   if (state) checkScreenState(state);
-  if (device.isLocked && await device.isLocked().catch(() => false)) throw Error('DEVICE_LOCKED');
+  const locked = await device.isLocked?.().catch(() => undefined);
+  if (locked === true) throw Error('DEVICE_LOCKED');
+  // A driver without probes still relies on native lock-screen markers.
+  // Once probes are configured, at least one must explicitly confirm unlock.
+  if ((state || device.screen || device.isLocked) && state?.lock !== 'unlocked' && locked !== false)
+    throw observationFailure('LOCK_STATE_UNAVAILABLE', 'SCREEN_LOCK_UNVERIFIED');
 }
 
 type ObservationScope =

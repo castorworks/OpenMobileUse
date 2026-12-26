@@ -13,7 +13,7 @@ class ReaderModel extends BaseChatModel {
     const { observationId, controls } = JSON.parse(messages.findLast(HumanMessage.isInstance).content);
     this.toolsSeen.push(tools.map(t => t.function.name));
     if (observationId === 'intent') {
-      const args = { observationId, mode: 'read', input: 'deny', scope: 'restricted', effects: [] };
+      const args = { observationId, mode: 'read', effects: [] };
       const message = new AIMessage({ content: '', tool_calls: [{ id: 'intent', name: 'classify_intent', args }] });
       return { generations: [{ text: '', message }] };
     }

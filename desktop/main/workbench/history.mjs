@@ -87,7 +87,7 @@ export async function readConversation(api, signal, deviceId, chatId, cursor) {
   };
 }
 
-const visible = (run) => ['chat', 'agent'].includes(run.kind);
+const visible = (run) => ['chat', 'agent', 'replay'].includes(run.kind);
 const active = (run) => visible(run) && !terminalRunStatus(run.status);
 
 export async function runSummaries(api, signal, deviceId) {

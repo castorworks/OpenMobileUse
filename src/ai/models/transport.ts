@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
-export type RequestTimeout = number | ((bytes: number, maxTokens: number) => number);
+export type RequestTimeout = number | ((bytes: number, maxTokens: number, timedOut?: boolean) => number);
 export type Endpoint = {
   model: string;
   baseURL: string;
@@ -15,8 +15,8 @@ export function completionsTransport(config: Endpoint, transport: typeof fetch) 
   const maxRetries = config.maxRetries ?? 2;
   let retryAt = 0;
   return async (body: string, deadline: number, count: () => void, maxTokens: number, cancellation?: AbortSignal) => {
-    const requestTimeoutMs = typeof config.requestTimeoutMs === 'function'
-      ? config.requestTimeoutMs(Buffer.byteLength(body), maxTokens) : config.requestTimeoutMs;
+    const bytes = Buffer.byteLength(body);
+    let timedOut = false;
     for (let attempt = 0; ; attempt++) {
       while (retryAt > Date.now() && Date.now() < deadline) {
         try {
@@ -28,6 +28,8 @@ export function completionsTransport(config: Endpoint, transport: typeof fetch) 
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new Error('TIME_BUDGET');
       if (cancellation?.aborted) throw new Error('CANCELLED');
+      const requestTimeoutMs = typeof config.requestTimeoutMs === 'function'
+        ? config.requestTimeoutMs(bytes, maxTokens, timedOut) : config.requestTimeoutMs;
       const timeoutMs = Math.min(remaining, requestTimeoutMs ?? remaining);
       const timeout = AbortSignal.timeout(timeoutMs);
       const signal = cancellation ? AbortSignal.any([timeout, cancellation]) : timeout;
@@ -51,6 +53,7 @@ export function completionsTransport(config: Endpoint, transport: typeof fetch) 
         if (cancellation?.aborted) throw new Error('CANCELLED');
         if (Date.now() >= deadline || (timeout.aborted && timeoutMs === remaining))
           throw new Error('TIME_BUDGET');
+        timedOut ||= timeout.aborted;
         res = undefined;
       }
       if (payload !== undefined) return payload;
@@ -61,9 +64,10 @@ export function completionsTransport(config: Endpoint, transport: typeof fetch) 
         const ms = /^\d+(\.\d+)?$/.test(header)
           ? Number(header) * 1000
           : Date.parse(header) - Date.now();
-        if (Number.isFinite(ms)) delay = Math.max(0, ms);
+        // A zero or stale Retry-After is not permission to spin.
+        if (Number.isFinite(ms)) delay = Math.max(ms, Math.min(delay, 150 * 2 ** Math.min(attempt, 2)));
       }
-      if (retry) retryAt = Date.now() + delay;
+      if (retry) retryAt = Date.now() + delay + (delay ? Math.floor(Math.random() * 60) : 0);
       if (!retry || attempt >= maxRetries) {
         if (res) throw new Error('MODEL_HTTP_' + res.status);
         throw new Error(timeout.aborted ? 'MODEL_REQUEST_TIMEOUT' : 'MODEL_NETWORK_ERROR');

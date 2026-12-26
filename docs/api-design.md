@@ -79,6 +79,12 @@ Use `activeOnly=true` for unfinished runs. Turn summaries last as long as their 
 
 ### Run requests and results
 
+When an Android hierarchy is unavailable and pixels keep changing, a capture may return a read-only `stable: false` frame after consecutive safety checks in the same window. It has no gesture, back or acknowledgement token. Chat uses matching text from two observations and checks it again before saving or finishing. An explicitly requested Discover tab on the Weibo visitor feed requires separate verification of the fixed footer and adjacent labels. Changing timeline content is never a coordinate target.
+
+For scrolling tasks, `evidence[].afterAction` distinguishes readings before and after device actions. New text indicates a content change. To measure travel, multiple distinct rows must move together in the same list. Without matching anchors, or after a reversal, layout change or resumption, the service cannot infer a viewport distance from a gesture.
+
+Chat `result.tokenUsage` and Agent `result.rounds[i].tokenUsage` include provider-reported input, output and optional cache counts. Only responses with valid `promptTokens` and `completionTokens` contribute to `reportedCalls`. Totals are partial if `reportedCalls` is below `modelCalls`. Missing usage remains unknown. See [task evaluation](task-eval.md).
+
 For `POST /api/runs`, `kind` determines the shape of `input`. The common fields are `deviceId`, `kind`, and `input`, with optional `onBusy`, `startWithinMs`, `timeoutMs`, and `preview`. `onBusy` defaults to `reject`. Use `queue` to wait for an available slot and provide the maximum wait in `startWithinMs`. Single-step actions that depend on an existing observation use `reject`. `timeoutMs` starts when session preparation begins and is capped by the service. `preview` defaults to `false`. Enabling it allows clients to receive PNG artifact events.
 
 | `kind` | Input | Main result |
@@ -87,7 +93,16 @@ For `POST /api/runs`, `kind` determines the shape of `input`. The common fields 
 | `diagnose` | Empty object | Toolchain, `probes`, `controllable`, and a summary of actions awaiting review. |
 | `step` | `step`, `observationId?`, `livePreview?`, `recordSkill?`, `conversationId?`, `conversationETag?` | Action result and verification. Choose a temporary recorded step or the specified conversation recording. |
 | `chat` | `message`, `conversationId?`, `conversationETag?`, `modelProfile?`, `useImages?`, `record?`, `guideRef?` | `conversationId`, turn, `answer`, `replyRequested`, optional `autoContinuable`, `modelCalls`, and `confirmedStepCount`. Omitting the conversation ID creates a conversation. When the model uses a skill the result includes `guideRef` with its ID, revision and name. |
-| `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Original task checkpoints, evidence, results for each round, and failure reasons. |
+| `agent` | Either `taskId` or the contents of an existing `task` file. `modelProfile`, `useImages`, and `repeat` are optional. | Per-round evidence, failure reason, `decisions`, `modelCalls`, `durationMs` and `missing`. |
+| `replay` | `recording` contains a reviewed `{schemaVersion: 1, platform, steps}` or the versionless recording download. | `completedSteps` counts completed steps. No model, queueing or automatic retries. |
+
+For `chat`, set `input.constraints.mode` to `observe` for the current screen, `read` for navigation without editing or recognized writes, or `operate` for requested operations. Use `forbiddenEffects` to exclude any of `send`, `publish`, `submit`, `delete`, `order`, `pay` and `transfer`. Explicit limits narrow the model's assessment and survive continuation. Use `operate` for tasks that need search text entry, excluding external actions as appropriate.
+
+`input.maxModelCalls` accepts 1 to 1000 attempts, default 256, shared across automatic continuations. Exhaustion yields `MODEL_CALL_BUDGET`. Repeated model errors also have a retry ceiling. `result.modelUsage` counts attempts by `intent`, `planning`, `perception` and `review`. The `retries` count is a subset of those attempts. Review and planning share a default input limit of 128,000 bytes. Large reviews use bounded batches followed by an overall assessment. Incomplete verification cannot count as success.
+
+`replay` requires `runs:submit` on the device. The service holds submitted steps in memory and stores an empty run input and the idempotency digest. The original conversation keeps its recording. The service validates every step before execution and checks the platform, app, target and recorded state during replay. Include `check` or `waitFor` for a verifiable final state. See [Recording and replay](cli.md#recording-and-replay).
+
+After history eviction, the service keeps deduplication metadata for `runRetentionMs`. An identical retry returns `409 IDEMPOTENCY_RESULT_EXPIRED` with the original ID and does not dispatch. Active continuations retain their parents for lookup and cancellation. A restart interrupts unclaimed writes with `RUN_INTERRUPTED` unless explicitly queued with a valid start deadline.
 
 On Android, `visualFallback: true` in a `diagnose`, `capture` or `step` result indicates that the service used a screenshot because the native hierarchy was unavailable. An empty `controls` array in this mode cannot prove that a control disappeared. Send taps or swipes using a valid `observationId` and normalized coordinates. The service checks the window identity and image content again. Use the mode of the returned `frame`, if present, for the next action.
 
@@ -108,6 +123,8 @@ The reviewer must also assess whether the answer delivers the requested content 
 | `unverified` | On `failed` with `GOAL_UNVERIFIED`, verify the outcome before taking further action. |
 
 Each entry in `result.evidence` has a task-local ID, app, timestamp and native or OCR readings. The reviewer cites these IDs in `completion.cited`. For an `expected` count supplied by the model, the service counts distinct normalized first fields among cited records. Model notes and legacy free text cannot supply citations. Semantic checks and the requested count depend on the model. Identically named entries may need manual review. Early exits, handoffs, older results and local commands may omit `completion`. Always check the run status and reason.
+
+A native field with `truncated: true` contains only a prefix shortened by the service. It cannot verify the end of the text. Older responses may omit this marker.
 
 To collect the first N result titles, send this body to `POST /api/runs` with a bearer token and an `Idempotency-Key` header. Replace the example device ID with the target ID from `GET /api/devices`.
 

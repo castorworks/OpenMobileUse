@@ -6,11 +6,42 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { Harmony } from '../../../dist/devices/harmony/driver.js';
+import { readObservation, withObservationSignal } from '../../../dist/execution/observation.js';
 import { NativeServiceDrivers } from '../../../dist/service/devices/drivers.js';
 import { harmonyPreview } from '../../../dist/service/devices/harmony-preview.js';
 import { hosPreview } from '../../../dist/service/devices/hos-preview.js';
 
 const target = { id: 'phone', platform: 'harmony', available: true };
+
+for (const operation of ['snapshot', 'screenshot']) test('Harmony cancels ' + operation + ' reads but cleans its remote file', async () => {
+  const ctrl = new AbortController();
+  const calls = [];
+  const phone = new Harmony('offline', assert.fail, async (_, args, timeout, signal) => {
+    calls.push(args.slice(3, 5));
+    if (args[3] === 'rm') {
+      assert.equal(signal, undefined);
+      assert.equal(timeout, 2000);
+      return '';
+    }
+    assert.equal(signal, ctrl.signal);
+    ctrl.abort(Error('CANCELLED'));
+    return args.at(-1);
+  });
+  await assert.rejects(readObservation(() => phone[operation](), ctrl.signal), /CANCELLED/);
+  assert.deepEqual(calls, [['uitest', operation === 'snapshot' ? 'dumpLayout' : 'screenCap'], ['rm', '-f']]);
+});
+
+test('Harmony never cancels a dispatched gesture with an observation signal', async () => {
+  const ctrl = new AbortController();
+  const phone = new Harmony('offline', async (_, perform) => perform(), async (_, args, timeout, signal) => {
+    assert.equal(signal, undefined);
+    assert.deepEqual(args.slice(3), ['uitest', 'uiInput', 'keyEvent', 'Back']);
+    ctrl.abort();
+    return 'No Error';
+  });
+  await withObservationSignal(ctrl.signal, () => phone.back());
+  assert.ok(ctrl.signal.aborted);
+});
 const data = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
 test('Harmony previews run one readonly screenshot at a time and release on abort', async t => {

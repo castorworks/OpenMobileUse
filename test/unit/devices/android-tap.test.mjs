@@ -46,6 +46,8 @@ async function driver(t, find, rect = {}) {
     return Response.json({ value });
   });
   const dev = await WebDriver.open('android', 'test', async (_kind, perform) => perform(), 'foreground');
+  t.mock.method(dev.screen, 'getLockState', async () => ({ power: 'awake', lock: 'unlocked' }));
+  t.mock.method(dev, 'isLocked', async () => false);
   return { dev, clicks, lookups };
 }
 

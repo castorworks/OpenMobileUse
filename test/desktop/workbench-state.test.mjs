@@ -160,6 +160,25 @@ test('a stale video refresh clears manual targets without reporting a failed dev
   assert.equal(ui.button('chat-resume').disabled, false);
 });
 
+test('iOS Back ignores unsafe navigation candidates from older services', async () => {
+  const actions = [];
+  const ui = desktop(undefined, undefined, async (_, action) => {
+    actions.push(action);
+    return { result: { status: 'succeeded' } };
+  });
+  ui.setDevice({ platform: 'ios' });
+  const role = 'XCUIElementTypeButton';
+  const button = label => ({ role, id: label, labels: [label], enabled: true, navigation: true });
+  ui.show({ observationId: 'old', controls: [button('Publish')] });
+  await ui.button('back').onclick();
+  ui.state().hit = 0;
+  await ui.button('back').onclick();
+  assert.deepEqual(actions, []);
+  ui.show({ observationId: 'fresh', controls: [button('Publish'), button('返回')] });
+  await ui.button('back').onclick();
+  assert.deepEqual(actions, [{ action: 'back', id: '返回', role }]);
+});
+
 test('a moving carousel frame enables only manual system Back and only while current', async () => {
   const actions = [];
   const ui = desktop(undefined, undefined, async (...args) => {

@@ -45,7 +45,7 @@ function expireAfter(t, replies) {
 }
 
 async function run(device, choose, useImages = false, {
-  user = '浏览并总结', preview, platform = 'android', contextBytes, recognizeText, clock, locator, locatorFormat,
+  user = '浏览并总结', preview, platform = 'android', contextBytes, recognizeText, clock, locator, locatorFormat, intent,
 } = {}) {
   const records = [],
     events = [];
@@ -94,7 +94,7 @@ async function run(device, choose, useImages = false, {
     useImages,
     preview,
     recognizeText,
-    { locator, locatorFormat },
+    { locator, locatorFormat, ...(intent && { intent }) },
   );
   return { result, records, events };
 }
@@ -145,13 +145,17 @@ test('chat retries with other tools after a rejected keyboard dismissal without 
   }
 });
 
-test('driver lock probe takes precedence over stale foreground, with native fallback when unsupported', async () => {
+test('a failed driver lock probe stops the turn, with native fallback only when no probe is configured', async () => {
   const device = phone([control('sl_clock')]);
   device.view.app = 'com.ohos.sceneboard';
   device.isLocked = async () => true;
   const locked = await run(device, () => assert.fail('no decision'), false, { user: 'Open Notes' });
   assert.match(locked.result.answer, /unlock/);
   device.isLocked = async () => { throw Error('unsupported'); };
+  const unknown = await run(device, () => assert.fail('no decision'), false, { user: 'Open Notes' });
+  assert.equal(unknown.result.reason, 'LOCK_STATE_UNAVAILABLE');
+  assert.match(unknown.result.answer, /lock state/);
+  delete device.isLocked;
   const free = await run(device, () => ['finish', { evidence: 'foreground', message: 'ok' }]);
   assert.equal(free.result.status, 'succeeded');
   device.view.app = 'example.clock';
@@ -1005,9 +1009,28 @@ test('alternating image inspection and location on one page warns the planner an
   assert.deepEqual(records, []);
 });
 
-test('a coordinate and misleading model label cannot override an OCR send button', async () => {
+for (const vision of [true, false]) {
+  test('read-only chat blocks ' + (vision ? 'a visual tap without a control' : 'an OCR tap on a write label'), async () => {
+    const device = phone();
+    visualView(device.view, 'chat', await searchIcon());
+    const taps = [];
+    device.perform = async step => taps.push(step.kind);
+    const { records } = await run(device, obs => {
+      if (taps.length || obs.lastBlocker) return stop;
+      return vision ? ['tap_visual', { x: .9, y: .1, label: '更多' }] : ['tap', { target: obs.screenText[0].ref }];
+    }, vision, {
+      user: '打开微信，查看 RicL 的信息',
+      intent: { observeOnly: false, readOnly: true, requested: [] },
+      recognizeText: async () => vision ? [] : [{ text: '关注', x: .9, y: .1, confidence: 1 }],
+    });
+    assert.deepEqual(taps, []);
+    assert.deepEqual(records, []);
+  });
+}
+
+test('a misleading model label cannot override a send button observed by OCR', async () => {
   const device = phone();
-  visualView(device.view, 'ocr-send', await searchIcon());
+  visualView(device.view, 'chat', await searchIcon());
   const { result, records } = await run(device, () => ['tap_visual', { x: .9, y: .1, label: '搜索' }], true, {
     user: '搜索 DeepSeek，把结果发给我',
     recognizeText: async () => [{ text: '发送', x: .9, y: .1, confidence: 1 }],
@@ -1016,14 +1039,35 @@ test('a coordinate and misleading model label cannot override an OCR send button
   assert.deepEqual(records, []);
 });
 
-test('read-only requests block a write label exposed only through OCR', async () => {
+test('a live visual tap cannot follow an identical icon into another row of an unchanged native tree', async () => {
+  const device = phone([{ ...control('title', 'Text'), labels: ['推荐'] }]);
+  const icon = await searchIcon();
+  const changed = await sharp(await frame('#eeeeee')).composite([{ input: Buffer.from(
+    '<svg width="200" height="400"><circle cx="77" cy="237" r="9" fill="none" stroke="black" stroke-width="3"/><path d="M84 244 L93 253" stroke="black" stroke-width="3"/></svg>'
+  ) }]).png().toBuffer();
+  let moved = false;
+  device.screenshot = async () => moved ? changed : icon;
+  const { records, events } = await run(device, (_, tools) => {
+    if (moved) return stop;
+    if (!tools.includes('tap_visual')) return ['inspect_screen', {}];
+    moved = true;
+    return ['tap_visual', { x: .9, y: .1, label: '搜索' }];
+  }, true, { recognizeText: async () => [] });
+  assert.ok(events.includes('VISUAL_TARGET_UNCLEAR'));
+  assert.deepEqual(records, []);
+});
+
+test('a current OCR ref cannot tap identical text after it moves to another row', async () => {
   const device = phone();
-  visualView(device.view, 'read-only', await frame('white'));
-  const { result, records } = await run(device, obs => ['tap', { target: obs.screenText[0].ref }], false, {
-    user: '只查看页面，不要改动',
-    recognizeText: async () => [{ text: '关注', x: .6, y: .3, confidence: 1 }],
-  });
-  assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED');
+  const image = await frame('white');
+  device.screenshot = async () => image;
+  let moved = false;
+  const { records, events } = await run(device, obs => {
+    if (moved) return stop;
+    moved = true;
+    return ['tap', { target: obs.screenText[0].ref }];
+  }, false, { recognizeText: async () => [{ text: '详情', x: .4, y: moved ? .8 : .2, confidence: 1 }] });
+  assert.ok(events.includes('STALE_OBSERVATION'));
   assert.deepEqual(records, []);
 });
 

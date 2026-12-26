@@ -1,6 +1,6 @@
 import { t } from '../i18n/index.mjs';
 
-export const blockedScreens = new Set(['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN']);
+export const blockedScreens = new Set(['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'LOCK_STATE_UNAVAILABLE']);
 
 export function preparation(s) {
   // Older services cannot distinguish a swipe-only screen from a passcode prompt.

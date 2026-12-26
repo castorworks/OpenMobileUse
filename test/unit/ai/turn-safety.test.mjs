@@ -17,7 +17,7 @@ const expireAfter = (t, replies) => (count, deadline) => {
   if (count === replies + 1) t.mock.method(Date, 'now', () => deadline + 1);
 };
 
-async function exercise(user, controls, choices, { onTap, resume, clock } = {}) {
+async function exercise(user, controls, choices, { onTap, resume, clock, intent } = {}) {
   const calls = [], writes = [], recorded = [], events = [];
   const view = { app: 'example.mobile', window: 'main', width: 200, height: 400, rotation: 0, controls };
   const device = {
@@ -47,7 +47,7 @@ async function exercise(user, controls, choices, { onTap, resume, clock } = {}) 
   };
   const result = await runConversation(device, 'android:test', 'android', [{ user }], decide, signal,
     async step => recorded.push(step), (name, status) => events.push({ name, status }), () => true,
-    undefined, false, undefined, undefined, undefined, resume);
+    undefined, false, undefined, undefined, intent && { intent }, resume);
   return { result, calls, writes, recorded, events, device, view };
 }
 
@@ -70,21 +70,36 @@ test('verified goal is persisted as a state check even with foreground-only comp
   assert.equal(view.controls[0].checked, true);
 });
 
-test('read-only forbids editing and toggling even if the model requests a tap', async () => {
+test('read-only navigation offers no input and disallows switch taps', async () => {
   const editor = { ...button('query', '搜索框', 100), editable: true, role: 'EditText', value: '' };
   const { calls, writes, recorded } = await exercise('只查看夜间模式状态，不要修改', [night(false), editor],
-    [tap, finish('n1', '夜间模式关闭。')]);
+    [tap, finish('n1', '夜间模式关闭。')], { intent: { readOnly: true, observeOnly: false, requested: [] } });
   assert.equal(calls[0].obs.controls[0].checked, false);
   assert.ok(!calls[0].tools.some(t => ['input_text', 'input_focused', 'verified_search'].includes(t.function.name)));
   assert.deepEqual(writes, []);
-  assert.ok(recorded.every(s => s.action === 'check'));
+  assert.deepEqual(recorded, []);
 });
 
-test('observation-only never permits navigation, even through an ordinary button', async () => {
-  const { calls, writes } = await exercise('不要操作手机，描述当前画面', [button('shelf', '书架')],
-    [tap, finish('n1', '有一个书架按钮。')]);
-  assert.ok(!calls[0].tools.some(t => ['tap', 'tap_visual', 'swipe', 'home', 'back', 'launch_app'].includes(t.function.name)));
-  assert.deepEqual(writes, []);
+test('passive tasks never dispatch navigation or writes even when the model requests a hidden tool', async () => {
+  for (const node of [button('shelf', '书架'), button('send', '发送')]) {
+    const { calls, writes, result } = await exercise('不要操作手机，描述当前画面', [node], [tap]);
+    assert.ok(!calls[0].tools.some(t => ['tap', 'tap_visual', 'home', 'launch_app', 'back', 'swipe'].includes(t.function.name)));
+    assert.deepEqual(writes, []);
+    assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED');
+  }
+});
+
+test('screen-only questions retain positions when relevance ranks a lower row first', async () => {
+  const first = { ...button('a', '第一项'), role: 'TextView' };
+  const last = { ...button('b', '第二项'), role: 'TextView', bounds: { ...first.bounds, y: 110 } };
+  const run = await exercise('第二项上面有什么？', [first, last], [finish('n1', '第一项')], {
+    intent: { observeOnly: true, requested: [] },
+  });
+  const rows = run.calls[0].obs.controls;
+  assert.equal(rows[0].label, '第二项');
+  assert.ok(rows[0].y > rows[1].y);
+  assert.equal(run.result.status, 'succeeded');
+  assert.deepEqual(run.writes, []);
 });
 
 test('recording verifies an intermediate switch reading before returning home', async () => {
@@ -120,16 +135,12 @@ test('a search can finish on existing results but only a valid current evidence 
   assert.deepEqual(recorded.map(s => s.action), ['check']);
 });
 
-test('a request to report back in chat never forces or authorizes an external send', async () => {
+test('a request to report back in chat does not require an external send', async () => {
   for (const request of ['打开微信，搜索 DeepSeek，把结果发给我', 'Search for DeepSeek and send me the results.']) {
     const controls = [button('send', '发送'), button('result', 'DeepSeek 新闻', 100)];
     const reply = await exercise(request, controls, [finish('n2', '当前页面显示 DeepSeek 新闻。')]);
     assert.equal(reply.result.status, 'succeeded', request);
     assert.deepEqual(reply.writes, []);
-    const attempt = await exercise(request, controls, obs =>
-      ['tap', { target: obs.controls.find(c => c.id === 'send').ref }]);
-    assert.equal(attempt.result.reason, 'ACTION_NOT_AUTHORIZED', request);
-    assert.deepEqual(attempt.writes, []);
   }
 });
 
@@ -142,36 +153,46 @@ test('a model cannot claim a send using an unrelated foreground receipt', async 
   assert.deepEqual(recorded, []);
 });
 
-test('neither a draft nor a search term authorizes an external action', async () => {
+test('a draft, quoted search term or order cannot authorize an unrelated effect', async () => {
   for (const [user, id, label] of [
     ['只写草稿，不要发送', 'send', '发送'],
     ['搜索「删除」', 'delete', '删除'],
     ['帮我下单，别支付', 'pay', '立即支付'],
   ]) {
-    const { result, writes, recorded } = await exercise(user, [button(id, label)], [tap]);
-    assert.equal(result.status, 'failed', user);
-    assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED', user);
+    const { writes, recorded, result } = await exercise(user, [button(id, label)], [tap]);
     assert.deepEqual(writes, [], user);
     assert.deepEqual(recorded, [], user);
+    assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED');
   }
 });
 
-test('a consequential control disguised as Search cannot be submitted through the compound tool or a tap', async () => {
+test('a non-search control cannot be tapped to bypass a rejected compound search', async () => {
   const field = { ...button('query', '搜索框'), editable: true, role: 'EditText', value: '猫咪' };
   for (const id of ['btn_send', 'pay', 'delete']) {
-    const { calls, writes, recorded, result } = await exercise('搜索猫咪', [field, button(id, '搜索', 100)], (obs, count) => {
+    const { calls, writes, recorded } = await exercise('搜索猫咪', [field, button(id, '搜索', 100)], (obs, count) => {
       if (count === 1) return search('猫咪');
       if (count === 2) return ['tap', { target: obs.controls.find(c => c.id === id).ref }];
     });
     assert.ok(!calls[0].tools.some(t => t.function.name === 'verified_search'), id);
-    assert.equal(result.status, 'failed', id);
-    assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED', id);
     assert.deepEqual(writes, [], id);
     assert.deepEqual(recorded, [], id);
   }
 });
 
-test('send actions are recorded and the turn continues without a review gate', async () => {
+test('a decorative child cannot bypass the actual button action, including a late label change', async () => {
+  for (const changed of [false, true]) {
+    const owner = button('owner', changed ? '详情' : '删除');
+    const image = { ...button('icon', '图标'), role: 'ImageView', clickable: false };
+    const run = await exercise('查看详情', [owner, image], (obs, _n, view) => {
+      if (changed) view.controls[0].labels = ['删除'];
+      return ['tap', { target: obs.controls.find(c => c.id === 'icon').ref }];
+    });
+    assert.equal(run.result.reason, 'ACTION_NOT_AUTHORIZED');
+    assert.deepEqual(run.writes, []);
+  }
+});
+
+test('an explicit confirmation can lead to a new send receipt', async () => {
   const sent = await exercise('发送消息', [button('send', '发送')], [tap, tap, finish('n1', '已发送。')], {
     onTap(view) {
       view.controls = view.controls[0].id === 'send' ? [button('confirm', '确认发送')] : [button('done', '已发送')];
@@ -301,12 +322,62 @@ test('an anonymous editor needs unique native focus, a readable value and an unc
   assert.deepEqual(searched.recorded.map(s => s.action), ['verifiedSearch', 'check']);
 });
 
-test('a continuation can follow a send without automatically resending', async () => {
+test('a dispatched send cannot finish with foreground, a stale receipt or a failure message', async () => {
+  for (const label of ['已发送', '未发送', '发送失败', 'Not sent', '']) {
+    const controls = [button('send', '发送'), button('status', label, 100)];
+    const { result, writes } = await exercise('发送消息', controls, [tap, finish('foreground', '已发送。')]);
+    assert.equal(result.reason, 'ACTION_NOT_VERIFIED', label);
+    assert.deepEqual(writes, ['tap']);
+  }
+});
+
+test('a new receipt in another app or a negative receipt cannot establish a send', async () => {
+  for (const label of ['已发送', '未发送', '发送失败', 'Not sent']) {
+    const { result, writes } = await exercise('发送消息', [button('send', '发送')], [tap, finish('n1', '已发送。')], {
+      onTap(view) {
+        if (label === '已发送') view.app = 'example.other';
+        view.controls = [button('done', label)];
+      },
+    });
+    assert.equal(result.reason, 'ACTION_NOT_VERIFIED');
+    assert.deepEqual(writes, ['tap']);
+  }
+});
+
+test('a pre-existing second button is not a new confirmation dialog', async () => {
+  const controls = [button('send', '发送'), button('confirm', '确认发送', 100)];
+  const { result, writes } = await exercise('发送消息', controls, [tap, ['tap', { target: 'n2' }]]);
+  assert.equal(result.reason, 'ACTION_NOT_VERIFIED');
+  assert.deepEqual(writes, ['tap']);
+});
+
+test('an unconfirmed effect cannot be repeated after navigating, even on the same turn', async () => {
+  const controls = [button('send', '发送'), button('details', '详情', 100)];
+  const { result, writes } = await exercise('发送消息', controls, [tap, ['tap', { target: 'n2' }], tap]);
+  assert.equal(result.reason, 'ACTION_NOT_VERIFIED');
+  assert.deepEqual(writes, ['tap', 'tap']);
+});
+
+test('an unconfirmed like requires review even though it has no classified effect', async () => {
+  let previous;
+  const like = button('like', '点赞');
+  const { writes } = await exercise('给这个视频点赞', [like], [tap], {
+    resume: { save: state => { previous = state; } },
+  });
+  assert.deepEqual(writes, ['tap']);
+  assert.equal(previous.review, true);
+  const resumed = await exercise('继续', [like], [tap], { resume: { previous, save: assert.fail } });
+  assert.equal(resumed.result.reason, 'RESUME_REVIEW_REQUIRED');
+  assert.deepEqual(resumed.writes, []);
+});
+
+test('a continuation cannot repeat an unverified send', async () => {
   let previous;
   const save = state => { previous = state; };
   const send = button('send', '发送');
   await exercise('发送消息', [send], [tap], { resume: { save } });
-  assert.equal(previous.review, false);
+  assert.equal(previous.review, true);
   const resumed = await exercise('continue', [send], [], { resume: { previous, save } });
+  assert.equal(resumed.result.reason, 'RESUME_REVIEW_REQUIRED');
   assert.deepEqual(resumed.writes, []);
 });

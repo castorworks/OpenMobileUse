@@ -39,6 +39,16 @@ export interface Decide {
   contextBytes?: number;
 }
 
+// One provider response. Missing counters are never estimated from text
+// length, total tokens, or the difference between other counters.
+export type ModelUsage = {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens?: number;
+  cacheMissTokens?: number;
+  model?: string;
+};
+
 export type PromptImage = { url: string; text: string; width: number; height: number };
 
 export type InferenceOptions = { observationIdInInput?: boolean; reviewAttempt?: 1 | 2 };

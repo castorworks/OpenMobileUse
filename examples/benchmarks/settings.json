@@ -3,6 +3,7 @@
   "tasks": [
     {
       "id": "read-foreground",
+      "readOnly": true,
       "message": "只返回当前前台应用的完整包名或 bundle ID。不要操作手机，不要加任何说明。",
       "before": { "app": "$initial" },
       "expect": { "app": "$initial" },

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "id": "public.switch",
+  "goal": "从微信切到抖音，验证包名。然后从抖音切回微信，再次核验应用已在前台。只切换应用，不点击或读取聊天。先 openDouyin 再 backToWeChat。",
+  "apps": [
+    "com.tencent.mm",
+    "com.ss.android.ugc.aweme"
+  ],
+  "actions": [
+    {
+      "name": "openDouyin",
+      "app": "com.tencent.mm",
+      "step": {
+        "action": "switchApp",
+        "app": "com.ss.android.ugc.aweme"
+      }
+    },
+    {
+      "name": "backToWeChat",
+      "app": "com.ss.android.ugc.aweme",
+      "step": {
+        "action": "switchApp",
+        "app": "com.tencent.mm"
+      }
+    }
+  ],
+  "checkpoints": [
+    {
+      "name": "douyinActive",
+      "app": "com.ss.android.ugc.aweme",
+      "foreground": true,
+      "afterAction": "openDouyin"
+    },
+    {
+      "name": "wechatActive",
+      "app": "com.tencent.mm",
+      "foreground": true,
+      "afterAction": "backToWeChat"
+    }
+  ],
+  "limits": {
+    "turns": 5,
+    "ms": 98500
+  }
+}

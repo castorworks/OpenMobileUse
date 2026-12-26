@@ -39,6 +39,7 @@ test('task eval defaults to offline even with a device, and rejects unknown or i
     await assert.rejects(command(env, ...args), error => error.code === 2 && error.stderr.includes('INVALID_OPTIONS'));
   const task = example.tasks[0];
   for (const tasks of [[], [task, task], [{ ...task, expect: {} }], [{ ...task, before: { app: '$unknown' } }],
+    [{ ...task, readOnly: 'true' }],
     [{ ...task, expect: { app: '$initial', controls: [{ checked: true }] } }], [{ ...task, script: {} }]])
     assert.throws(() => validateManifest({ ...example, tasks }), /INVALID_/);
 });
@@ -63,6 +64,7 @@ test('real CLI and API client collect fresh state between legs on a loopback fix
         if (kind === 'chat') {
           assert.deepEqual(input, {
             message: example.tasks[index].message, record: false, modelProfile: 'demo', useImages: true,
+            ...(index === 0 && { constraints: { mode: 'observe' } }),
           });
           if (index === 1) current = settings;
           if (index === 2) current = home;
@@ -70,6 +72,12 @@ test('real CLI and API client collect fresh state between legs on a loopback fix
         run = { id: String(submitted.length), deviceId, status: 'succeeded', kind,
           result: kind === 'capture' ? frame(current) : chat(index ? 'private response' : home, 2) };
         return send({ id: run.id, status: 'queued' });
+      }
+      if (run.id === '2') {
+        run.conversationId = 'test-conversation';
+        if (req.url === '/api/runs/2') return send({ ...run, status: 'failed', reason: 'TIME_BUDGET',
+          result: { ...chat('private progress', 5), continuedBy: 'child', autoContinuable: true, replyRequested: false } });
+        run.id = 'child';
       }
       assert.equal(req.url, '/api/runs/' + run.id);
       return send(run);
@@ -86,12 +94,30 @@ test('real CLI and API client collect fresh state between legs on a loopback fix
   const { summary, rows } = JSON.parse(stdout);
   assert.deepEqual(submitted, Array.from({ length: 6 }, () => ['capture', 'chat', 'capture']).flat());
   assert.equal(summary.passed, 6);
-  assert.equal(summary.modelCalls, 12);
+  assert.equal(summary.modelCalls, 17);
+  assert.equal(rows[0].modelCalls, 7);
+  assert.deepEqual(rows[0].runIds, ['2', 'child']);
   assert.equal(summary.successRate, 1);
   assert.equal(summary.falsePositiveShare, 0);
   assert.ok(summary.p95Ms >= summary.p50Ms);
   assert.ok(rows.every(row => row.verified && row.beforeRunId !== row.afterRunId));
   assert.doesNotMatch(stdout, /private|fixture-token|com\.android|不要/);
+});
+
+test('token counts include continuations and failed attempts without guessing missing counters', async () => {
+  const first = { reportedCalls: 3, promptTokens: 240, completionTokens: 50, cachedTokens: 70, cacheMissTokens: 170 };
+  const last = { reportedCalls: 1, promptTokens: 100, completionTokens: 20, cachedTokens: 0 };
+  const { dispatch } = stub(
+    frame(home), { status: 'succeeded', result: { ...chat(home), tokenUsage: last }, chain: {
+      segments: [{ runId: 'a' }, { runId: 'b' }], modelCalls: 4, tokenUsage: first,
+    } }, frame(home),
+    frame(home), { status: 'failed', result: { ...chat('', 2), tokenUsage: { ...last, raw: 'private' } } }, frame(home),
+  );
+  const { rows, summary } = await evaluateTasks(example, options, dispatch);
+  assert.deepEqual(rows[0].tokenUsage, first);
+  assert.deepEqual(rows[1].tokenUsage, last);
+  assert.equal(summary.modelCalls, 6);
+  assert.deepEqual(summary.tokenUsage, { reportedCalls: 4, promptTokens: 340, completionTokens: 70, cachedTokens: 70 });
 });
 
 test('a success claim without visiting Settings is a false positive, even if the phone is already home', async () => {
@@ -102,6 +128,7 @@ test('a success claim without visiting Settings is a false positive, even if the
   assert.equal(summary.falsePositiveShare, 0.5);
   assert.equal(summary.successRate, 0.5);
   assert.equal(summary.modelCalls, 3);
+  assert.equal(summary.tokenUsage, undefined);
   assert.equal(kinds.length, 6);
   const wrong = stub(frame(home), chat('wrong'), frame(home));
   const result = await evaluateTasks({ ...example, tasks: [example.tasks[0]] }, options, wrong.dispatch);

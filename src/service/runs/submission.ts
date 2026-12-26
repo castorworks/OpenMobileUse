@@ -5,6 +5,7 @@ import { isRetiredInvocation, localOperation } from '../../ai/conversation/local
 import { compileStep } from '../../execution/steps.js';
 import { object } from '../../shared/validation.js';
 import { parseTask } from '../../automation/tasks/task.js';
+import { prepareReplay } from '../../automation/recording/replay.js';
 import { connectionError } from '../../devices/doctor.js';
 import { reason } from '../../execution/observation.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
@@ -13,6 +14,7 @@ import { active, clock, kinds, ServiceError, type RunData, type RunStore } from 
 import { servicePlatforms } from '../devices/drivers.js';
 import type { DeviceRegistry } from '../devices/registry.js';
 import type { LiveControls } from '../devices/live-controls.js';
+import { chatConstraints } from './chat-options.js';
 import { requireObservation, resolveControlRef } from './capture.js';
 import type { Job, ModelProfile, RunLimits, RunRequest, RunResources, ServicePrincipal } from './contracts.js';
 
@@ -100,10 +102,17 @@ export class RunSubmission {
   }
 
   private existingRequest(principal: ServicePrincipal, key: string, checksum: string) {
-    const { data, store } = this.options;
+    const { data, store, limits } = this.options;
     const existing = data.db.prepare('SELECT runId,digest FROM service_idempotency WHERE subject = ? AND key = ?')
       .get(principal.subject, key);
-    if (!existing) return;
+    if (!existing) {
+      const expired = data.db.prepare(`SELECT runId,digest FROM service_expired_runs
+        WHERE subject=? AND key=? AND finishedAt>=?`).get(principal.subject, key,
+          new Date(Date.now() - limits.runRetentionMs).toISOString());
+      if (!expired) return;
+      if (expired.digest !== checksum) throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT');
+      throw new ServiceError(409, 'IDEMPOTENCY_RESULT_EXPIRED', String(expired.runId));
+    }
     if (existing.digest !== checksum) throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT');
     return store.summary(store.runRow(String(existing.runId)));
   }
@@ -113,6 +122,13 @@ export class RunSubmission {
     const { input, kind } = request;
     if (!kinds.includes(kind)) throw new ServiceError(422, 'INVALID_REQUEST');
     if (kind !== 'chat' && input.guideRef !== undefined) throw new ServiceError(422, 'INVALID_GUIDE_REQUEST');
+    if (kind === 'replay') {
+      if (request.onBusy === 'queue' || request.preview || Object.keys(input).some(key => key !== 'recording'))
+        throw new ServiceError(422, 'INVALID_RECORDING');
+      try { await prepareReplay(input.recording, platform); }
+      catch (error) { throw new ServiceError(422, reason(error)); }
+      return {};
+    }
     if (kind === 'step') {
       if (input.recordSkill === true && (input.conversationId !== undefined || input.conversationETag !== undefined ||
           request.onBusy === 'queue')) throw new ServiceError(422, 'INVALID_STEP');
@@ -144,6 +160,10 @@ export class RunSubmission {
     }
     if (kind === 'capture' || kind === 'diagnose') return {};
     if (kind === 'chat') {
+      const constraints = chatConstraints(input.constraints);
+      if (input.maxModelCalls !== undefined && (typeof input.maxModelCalls !== 'number' ||
+          !Number.isSafeInteger(input.maxModelCalls) || input.maxModelCalls < 1 || input.maxModelCalls > 1000))
+        throw new ServiceError(422, 'INVALID_MODEL_CALL_LIMIT');
       if (input.maxContinuations !== undefined &&
           (typeof input.maxContinuations !== 'number' || ![0, 1, 2].includes(input.maxContinuations)))
         throw new ServiceError(422, 'INVALID_CONTINUATION_LIMIT');
@@ -151,6 +171,8 @@ export class RunSubmission {
         throw new ServiceError(422, 'INVALID_MESSAGE');
       if (isRetiredInvocation(input.message)) throw new ServiceError(422, 'UNSUPPORTED_COMMAND');
       const direct = localOperation(input.message);
+      if (direct && constraints?.mode && constraints.mode !== 'operate')
+        throw new ServiceError(422, 'ACTION_NOT_AUTHORIZED');
       if (input.guideRef !== undefined) {
         // Keep just the reference in the job. Reopen it with current grants after queueing.
         resolveChatGuide(resources, principal, platform, input.message, input.guideRef, direct);
@@ -204,7 +226,8 @@ export class RunSubmission {
     const job = await this.prepare(request, principal, device.platform);
     // The HTTP contract validates the shape. The service repeats the checks that can change during prepare.
     const { run: accepted, created } = data.transaction(() => this.enqueue(request, principal, job, idempotencyKey, checksum));
-    if (created && kind === 'step' && input.recordSkill === true) store.manualInputs.set(accepted.id, input);
+    if (created && (kind === 'replay' || (kind === 'step' && input.recordSkill === true)))
+      store.transientInputs.set(accepted.id, structuredClone(input));
     setImmediate(schedule);
     return accepted;
   }
@@ -220,6 +243,8 @@ export class RunSubmission {
     if (row.status !== 'failed' || row.reason !== 'TIME_BUDGET' || row.cancelRequestedAt ||
         row.cleanupError || !row.result) return;
     const receipt = JSON.parse(row.result);
+    const remainingCalls = Number(request.input.maxModelCalls ?? 256) - receipt.modelCalls;
+    if (!Number.isSafeInteger(remainingCalls) || remainingCalls <= 0) return;
     const { id: conversationId, turn } = job.conversation;
     if (!receipt.autoContinuable || receipt.replyRequested !== false || receipt.turn !== turn ||
         receipt.conversationId !== conversationId) return;
@@ -235,7 +260,8 @@ export class RunSubmission {
         deviceId: row.deviceId, kind: 'chat', preview: request.preview, timeoutMs: request.timeoutMs, onBusy: 'reject',
         input: { message: /\p{Script=Han}/u.test(state.request) ? '继续' : 'Continue', conversationId, conversationETag,
           modelProfile: job.modelProfile, useImages: request.input.useImages, record: request.input.record,
-          maxContinuations: remaining - 1 },
+          constraints: chatConstraints(request.input.constraints, state.constraints),
+          maxModelCalls: remainingCalls, maxContinuations: remaining - 1 },
       };
       const { run: child } = this.enqueue(next, principal, { modelProfile: job.modelProfile, locatorProfile: job.locatorProfile },
         randomUUID(), digest(next));
@@ -293,7 +319,8 @@ export class RunSubmission {
       INSERT INTO service_runs(id,owner,deviceId,kind,status,title,principal,request,job,createdAt,queueUntil,conversationId)
       VALUES(?,?,?,?,'queued',?,?,?,?,?,?,?)
     `).run(id, principal.subject, deviceId, kind, title ?? null, JSON.stringify(principal),
-      JSON.stringify(manual ? { ...request, input: { recordSkill: true } } : request),
+      JSON.stringify(kind === 'replay' ? { ...request, input: {} } :
+        manual ? { ...request, input: { recordSkill: true } } : request),
       JSON.stringify(job), clock(), queueUntil, job.conversation?.id ?? null);
     data.db.prepare('INSERT INTO service_idempotency(subject,key,digest,runId) VALUES(?,?,?,?)')
       .run(principal.subject, idempotencyKey, checksum, id);

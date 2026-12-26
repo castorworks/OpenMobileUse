@@ -28,7 +28,7 @@ async function chat(message, { platform = 'android', controls = [], stale, failu
     const { observationId } = JSON.parse(messages.at(-1).content);
     if (observationId === 'intent') return { role: 'assistant', content: null, tool_calls: [{
       id: 'intent', type: 'function', function: { name: 'classify_intent', arguments: JSON.stringify({
-        observationId, mode: 'observe', input: 'deny', scope: 'restricted', effects: [],
+        observationId, mode: 'observe', effects: [],
       }) },
     }] };
     return { role: 'assistant', content: null, tool_calls: [{ id: 'finish', type: 'function',

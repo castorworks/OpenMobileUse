@@ -1296,6 +1296,30 @@ test('A locked capture blocks native input until a fresh unlocked capture clears
   await stream.close();
 });
 
+test('manual recording discards context that first arrives during release or after movement', async t => {
+  const { api, id, drivers, phone, connect, post, touches } = await nativePreview(t);
+  const stream = await connect();
+  const { id: conversationId } = await api.json('/api/conversations', { method: 'POST', body: { deviceId: id } });
+  for (const moved of [false, true]) {
+    const sample = Promise.withResolvers(), release = Promise.withResolvers();
+    drivers.touchView = () => sample.promise;
+    phone.pendingRelease = release.promise;
+    await post(stream.event('down', { conversationId }));
+    if (moved) await post(stream.event('move', { y: 0.2 }));
+    const up = post(stream.event('up', moved ? { y: 0.1 } : {}));
+    try {
+      if (!moved) await until(() => touches.at(-1)?.phase === 'up');
+      sample.resolve({ ...phone.view, app: 'destination.app' });
+    } finally {
+      release.resolve();
+    }
+    assert.deepEqual(await up, { recordingError: 'TOUCH_RECORDING_UNAVAILABLE' });
+  }
+  assert.deepEqual(touches.map(item => item.phase), ['down', 'up', 'down', 'move', 'up']);
+  await assert.rejects(api.json('/api/conversations/' + conversationId + '/recording'), { code: 'RECORDING_NOT_FOUND' });
+  await stream.close();
+});
+
 test('A stale conversation or an unrecordable path never results in a second or invented native gesture', async t => {
   const { api, id, connect, post, touches } = await nativePreview(t);
   const stream = await connect();

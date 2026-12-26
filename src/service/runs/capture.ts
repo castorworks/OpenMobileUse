@@ -115,9 +115,9 @@ export class RunCaptures {
   async capture(run: LiveRun, initialView?: View, onView?: (view: View) => void): Promise<Result> {
     const { row, request, device, signal, platform } = run;
     signal.throwIfAborted();
-    const captured = await captureView(device, row.deviceId, initialView, signal);
+    const captured = await captureView(device, row.deviceId, initialView, signal, platform === 'android' && !onView);
     signal.throwIfAborted();
-    const { metadata, view, before, image, layout } = captured;
+    const { metadata, view, before, image, layout, readOnlyFrame } = captured;
     onView?.(view);
     let blockedReason: string | undefined;
     const skills = deviceSkills(device);
@@ -133,6 +133,10 @@ export class RunCaptures {
       screenAvailable(view);
     } catch (error) {
       blockedReason = reason(error);
+      if (readOnlyFrame) {
+        this.screen?.(row.deviceId, blockedReason);
+        throw error;
+      }
     }
     signal.throwIfAborted();
     this.screen?.(row.deviceId, blockedReason ?? (view.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined));
@@ -141,11 +145,11 @@ export class RunCaptures {
       ? blockedReason || !stable ? { iconStatus: 'skipped', icons: [] } : await scanIcons(image, signal)
       : undefined;
     const token = stable ? randomUUID() : undefined;
-    const gestureToken = !stable && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
-    const backToken = !stable && !blockedReason &&
+    const gestureToken = !stable && !readOnlyFrame && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
+    const backToken = !stable && !readOnlyFrame && !blockedReason &&
       (platform === 'android' || platform === 'harmony') && sameBackCapture(before, view)
       ? 'back-' + randomUUID() : undefined;
-    const reconcile = request.kind === 'capture' && request.input.reconcilePendingActions === true &&
+    const reconcile = !readOnlyFrame && request.kind === 'capture' && request.input.reconcilePendingActions === true &&
       before.windowIdentity === view.windowIdentity;
     const evidence = token ?? gestureToken ?? backToken ?? (reconcile ? 'reconcile-' + randomUUID() : undefined);
     const stripLayout = (observed: View) => JSON.stringify({

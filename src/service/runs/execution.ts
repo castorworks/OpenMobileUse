@@ -4,14 +4,18 @@ import { continuing, type Checkpoint } from '../../ai/conversation/continuation.
 import { chatClient, chatRequestTimeout, type Decide } from '../../ai/models/chat.js';
 import { maxDemonstrationSteps, recordStep, type RecordedStep } from '../../automation/recording/step.js';
 import { describeTap, resolveLaunch } from '../../automation/recording/manual.js';
+import { prepareReplay, replayRecording } from '../../automation/recording/replay.js';
 import { executeRound, type Progress } from '../../automation/runner.js';
 import { compileStep } from '../../execution/steps.js';
+import { impacts } from '../../execution/intent.js';
 import { isRetiredInvocation, localOperation } from '../../ai/conversation/local.js';
 import { object } from '../../shared/validation.js';
+import { mergeTokenUsage, type TokenUsage } from '../../shared/usage.js';
 import type { parseTask } from '../../automation/tasks/task.js';
 import { executeStep } from '../../execution/executor.js';
 import { recordingList } from '../../execution/list-actions.js';
-import { classifyIntent } from '../../ai/conversation/intent.js';
+import { classifyIntent, constrainIntent, type ActionIntent } from '../../ai/conversation/intent.js';
+import { chatBudget, chatConstraints } from './chat-options.js';
 import { AgentTurn } from '../../ai/loop/turn.js';
 import {
   observationFailure, readObservation, reason, reportObservationCheck, withObservationChecks, withObservationSignal,
@@ -63,9 +67,9 @@ export function previewDevice(device: ServiceDevice, check: () => void, preview?
   };
 }
 
-function roundReport(value: Awaited<ReturnType<typeof executeRound>>) {
-  const { status, reason, evidence } = value;
-  return { status, reason, evidence };
+function roundReport(value: Awaited<ReturnType<typeof executeRound>>, tokenUsage?: TokenUsage) {
+  const { status, reason, evidence, decisions, modelCalls, durationMs, missing } = value;
+  return { status, reason, evidence, decisions, modelCalls, durationMs, missing, ...(tokenUsage && { tokenUsage }) };
 }
 
 export type ExecutionResult = Result & { completedBeforePreview?: true };
@@ -93,14 +97,39 @@ export class RunExecution {
     const { row, request, job, platform, signal } = run;
     let { device } = run;
     if (request.kind === 'capture') return this.captures.capture(run);
+    if (request.kind === 'replay') {
+      const plan = await prepareReplay(request.input.recording, platform);
+      let completedSteps = 0;
+      try {
+        await replayRecording(plan, device, platform + ':' + row.deviceId, signal, (index, action) => {
+          completedSteps = index;
+          this.results.event(row.id, 'step.result', { index, action, status: 'succeeded' });
+          check();
+        });
+        return { status: 'succeeded', result: { kind: 'replay', completedSteps } };
+      } catch (error) {
+        return { ...failed(signal, reason(error)), result: { kind: 'replay', completedSteps } };
+      }
+    }
     const profile = job.modelProfile ? requireProfile(this.profiles, job.modelProfile) : undefined;
     const isChat = request.kind === 'chat';
     const locator = profile && request.input.useImages === true ? imageLocator(this.profiles, profile) : undefined;
     // A queued run may survive a service restart with different profiles.
     if (locator?.id !== job.locatorProfile) throw Error('MODEL_PROFILE_UNAVAILABLE');
-    const client = ({ config }: ModelProfile, allowText: boolean) => chatClient(isChat
-      ? { ...config, requestTimeoutMs: chatRequestTimeout(!!config.contextTokens), maxRetries: 5 } : config,
-      fetch, undefined, signal, allowText);
+    const budget = chatBudget(Number(request.input.maxModelCalls ?? 256));
+    const receipts: TokenUsage[] = [];
+    const usage = () => {
+      const tokenUsage = mergeTokenUsage(receipts);
+      return { modelCalls: budget.used, modelUsage: budget.usage, ...(tokenUsage && { tokenUsage }) };
+    };
+    const client = ({ config }: ModelProfile, allowText: boolean) => {
+      const invoke = chatClient(isChat
+        ? { ...config, requestTimeoutMs: chatRequestTimeout(!!config.contextTokens), maxRetries: 2 } : config,
+        fetch, undefined, signal, allowText, ({ promptTokens, completionTokens, cachedTokens, cacheMissTokens }) => {
+          receipts.push({ reportedCalls: 1, promptTokens, completionTokens, cachedTokens, cacheMissTokens });
+        });
+      return isChat ? budget.wrap(invoke) : invoke;
+    };
     const model = profile && client(profile, isChat);
     // Resolve a lock reply before preparation so a resumed passive task cannot wake the device.
     const chatLink = isChat ? job.conversation : undefined;
@@ -116,6 +145,8 @@ export class RunExecution {
     const command = previous?.request ?? message;
     if (chatLink && isRetiredInvocation(command)) throw Error('UNSUPPORTED_COMMAND');
     const direct = chatLink ? localOperation(command) : undefined;
+    let constraints = chatConstraints(request.input.constraints, previous?.constraints);
+    if (direct && constraints?.mode && constraints.mode !== 'operate') throw Error('ACTION_NOT_AUTHORIZED');
     // Discover only from this turn's user message. Do not carry a previous
     // guide or its body across continuation checkpoints.
     const guide = chatLink && (request.input.guideRef !== undefined || (!previous && model))
@@ -127,7 +158,8 @@ export class RunExecution {
     const handoff = direct?.kind === 'handoffText';
     // A locked screen can interrupt a continuation before the first observation.
     // Keep the original request and its authorization across that pause too.
-    if (previous) this.resources.checkpoint?.(job.conversation!.id, row.id, previous);
+    if (chatLink && (previous || constraints)) this.resources.checkpoint?.(chatLink.id, row.id,
+      { request: command, ...previous, constraints });
     const prepareOnly = request.kind === 'step' && object(request.input.step) &&
       request.input.step.action === 'ensureDeviceReady';
     // Only explicit preparation and new tasks may change screen state. A
@@ -138,7 +170,27 @@ export class RunExecution {
     // Resolve the effective user command once, before even waking the phone.
     const assessment = isChat && !direct && !previous?.review && model
       ? new AgentTurn(model, chatDeadline, check) : undefined;
-    const intent = assessment && await classifyIntent(command, assessment);
+    let intent: ActionIntent | undefined;
+    if (assessment && chatLink) {
+      try {
+        intent = constrainIntent(await classifyIntent(command, assessment), constraints);
+        if (budget.exhausted) throw Error('MODEL_CALL_BUDGET');
+      } catch (error) {
+        const code = reason(error);
+        if (!code.startsWith('MODEL_') && code !== 'INVALID_ACTION_INTENT') throw error;
+        return { ...failed(signal, code), result: { kind: 'chat', conversationId: chatLink.id, turn: chatLink.turn,
+          ...(code === 'MODEL_CALL_BUDGET' && { answer: conversationText(conversationLanguage([{ user: command }]), 'callBudget') }),
+          ...usage(), confirmedStepCount: 0, replyRequested: false } };
+      }
+      // A second classification must never widen the original grant, even
+      // after a pause during device preparation.
+      const requested = intent.requested;
+      constraints = chatConstraints({
+        mode: intent.observeOnly ? 'observe' : intent.readOnly ? 'read' : undefined,
+        forbiddenEffects: impacts.filter(effect => !requested.includes(effect)),
+      }, constraints);
+      this.resources.checkpoint?.(chatLink.id, row.id, { request: command, ...previous, constraints });
+    }
     const passive = isChat && (previous?.review ||
       (!direct && (!intent || intent.observeOnly)));
     let prepared: { view: View; at: number } | undefined;
@@ -151,7 +203,7 @@ export class RunExecution {
         check();
       } catch (error) {
         const code = reason(error);
-        if (signal.aborted || !['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
+        if (signal.aborted || !['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'LOCK_STATE_UNAVAILABLE'].includes(code))
           throw error;
         const showPreview = request.preview && !handoff && (prepareOnly || request.kind === 'chat');
         const completed = showPreview ? completedBeforePreview(run) : undefined;
@@ -161,8 +213,9 @@ export class RunExecution {
           ? { kind: 'step', action: 'ensureDeviceReady', ...frame }
           : request.kind === 'chat'
             ? { kind: 'chat', conversationId: job.conversation!.id, turn: job.conversation!.turn,
-                answer: conversationText(language, code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'blockedScreen' : 'locked'),
-                replyRequested: false, modelCalls: assessment?.modelCalls ?? 0, confirmedStepCount: 0, ...frame }
+                answer: conversationText(language, code === 'SENSITIVE_OR_BLOCKED_SCREEN' ? 'blockedScreen'
+                  : code === 'LOCK_STATE_UNAVAILABLE' ? 'lockUnavailable' : 'locked'),
+                replyRequested: false, ...usage(), confirmedStepCount: 0, ...frame }
             : { kind: request.kind, rounds: [] } };
       }
       if (prepareOnly) return {
@@ -248,7 +301,7 @@ export class RunExecution {
         screenshot: device.screenshot.bind(device), foregroundApp: device.foregroundApp.bind(device),
         perform: (...args: Parameters<ServiceDevice['perform']>) => { lastView = undefined; return device.perform(...args); },
         launch: (...args: Parameters<ServiceDevice['launch']>) => { lastView = undefined; return device.launch(...args); },
-        back: () => { lastView = undefined; return device.back(); },
+        back: (signal?: AbortSignal) => { lastView = undefined; return device.back(signal); },
         goHome: device.goHome && ((signal?: AbortSignal) => { lastView = undefined; return device.goHome!(signal); }),
       } : device;
       const activity = (message: string) => this.results.event(row.id, 'run.progress', { name: 'activity', message });
@@ -257,7 +310,7 @@ export class RunExecution {
       const save = (state: Checkpoint) => {
         resume.safe = false;
         if (!this.resources.checkpoint) return;
-        this.resources.checkpoint(conversation.id, row.id, state);
+        this.resources.checkpoint(conversation.id, row.id, constraints ? { ...state, constraints } : state);
         resume.safe = !state.review && !direct && intent?.requested.length === 0;
       };
       // The first device decision sees the original request and the live screen together.
@@ -305,9 +358,10 @@ export class RunExecution {
         result: {
           kind: 'chat', conversationId: conversation.id, turn: conversation.turn,
           answer: chat.answer, replyRequested: false,
-          ...(resume.safe && chat.status === 'failed' && chat.reason === 'TIME_BUDGET' && !chat.stopRetry &&
+          ...(resume.safe && !budget.exhausted &&
+            chat.status === 'failed' && chat.reason === 'TIME_BUDGET' && !chat.stopRetry &&
             (!signal.aborted || reason(signal.reason) === 'RUN_TIMEOUT') && { autoContinuable: true }),
-          modelCalls: chat.modelCalls + (assessment?.modelCalls ?? 0), confirmedStepCount: confirmed,
+          ...usage(), confirmedStepCount: confirmed,
           ...(chat.completion && { completion: chat.completion }),
           ...(chat.replans !== undefined && { replans: chat.replans }),
           ...(chat.evidence && { evidence: chat.evidence }),
@@ -326,9 +380,10 @@ export class RunExecution {
     for (let index = 0; index < repeat; index++) {
       check();
       if (task) previewDeadline = Date.now() + task.limits.ms;
+      receipts.length = 0;
       const result = roundReport(await executeRound(
         device, platform + ':' + row.deviceId, { task, decide, vision: input.useImages === true, locatorOptions }, signal, progress,
-      ));
+      ), mergeTokenUsage(receipts));
       rounds.push(result);
       if (result.status !== 'succeeded')
         return { status: 'failed',

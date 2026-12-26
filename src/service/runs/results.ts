@@ -64,8 +64,12 @@ export class RunResults {
   // Only currently supported queued jobs may be claimed. Fail retired jobs
   // and any interrupted session without re-dispatching a phone action.
   async recover(hasPending: (deviceId: string, runId: string) => boolean) {
+    // A non-queued submission can still be between acceptance and claim at
+    // shutdown. Only an explicit start window authorizes deferred execution.
     const unknown = this.data.db.prepare(`SELECT * FROM service_runs WHERE status IN ('running','cancelling')
-      OR (status = 'queued' AND kind NOT IN (${kinds.map(() => '?').join(',')}))`).all(...kinds);
+      OR (status = 'queued' AND (kind NOT IN (${kinds.map(() => '?').join(',')})
+        OR kind='replay' OR (kind NOT IN ('capture','diagnose') AND queueUntil IS NULL)
+        OR (kind='capture' AND queueUntil IS NULL AND json_extract(request,'$.input.reconcilePendingActions')=1)))`).all(...kinds);
     for (const raw of unknown) {
       const row = raw as unknown as RunRow;
       const unconfirmed = hasPending(row.deviceId, row.id);

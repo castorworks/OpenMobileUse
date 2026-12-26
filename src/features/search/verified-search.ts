@@ -2,6 +2,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { targetImpacts } from '../../execution/intent.js';
 import { executeStep } from '../../execution/executor.js';
 import { deviceCapabilities, layoutTree, type LayoutNode } from '../../perception/layout/native.js';
+import { matchesInputCrop, type ScreenTextRecognizer } from '../../perception/ocr/text.js';
 import { isTransientObservation, reason } from '../../execution/observation.js';
 import {
   anonymousInput, guardObservation, screenAvailable, uniqueSelector,
@@ -9,6 +10,27 @@ import {
 } from '../../execution/step-model.js';
 
 export type SearchRequest = { query: string; firstResult: boolean };
+// Comparison only. Never rewrite text sent to a device or recorded for replay.
+export const searchAttemptKey = (query: string) => query.normalize('NFC').trim();
+
+// Scope OCR to the original search row and one impending submission. The
+// executor rechecks the window and field again immediately before dispatch.
+export async function searchCropProof(device: StepDevice, view: View, field: Control, query: string,
+  signal: AbortSignal, recognize?: ScreenTextRecognizer) {
+  const [button, other] = submitButtons(view, field);
+  if (searchField(view) !== field || !button || other || targetImpacts(button).length ||
+      !await matchesInputCrop(device, view, field, query, signal, recognize)) return;
+  return (fresh: View, input: Control) => {
+    const [submit, duplicate] = submitButtons(fresh, input);
+    return fresh.app === view.app && fresh.window === view.window &&
+      fresh.windowIdentity === view.windowIdentity && fresh.rotation === view.rotation &&
+      fresh.width === view.width && fresh.height === view.height && input.focused === true && !input.value && !input.showingHint &&
+      searchField(fresh) === input && !!submit && !duplicate && !targetImpacts(submit).length &&
+      input.id === field.id && input.role === field.role && !fresh.controls.some(c => c.secret || (c.editable && c !== input)) &&
+      containsBounds(input.bounds, field.bounds) && containsBounds(field.bounds, input.bounds);
+  };
+}
+
 export type SearchEvidence = { query: string; first?: string };
 export type SearchFailure = { reason: 'SEARCH_LAYOUT_UNAVAILABLE' | 'SEARCH_NOT_SUBMITTED' | 'SEARCH_RESULTS_UNVERIFIED'; actual?: string };
 export function submitButtons(view: View, field: Control) {
@@ -45,6 +67,8 @@ const emptyResults = /^(?:(?:暂无|没有|无|未找到|没有找到|未搜到|
 const isText = (c: Control) => !c.editable && !c.secret && /^(?:Text|(?:.*\.)?TextView|XCUIElementTypeStaticText)$/.test(c.role);
 const sameRow = (a: Bounds, b: Bounds) => a.y < b.y + b.height && b.y < a.y + a.height;
 const overlaps = (a: Bounds, b: Bounds) => sameRow(a, b) && a.x < b.x + b.width && b.x < a.x + a.width;
+const containsBounds = (box: Bounds, item: Bounds) => item.x >= box.x && item.y >= box.y &&
+  item.x + item.width <= box.x + box.width && item.y + item.height <= box.y + box.height;
 
 // Keep only the search row and the texts already visible below it. A changed
 // window, reordered cards or a newly visible search term alone prove nothing.
@@ -76,7 +100,7 @@ export function searchResultHeader(view: View, baseline: SearchBaseline, query: 
 
 // A flat control snapshot can establish that a search returned results.
 // Only the ordered hierarchy below may establish *which* result was first.
-function resultMarker(view: View, header: Control, baseline: SearchBaseline, query: string, submitted = false) {
+function resultMarker(view: View, header: Control, baseline: SearchBaseline, query: string, submitted = false, titles?: string[]) {
   const body = view.controls.filter(c => !c.secret && !c.editable && c.bounds.y >= header.bounds.y + header.bounds.height);
   if (body.some(c => suggestion.test(c.id.split('/').at(-1)!))) return;
   // Some result feeds insert related searches between real listings. A
@@ -92,7 +116,8 @@ function resultMarker(view: View, header: Control, baseline: SearchBaseline, que
     c.labels[0] && c.labels[0] !== query && !baseline.previous.has(c.labels[0]));
   const empty = fresh.find(c => emptyResults.test(c.labels[0]));
   if (empty && cutoff === Infinity) return empty.labels[0];
-  const lists = body.filter(c => /(?:RecyclerView|ListView|GridView|CollectionView|Table)$|^(?:List|Grid|WaterFlow)$/.test(c.role));
+  const isList = (c: Control) => /(?:RecyclerView|ListView|GridView|CollectionView|Table)$|^(?:List|Grid|WaterFlow)$/.test(c.role);
+  const lists = body.filter(isList);
   const results = lists.filter(c => resultList.test(c.id));
   if (results.length === 1 && cutoff === Infinity) {
     const title = fresh.find(c => resultTitle.test(c.id.split('/').at(-1)!) && overlaps(results[0].bounds, c.bounds));
@@ -107,14 +132,46 @@ function resultMarker(view: View, header: Control, baseline: SearchBaseline, que
   // Some apps expose only the editable search bar. In that case the exact
   // field after a verified button tap still proves submission, never results.
   if (submitted && header.editable && !tab && !lists.length) return query;
-  if (!tab) return;
-  return fresh.find(c => c.labels[0].includes(query) && lists.some(list =>
+  const marker = tab && fresh.find(c => c.labels[0].includes(query) && lists.some(list =>
     list.bounds.y >= tab.bounds.y + tab.bounds.height && overlaps(list.bounds, c.bounds)))?.labels[0];
+  // A full-screen recycler can contain the search bar and just one category.
+  // Require separate content cards, not two labels from the same suggestion.
+  if (header.editable || !tabs.length || view.controls.some(c => c.editable && c.focused)) return marker;
+  const strip = tab ?? tabs[0];
+  const below = strip.bounds.y + strip.bounds.height;
+  const containers = body.filter(c => c.clickable && c.bounds.y >= below &&
+    c.bounds.y < cutoff && /Layout|ViewGroup|Card|Cell|ListItem/.test(c.role));
+  const images = body.filter(c => /Image/.test(c.role));
+  for (const list of view.controls.filter(isList)) {
+    if (list.secret || suggestion.test(list.id.split('/').at(-1)!)) continue;
+    const boxes: Bounds[] = [];
+    const labels = new Set<string>();
+    for (const card of containers) {
+      if (!containsBounds(list.bounds, card.bounds) || boxes.some(b => overlaps(b, card.bounds))) continue;
+      // A floating footer can cover the last thumbnail. A card title must
+      // occupy its own area, not sit on the image or another clickable overlay.
+      const image = images.find(img => containsBounds(card.bounds, img.bounds));
+      if (!image) continue;
+      const title = fresh.find(c => containsBounds(card.bounds, c.bounds) && !overlaps(image.bounds, c.bounds) &&
+        /\p{L}/u.test(c.labels[0]) && !category.test(c.labels[0]) && !c.clickable &&
+        !containers.some(other => other !== card && !containsBounds(card.bounds, other.bounds) &&
+          overlaps(other.bounds, c.bounds)))?.labels[0];
+      if (!title || labels.has(title)) continue;
+      labels.add(title);
+      boxes.push(card.bounds);
+    }
+    const hit = [...labels].find(text => text.includes(query));
+    if (labels.size >= 2 && hit) {
+      titles?.push(...labels);
+      return marker ?? hit;
+    }
+  }
+  return marker;
 }
 
-export function searchResultMarker(view: View, baseline: SearchBaseline, query: string) {
+export function searchResultMarker(view: View, baseline: SearchBaseline, query: string, titles?: string[]) {
   const header = searchResultHeader(view, baseline, query);
-  return header && resultMarker(view, header, baseline, query);
+  return header && resultMarker(view, header, baseline, query, false, titles);
 }
 
 export function confirmedSearchResult(view: View, baseline: SearchBaseline, query: string): boolean {
@@ -175,8 +232,9 @@ export function firstSearchResult(view: View, field: Control) {
 export async function executeVerifiedSearch(device: StepDevice, identity: string, initial: View,
   request: SearchRequest, signal: AbortSignal,
   recovery?: {
-    sent: (submitted: boolean) => void;
+    sent: (submitted: boolean, baseline: SearchBaseline) => void;
     available?: (view: View) => void;
+    verifyCrop?: (view: View, field: Control, query: string) => ReturnType<typeof searchCropProof>;
   }): Promise<SearchEvidence | SearchFailure> {
   const { query, firstResult } = request;
   const available = recovery?.available ?? screenAvailable;
@@ -205,33 +263,38 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
     available(fresh);
     return fresh;
   };
-  let inputSent = false, submitted = false;
+  let inputSent = false, submitted = false, checkedCrop = false;
   for (let attempt = 0; attempt < 2 && !submitted; attempt++) {
     available(view);
     const form = sameForm(view);
     if (!form) break;
     actual = form.field.value;
     try {
-      if (actual !== query) {
-        if (inputSent || (attempt && (actual === undefined || actual !== original.value))) break;
+      if (inputSent && actual !== query && (actual || checkedCrop || !recovery?.verifyCrop)) break;
+      if (actual !== query && !inputSent) {
+        if (attempt && (actual === undefined || actual !== original.value)) break;
         const previous = firstResult && resultCards(view, form.field);
         if (previous) previousLists.push(previous);
         const input = { kind: 'input' as const, selector: form.input, text: query, replace: true };
         await executeStep(device, identity, input, guardObservation(identity, view, input, available), signal);
         inputSent = true;
-        recovery?.sent(false);
+        recovery?.sent(false, baseline);
       }
       view = await current();
       const ready = sameForm(view);
       actual = ready ? ready.field.value : undefined;
-      if (!ready || actual !== query) continue;
+      if (!ready) continue;
+      const proof = inputSent && !actual && ready.field.id === original.id && ready.field.role === original.role
+        ? await recovery?.verifyCrop?.(view, ready.field, query) : undefined;
+      if (inputSent && !actual) checkedCrop = true;
+      if (actual !== query && !proof) continue;
       const tap = { kind: 'tap' as const, selector: ready.submit };
       let submitBounds = ready.field.bounds;
       await executeStep(device, identity, tap, guardObservation(identity, view, tap, fresh => {
         available(fresh);
         const latest = sameForm(fresh);
         actual = latest?.field.value;
-        if (!latest || actual !== query) throw Error('SEARCH_QUERY_CHANGED');
+        if (!latest || (actual !== query && !proof?.(fresh, latest.field))) throw Error('SEARCH_QUERY_CHANGED');
         submitBounds = latest.field.bounds;
         const previous = firstResult && resultCards(fresh, latest.field);
         if (previous) previousLists.push(previous);
@@ -242,13 +305,13 @@ export async function executeVerifiedSearch(device: StepDevice, identity: string
       // labels while retaining the pre-edit text set for freshness checks.
       baseline.bounds = { ...submitBounds };
       submitted = true;
-      recovery?.sent(true);
+      recovery?.sent(true, baseline);
     } catch (error) {
       const code = reason(error);
       if (!['INPUT_NOT_VERIFIED', 'SEARCH_QUERY_CHANGED', 'STALE_OBSERVATION'].includes(code)) throw error;
       if (code === 'INPUT_NOT_VERIFIED') {
         inputSent = true;
-        recovery?.sent(false);
+        recovery?.sent(false, baseline);
       }
       view = await current();
       actual = view.app === initial.app ? searchForm(view)?.field.value : undefined;

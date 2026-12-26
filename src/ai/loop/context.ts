@@ -1,5 +1,8 @@
 import type { Message, PromptImage, Reply, Tool } from './protocol.js';
 
+// Planning and verification must be able to consume the same conversation.
+export const defaultConversationBytes = 128_000;
+
 // Retain only the estimated cost for messages built here. Never put
 // dimensions or budget metadata into the provider's message format.
 const visionCosts = new WeakMap<Message, number>();

@@ -45,6 +45,7 @@ async function fixture(t, options = {}) {
   };
   const drivers = {
     async discover(platform) {
+      state.scans?.push(platform);
       if (platform === 'android') await state.onScan?.();
       return platform === 'android' ? [{
         id: state.alias, hardwareKey: state.hardwareKey ?? 'same-phone', platform,
@@ -292,7 +293,7 @@ test('a passive chat and its continuation never wake or swipe a sleeping phone',
     assert.equal(JSON.parse(prompt.messages.at(-1).content).request, message);
     const reply = intentReply(prompt);
     const call = reply.choices[0].message.tool_calls[0].function;
-    call.arguments = JSON.stringify({ ...JSON.parse(call.arguments), mode: 'observe', input: 'deny' });
+    call.arguments = JSON.stringify({ ...JSON.parse(call.arguments), mode: 'observe' });
     return Response.json(reply);
   });
   const { service, id, state } = await fixture(t, {
@@ -965,6 +966,53 @@ test('cancelling an in-flight write preserves a lost receipt and blocks later wr
   assert.equal(state.taps, 1);
   assert.equal(service.listPendingActions(id).length, 1);
   await assert.rejects(accept(service, id, 'step', input), { code: 'PENDING_ACTION_REVIEW_REQUIRED' });
+});
+
+test('a queued Android action revalidates its own platform only', async t => {
+  const { state, service, id } = await fixture(t);
+  state.scans = [];
+  const run = await accept(service, id, 'step', tapInput(state), randomUUID(), { onBusy: 'queue', startWithinMs: 3000 });
+  assert.equal((await waitForRun(service, run.id)).status, 'succeeded');
+  assert.deepEqual(state.scans, ['android']);
+});
+
+test('restart interrupts ordinary and expired writes but can claim explicitly queued work in time', async t => {
+  const f = await fixture(t);
+  await f.service.close();
+  const request = { deviceId: f.id, kind: 'step', input: tapInput(f.state) };
+  const pending = [null, Date.now() - 1, Date.now() + 30000].map(queueUntil => {
+    const id = randomUUID();
+    f.db.prepare(`INSERT INTO service_runs(id,owner,deviceId,kind,status,principal,request,job,createdAt,queueUntil)
+      VALUES(?,?,?,'step','queued',?,?,'{}',?,?)`).run(id, actor.subject, f.id, JSON.stringify(actor),
+      JSON.stringify(queueUntil ? { ...request, onBusy: 'queue', startWithinMs: 30000 } : request),
+      new Date(queueUntil ? Date.now() : Date.now() - 86400000).toISOString(), queueUntil);
+    return id;
+  });
+  const service = await f.restart();
+  assert.equal((await waitForRun(service, pending[0])).reason, 'RUN_INTERRUPTED');
+  assert.equal((await waitForRun(service, pending[1])).reason, 'QUEUE_TIMEOUT');
+  assert.equal((await waitForRun(service, pending[2])).status, 'succeeded');
+  assert.equal(f.state.taps, 1);
+});
+
+test('an evicted receipt cannot be used to dispatch again during retention, including after restart', async t => {
+  const f = await fixture(t, { limits: { runHistoryLimit: 1 } });
+  const input = tapInput(f.state), key = randomUUID();
+  const first = await accept(f.service, f.id, 'step', input, key);
+  await waitForRun(f.service, first.id);
+  const second = await accept(f.service, f.id, 'step', input);
+  await waitForRun(f.service, second.id);
+  const expired = f.db.prepare('SELECT runId FROM service_expired_runs WHERE subject=? AND key=?');
+  for (let i = 0; i < 80 && !expired.get(actor.subject, key); i++) await sleep(50);
+  assert.equal(expired.get(actor.subject, key)?.runId, first.id);
+  const service = await f.restart();
+  await assert.rejects(accept(service, f.id, 'step', input, key), { status: 409, code: 'IDEMPOTENCY_RESULT_EXPIRED' });
+  await assert.rejects(accept(service, f.id, 'step', { step: { action: 'back' } }, key), { code: 'IDEMPOTENCY_CONFLICT' });
+  assert.equal(f.state.taps, 2);
+  f.db.prepare('UPDATE service_expired_runs SET finishedAt=?').run(new Date(0).toISOString());
+  const fresh = await accept(service, f.id, 'step', input, key);
+  assert.equal((await waitForRun(service, fresh.id)).status, 'succeeded');
+  assert.equal(f.state.taps, 3);
 });
 
 test('restart retires obsolete queued and claimed jobs before opening any device', async t => {

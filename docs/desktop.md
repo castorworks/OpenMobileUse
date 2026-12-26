@@ -69,6 +69,14 @@ Select **Pause for controls** to pick a specific control or check a still image.
 
 With manual recording enabled in chat, the workbench saves completed taps and straight swipes to that chat when it can identify the foreground app and display. Use **Teach by example** in **Skills** to capture a long press. The phone can act even if a recording fails. Verify the result before repeating an action. Live video frames stay out of run artifacts. Initial device selection, paused controls and manual refreshes still use captures.
 
+### Export and replay a chat recording
+
+In **Chat**, open a conversation with recorded steps and choose **Export recording**. Save it to a new JSON file. Keep this file private because it can contain entered text, previous field values and snippets of the screen.
+
+On Windows or macOS, select a compatible phone on the same mobile platform and put it on the recorded starting screen. Choose **Review replay…** and open the JSON file. The workbench checks the file locally. Review the service address, device ID, input text and every step. Only check the acknowledgement and choose **Run on phone** if you want to send the full recording to that service and operate that phone. Use **Stop** to request cancellation.
+
+Replay supports a limited set of native actions and checks. Recordings with image targets, raw tap coordinates, sensitive actions or unsupported steps are rejected before submission. If a live check fails, replay stops. Already completed actions remain in effect. Check the phone before starting another run.
+
 ## Workbench settings
 
 - **Display language** follows the system on first launch. Chinese system locales use Simplified Chinese, and other locales use English. Switch between English and 简体中文 under **Display language**. Changes take effect immediately and are saved automatically. Generated replies and execution details follow the language of the task instruction. Phone screens and recordings use the device's content.

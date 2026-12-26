@@ -31,7 +31,8 @@ export function validateManifest(manifest) {
       !Array.isArray(manifest.tasks) || !manifest.tasks.length) throw Error('INVALID_MANIFEST');
   const seen = new Set();
   for (const [index, task] of manifest.tasks.entries()) {
-    if (!fields(task, ['id', 'message', 'before', 'expect', 'answer']) ||
+    if (!fields(task, ['id', 'message', 'before', 'expect', 'answer', 'readOnly']) ||
+        (task.readOnly !== undefined && typeof task.readOnly !== 'boolean') ||
         !text(task.id) || !/^[a-z0-9][a-z0-9_.-]{0,63}$/.test(task.id) || seen.has(task.id) ||
         !text(task.message) || task.message.length > 2000 || !validState(task.before) ||
         !validState(task.expect) || (task.answer !== undefined && !text(task.answer)))
@@ -79,6 +80,8 @@ function summarize(rows, planned) {
 }
 
 export async function evaluateTasks(manifest, options, dispatch) {
+  // Keep offline manifest validation usable before the first build.
+  const { mergeTokenUsage, readTokenUsage } = await import('../dist/shared/usage.js');
   const { platform, deviceId, repeat = 1, modelProfile, vision = false, interrupted = () => false } = options;
   const { tasks } = validateManifest(manifest);
   const rows = [];
@@ -116,14 +119,18 @@ export async function evaluateTasks(manifest, options, dispatch) {
         const started = performance.now();
         let chat;
         try {
-          chat = await submit('chat', { message: task.message, modelProfile, useImages: vision, record: false });
+          chat = await submit('chat', { message: task.message, modelProfile, useImages: vision, record: false,
+            ...(task.readOnly && { constraints: { mode: 'observe' } }) });
         } finally {
           row.durationMs = Math.round(performance.now() - started);
         }
         row.runId = chat.id;
         row.status = chat.status;
         row.runReason = errorCode(chat.reason);
-        row.modelCalls = chat.result?.modelCalls ?? null;
+        row.modelCalls = (chat.chain ? chat.chain.modelCalls : chat.result?.modelCalls) ?? null;
+        const tokens = readTokenUsage(chat.chain ? chat.chain.tokenUsage : chat.result?.tokenUsage);
+        if (tokens) row.tokenUsage = tokens;
+        if (chat.chain) row.runIds = chat.chain.segments.map(part => part.runId);
         if (chat.status === 'cancelled' || chat.reason === 'ACTION_OUTCOME_UNKNOWN' || chat.cleanupError)
           throw Error(row.runReason || (chat.cleanupError ? 'CLEANUP_FAILED' : 'CANCELLED'));
         row.phase = 'after';
@@ -142,7 +149,10 @@ export async function evaluateTasks(manifest, options, dispatch) {
       }
     }
   }
-  return { platform, modelProfile, vision, rows, summary: summarize(rows, tasks.length * repeat) };
+  const summary = summarize(rows, tasks.length * repeat);
+  const tokens = mergeTokenUsage(rows.map(row => row.tokenUsage));
+  if (tokens) summary.tokenUsage = tokens;
+  return { platform, modelProfile, vision, rows, summary };
 }
 
 async function live(manifest, options) {
@@ -167,9 +177,9 @@ async function live(manifest, options) {
     return await evaluateTasks(manifest, {
       ...options, platform: device.platform, deviceId, interrupted: () => stopped,
     }, async request => {
-      const { run, cancelError } = await runAndWait(api, request);
+      const { run, chain, cancelError } = await runAndWait(api, request);
       if (cancelError) throw Object.assign(Error(cancelError), { runId: run.id });
-      return run;
+      return { ...run, chain };
     });
   } finally {
     process.off('SIGINT', stop);

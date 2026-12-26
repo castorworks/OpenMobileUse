@@ -293,16 +293,16 @@ export class RunService {
     let result: Result;
     try {
       if (!kinds.includes(request.kind) || row.kind !== request.kind) throw Error('UNSUPPORTED_COMMAND');
-      if (request.kind === 'step' && request.input.recordSkill === true) {
-        const input = this.store.manualInputs.get(row.id);
+      if (request.kind === 'replay' || (request.kind === 'step' && request.input.recordSkill === true)) {
+        const input = this.store.transientInputs.get(row.id);
         if (!input) throw Error('RUN_INTERRUPTED');
         Object.assign(request.input, input);
       }
       this.checkAuthorization(principal, request);
-      const livePlatform = request.input.livePreview !== undefined ? this.devices.deviceRow(row.deviceId).platform : undefined;
+      const platform = this.devices.deviceRow(row.deviceId).platform;
       // Both the iPhone stream and XCUITest are bound directly to its UDID.
       // Avoid a multi-second Xcode enumeration while the stream is open.
-      if (livePlatform !== 'ios') await this.devices.scan(livePlatform);
+      if (platform !== 'ios' || request.input.livePreview === undefined) await this.devices.scan(platform);
       signal.throwIfAborted();
       if (row.queueUntil !== null && row.queueUntil <= Date.now()) throw Error('QUEUE_TIMEOUT');
       const target = this.devices.transport(row.deviceId);
@@ -318,7 +318,7 @@ export class RunService {
             result = await this.sessions.withLocks(row.deviceId, target, row.id, async (dispatch) => {
               signal.throwIfAborted();
               if (waitedForLock) {
-                await this.devices.scan();
+                await this.devices.scan(platform);
                 signal.throwIfAborted();
               }
               this.devices.assertRoute(row.deviceId, target);
@@ -405,6 +405,8 @@ export class RunService {
     };
     const guardedDispatch: Dispatch = (kind, perform, verify) => {
       check();
+      if (request.kind === 'chat' && request.input.constraints?.mode === 'observe')
+        throw Error('ACTION_NOT_AUTHORIZED');
       return dispatch(kind, perform, verify && (() => {
         check();
         return verify();
@@ -467,13 +469,13 @@ export class RunService {
         reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
         if (request.input.livePreview && result.status === 'succeeded')
           this.touches.screen(row.deviceId, result.result?.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined);
-        if (result.reason && ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(result.reason))
+        if (result.reason && ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'LOCK_STATE_UNAVAILABLE'].includes(result.reason))
           this.touches.screen(row.deviceId, result.reason);
       }
     } catch (error) {
       const code = reason(error);
       reusable = request.kind !== 'diagnose' && code === 'STALE_OBSERVATION';
-      if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN'].includes(code))
+      if (['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'LOCK_STATE_UNAVAILABLE'].includes(code))
         this.touches.screen(row.deviceId, code);
       if (request.kind === 'diagnose' && !signal.aborted) {
         const detail = androidVisualCheck(error);

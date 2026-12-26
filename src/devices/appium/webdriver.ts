@@ -29,6 +29,7 @@ export class WebDriver implements Device, StepDevice {
   readonly id: string;
   readonly sessionId: string;
   private readonly adapter: AndroidAdapter | IOSAdapter;
+  private bridgeFrame?: View;
   readonly screen: AndroidAdapter['screen'] | IOSAdapter['screen'];
   commentOrigin?: CommentVideo;
   readonly focusedInput?: StepDevice['focusedInput'];
@@ -91,11 +92,18 @@ export class WebDriver implements Device, StepDevice {
   }
 
   async isLocked() {
-    return (await this.session.mobile<unknown>('isLocked')) === true;
+    if (this.adapter instanceof AndroidAdapter && this.adapter.usingBridge) {
+      const state = await this.adapter.screen.getLockState();
+      if (state.lock === 'unknown' || state.power === 'unknown') throw Error('LOCK_STATE_UNAVAILABLE');
+      return state.lock !== 'unlocked' || state.power !== 'awake';
+    }
+    const locked = await this.session.mobile<unknown>('isLocked');
+    if (typeof locked !== 'boolean') throw Error('LOCK_STATE_UNAVAILABLE');
+    return locked;
   }
 
-  async listApps(): Promise<InstalledApp[]> {
-    type AppInfo = { CFBundleDisplayName?: string; CFBundleName?: string };
+  async listApps({ includeNames = false } = {}): Promise<InstalledApp[]> {
+    type AppInfo = { CFBundleDisplayName?: string; CFBundleName?: string; label?: string; displayName?: string };
     const options = this.adapter instanceof AndroidAdapter ? { user: await this.adapter.currentUser() } : this.adapter.listOptions;
     const result = await this.session.mobile<Record<string, AppInfo> | string[]>('listApps', options);
     const apps: InstalledApp[] = [];
@@ -105,12 +113,19 @@ export class WebDriver implements Device, StepDevice {
     } else if (result && typeof result === 'object') {
       for (const [id, info] of Object.entries(result)) {
         if (!isAppIdentifier(id) || !info || typeof info !== 'object') continue;
-        const name = [info.CFBundleDisplayName, info.CFBundleName]
-          .find((label) => typeof label === 'string' && label.trim())?.trim();
+        const names = this.platform === 'android' ? [info.displayName, info.label] : [info.CFBundleDisplayName, info.CFBundleName];
+        const name = names.find((label) => typeof label === 'string' && label.trim())?.trim();
         apps.push(name ? { id, name } : { id });
       }
     }
     if (!apps.length) throw Error('APP_LIST_UNAVAILABLE');
+    if (includeNames && this.adapter instanceof AndroidAdapter && 'user' in options && apps.some(app => !app.name)) {
+      const labels = await this.adapter.launcherNames(options.user);
+      for (const app of apps) {
+        const label = labels.get(app.id);
+        if (!app.name && label) app.name = label;
+      }
+    }
     return apps;
   }
 
@@ -153,6 +168,10 @@ export class WebDriver implements Device, StepDevice {
   }
 
   private async describeWindow(): Promise<View> {
+    if (this.adapter instanceof AndroidAdapter && this.adapter.usingBridge) {
+      const verified = await this.adapter.recheckBridgeWindow();
+      if (verified) return verified;
+    }
     const app = await this.foregroundApp();
     const angle = await this.rotation();
     const rect = await request<{ width: number; height: number } | null>(
@@ -174,12 +193,29 @@ export class WebDriver implements Device, StepDevice {
 
   private async readSnapshot(): Promise<View> {
     if (this.adapter instanceof AndroidAdapter) {
-      return this.hierarchy.read(this.adapter, () => this.describeWindow(), async view => {
+      const adapter = this.adapter;
+      this.bridgeFrame = undefined;
+      let local = false;
+      const current = await this.hierarchy.read(adapter, () => this.describeWindow(), async (view, localIdentity) => {
+        if (localIdentity) {
+          await adapter.checkBridgeForeground({ ...view, windowIdentity: localIdentity });
+          local = true;
+          return;
+        }
         if (view.app !== await this.foregroundApp()) throw Error('STALE_OBSERVATION: ANDROID_VISUAL_APP_CHANGED');
         if (view.rotation !== await this.rotation()) throw Error('STALE_OBSERVATION: ANDROID_VISUAL_ROTATION_CHANGED');
-        if (view.window !== await this.session.mobile<string>('getCurrentActivity'))
+        const activity = await this.session.mobile<string>('getCurrentActivity');
+        // The first healthy hierarchy after a bridge read can have the
+        // fully qualified WindowManager name and Appium's short form.
+        const full = (name: string) => name?.startsWith('.') ? view.app + name : name;
+        if (!activity || full(view.window) !== full(activity))
           throw Error('STALE_OBSERVATION: ANDROID_VISUAL_ACTIVITY_CHANGED');
       });
+      // Foreground verification runs concurrently with pixel and safety checks.
+      // Only their combined success grants a single bridge gesture on this frame.
+      if (local) this.bridgeFrame = current;
+      else adapter.clearBridge();
+      return current;
     }
     const view = await this.describeWindow();
     const { app, width, height } = view;
@@ -195,8 +231,15 @@ export class WebDriver implements Device, StepDevice {
     return this.session.screenshot();
   }
 
-  async back() {
+  async back(signal?: AbortSignal) {
+    signal?.throwIfAborted();
     if (this.platform !== 'android') throw new Error('NAVIGATION_BUTTON_REQUIRED');
+    if (this.adapter instanceof AndroidAdapter && this.adapter.usingBridge) {
+      const current = this.bridgeFrame;
+      this.bridgeFrame = undefined;
+      if (!current) throw Error('STALE_OBSERVATION');
+      return this.adapter.bridgeGesture(current, { kind: 'back' }, signal);
+    }
     await this.session.dispatch('back', () => request(this.session.url + '/back', 'POST', {}));
   }
 
@@ -206,6 +249,12 @@ export class WebDriver implements Device, StepDevice {
 
   async perform(step: Step, view: View, node?: Control, signal?: AbortSignal, verify?: () => Promise<boolean>) {
     signal?.throwIfAborted();
+    if (this.adapter instanceof AndroidAdapter && this.adapter.usingBridge &&
+        (step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step))) {
+      if (this.bridgeFrame !== view) throw Error('STALE_OBSERVATION');
+      this.bridgeFrame = undefined;
+      return this.adapter.bridgeGesture(view, step, signal, verify);
+    }
     if (step.kind === 'recentApps') {
       await this.session.recentApps(view, verify);
       return;

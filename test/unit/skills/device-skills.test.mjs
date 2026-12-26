@@ -7,6 +7,25 @@ import { executeStep } from '../../../dist/execution/executor.js';
 const view = { app: 'sample.app', window: 'main', width: 100, height: 200, rotation: 0, controls: [] };
 const signal = new AbortController().signal;
 
+test('writes require a confirmed unlock when lock probes are present', async () => {
+  const fail = async () => { throw Error('PROBE_UNAVAILABLE'); };
+  const unlocked = async () => ({ power: 'unknown', lock: 'unlocked' });
+  let taps = 0;
+  const tap = probes => executeStep({ ...probes, snapshot: async () => view, perform: async () => { taps++; } },
+    'android:fixture', { kind: 'tap', point: { x: 0.3, y: 0.2 } });
+  for (const probes of [
+    { screen: { getLockState: fail }, isLocked: fail },
+    { screen: { getLockState: async () => ({ power: 'awake', lock: 'unknown' }) } },
+    { isLocked: fail },
+  ]) await assert.rejects(tap(probes), /LOCK_STATE_UNAVAILABLE/);
+  await assert.rejects(tap({ screen: { getLockState: unlocked }, isLocked: async () => true }), /DEVICE_LOCKED/);
+  assert.equal(taps, 0);
+  await tap({ screen: { getLockState: fail }, isLocked: async () => false });
+  await tap({ screen: { getLockState: unlocked }, isLocked: fail });
+  await tap({});
+  assert.equal(taps, 3);
+});
+
 test('skill discovery reflects the session, including platforms without a wake or swipe command', async () => {
   const screen = { getLockState: async () => ({ power: 'unknown', lock: 'authentication' }) };
   const skills = deviceSkills({ screen, snapshot: assert.fail });

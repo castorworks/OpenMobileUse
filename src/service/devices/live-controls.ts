@@ -80,7 +80,7 @@ export class LiveControls {
     // Releasing an existing contact needs no coordinates from an old picture.
     const reference = 'phase' in input && input.phase === 'cancel'
       ? { ...input, frame: this.viewers.get(input.id)?.frame ?? input.frame } : input;
-    this.check({ deviceId, kind: 'step', input: { livePreview: reference } }, principal, target);
+    this.check({ deviceId, input: { livePreview: reference } }, principal, target);
     const viewer = this.viewers.get(input.id)!;
     if (!viewer.touch || viewer.format !== 'h264') throw new ServiceError(409, 'NATIVE_TOUCH_UNAVAILABLE');
     if (!Number.isSafeInteger(input.sequence) || input.sequence <= viewer.sequence)
@@ -103,7 +103,8 @@ export class LiveControls {
     }
   }
 
-  check(request: RunRequest, principal: ServicePrincipal, target: Target, createdAt?: string) {
+  check(request: Pick<RunRequest, 'deviceId'> & { input: Record<string, unknown> },
+    principal: ServicePrincipal, target: Target, createdAt?: string) {
     const { livePreview: reference } = request.input;
     if (reference === undefined) return;
     if (!object(reference) || typeof reference.id !== 'string' || !Number.isSafeInteger(reference.frame) ||

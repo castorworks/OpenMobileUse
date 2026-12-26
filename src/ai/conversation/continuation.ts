@@ -5,11 +5,13 @@ import type { RankedSearch } from './item-request.js';
 import type { SavedEvidence } from './evidence-notes.js';
 import type { GoalPlan } from './goal-plan.js';
 import type { ExecutionTrace } from './task-verifier.js';
+import type { ActionConstraints } from './intent.js';
 
 // Only the service creates this state. Plan summaries are untrusted text.
 // Never restore a screenshot, executable action, target or observation token.
 export type Checkpoint = {
   request: string;
+  constraints?: ActionConstraints;
   collection?: RankedSearch;
   goals?: GoalSnapshot;
   notes?: string[];

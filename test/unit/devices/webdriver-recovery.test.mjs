@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
 import { AndroidAdapter } from '../../../dist/devices/android/adapter.js';
+import { appLookup } from '../../../dist/skills/application.js';
 
 const elementKey = 'element-6066-11e4-a52e-4f735466cecf';
 const app = 'example.editor';
@@ -32,6 +33,7 @@ async function device(t, platform, responds) {
       else if (path === '/elements') value = [{ [elementKey]: 'handle' }];
       else if (command === 'mobile: activeAppInfo') value = { bundleId: app };
       else if (command === 'mobile: getCurrentPackage') value = app;
+      else if (command === 'mobile: isLocked') value = false;
       else if (path.endsWith('/placeholderValue')) value = null;
       else if (path.endsWith('/showing-hint')) value = 'false';
       else assert.fail('Unexpected Appium command ' + command);
@@ -47,6 +49,7 @@ async function device(t, platform, responds) {
     },
     'foreground',
   );
+  if (!ios) t.mock.method(phone, 'screenShell', async () => '');
   const input = () =>
     phone.perform({ kind: 'input', selector: { id: 'query' }, text: 'X', replace: true }, view, control);
   return { phone, control, view, input, dispatches };
@@ -90,7 +93,7 @@ for (const platform of ['android', 'ios']) {
     locked = false;
     assert.equal(await d.phone.isLocked(), false);
     locked = 'false';
-    assert.equal(await d.phone.isLocked(), false);
+    await assert.rejects(d.phone.isLocked(), /LOCK_STATE_UNAVAILABLE/);
     assert.deepEqual(d.dispatches, []);
   });
 }
@@ -135,6 +138,54 @@ test('Android reads the current user package list in current and legacy driver f
   reply = null;
   await assert.rejects(d.phone.listApps(), /APP_LIST_UNAVAILABLE/);
   assert.deepEqual(d.dispatches, []);
+});
+
+test('Android looks up literal launcher names per user and locale, only for installed packages', async t => {
+  let user = '10', locale = 'zh-CN', scans = 0;
+  const item = (i, id, label) => [
+    '  Activity #' + i + ':', '    ActivityInfo:', '      packageName=' + id,
+    '      labelRes=0x0 nonLocalizedLabel=' + label + ' icon=0x1',
+    '      ApplicationInfo:', '        packageName=' + id,
+  ].join('\r\n');
+  t.mock.method(AndroidAdapter.prototype, 'shell', async args => {
+    if (args[0] === 'am') return user;
+    if (args[0] === 'settings') {
+      assert.deepEqual(args, ['settings', '--user', user, 'get', 'system', 'system_locales']);
+      return locale;
+    }
+    assert.deepEqual(args, ['cmd', 'package', 'query-activities', '--user', user,
+      '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER']);
+    scans++;
+    if (user === '12') throw Error('unsupported');
+    const label = locale === 'zh-CN' ? '阅读器' : 'Book Reader';
+    return [item(0, 'example.reader', label), item(1, 'example.reader', label),
+      item(2, 'other.reader', user === '11' ? label : 'null'), item(3, 'absent.reader', label),
+      item(4, 'example.multi', label), item(5, 'example.multi', '另一个名称')].join('\r\n');
+  });
+  const { phone, dispatches } = await device(t, 'android', (command, data) => {
+    if (command !== 'mobile: listApps') return;
+    assert.deepEqual(data.args, [{ user }]);
+    return Object.fromEntries(['example.reader', 'other.reader', 'example.multi', 'com.tencent.mm']
+      .map(packageName => [packageName, { packageName, versionCode: 2 }]));
+  });
+  const lookup = () => appLookup(phone, 'android', AbortSignal.timeout(1000));
+  const initial = lookup();
+  assert.equal(await initial.byId('example.reader'), 'example.reader');
+  assert.equal(scans, 0);
+  assert.deepEqual(await initial.byName('阅读器'), ['example.reader']);
+  assert.deepEqual(await lookup().byName('阅读器'), ['example.reader']);
+  assert.equal(scans, 1);
+  locale = 'en-US';
+  assert.deepEqual(await lookup().byName('book reader'), ['example.reader']);
+  user = '11';
+  assert.deepEqual(await lookup().byName('Book Reader'), ['example.reader', 'other.reader']);
+  assert.equal(scans, 3);
+  user = '12';
+  const fallback = lookup();
+  assert.deepEqual(await fallback.byName('Book Reader'), []);
+  assert.deepEqual(await fallback.byName('微信'), ['com.tencent.mm']);
+  assert.equal(await fallback.byId('example.reader'), 'example.reader');
+  assert.deepEqual(dispatches, []);
 });
 
 test('iOS requests explicit hit testing for foreground snapshots', async (t) => {

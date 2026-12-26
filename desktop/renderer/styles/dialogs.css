@@ -55,6 +55,23 @@ dialog p {
   width: min(600px, 90vw);
   overflow: hidden;
 }
+#replay-dialog {
+  width: min(680px, 88vw);
+}
+#replay-source {
+  max-height: 42dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--surface-panel);
+  font: var(--type-control)/1.6 var(--font-mono);
+}
+#replay-dialog .manage-actions {
+  margin-top: var(--space-4);
+  justify-content: flex-end;
+}
 #model-content {
   display: flex;
   flex-direction: column;

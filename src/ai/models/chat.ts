@@ -1,4 +1,4 @@
-import type { Decide, Message, Reply, Tool } from '../loop/protocol.js';
+import type { Decide, Message, ModelUsage, Reply, Tool } from '../loop/protocol.js';
 import { requestBytes } from '../loop/context.js';
 import { bindChatModel, type Completion, type LangChainConfig } from './langchain.js';
 import type { RequestTimeout } from './transport.js';
@@ -22,9 +22,11 @@ type TextMode = boolean | 'document';
 // Reserve decoding time for the extra tokens requested after a length stop.
 // Both transports still cap each attempt at the turn's remaining deadline.
 export function chatRequestTimeout(configuredContext: boolean) {
-  return (bytes: number, maxTokens: number) => {
+  return (bytes: number, maxTokens: number, timedOut = false) => {
     const normal = configuredContext ? Math.max(15_000, Math.ceil(bytes / 20)) : 15_000;
-    return normal + Math.ceil(15_000 * Math.max(0, maxTokens - maxReplyTokens) / maxReplyTokens);
+    // A slow decode should not hit the same short cutoff on every attempt.
+    // Applies only to the current request, bounded by the original deadline.
+    return normal + (timedOut ? 15_000 : 0) + Math.ceil(15_000 * Math.max(0, maxTokens - maxReplyTokens) / maxReplyTokens);
   };
 }
 
@@ -60,7 +62,7 @@ export function modelConfig(
 }
 
 // Preserve the original imports for existing model clients.
-export type { Decide, PromptImage, Reply, Tool } from '../loop/protocol.js';
+export type { Decide, ModelUsage, PromptImage, Reply, Tool } from '../loop/protocol.js';
 export { messagesFor, promptBytes, remember, historyGroupBytes, type History } from '../loop/context.js';
 
 function parseReply(
@@ -146,9 +148,10 @@ export function chatClient(
   onServedModel?: (model: string) => void,
   cancellation?: AbortSignal,
   allowText: TextMode = false,
+  onUsage?: (usage: ModelUsage) => void,
 ): Decide {
   checkContextSize(config.contextTokens);
-  const invoke = bindChatModel(config, transport);
+  const invoke = bindChatModel(config, transport, onUsage);
   let truncated = false;
   const decide: Decide = async (messages, tools, deadline, count, options) => {
     // The host reobserves the phone before retrying. Never retry a truncated

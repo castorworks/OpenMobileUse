@@ -39,6 +39,10 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'learnGuide',
     'importGuide',
     'exportGuide',
+    'exportRecording',
+    'reviewRecording',
+    'confirmReplay',
+    'discardReplay',
     'startEmulator',
     'environment',
     'diagnoseService',
@@ -115,6 +119,26 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
         });
         if (!file.canceled) await writeFile(file.filePath, markdown, { mode: 0o600 });
         return { ok: true, value: !file.canceled };
+      }
+      if (name === 'exportRecording') {
+        const file = await dialog.showSaveDialog(window, {
+          title: text('saveRecordingTitle'), defaultPath: 'recording.json',
+          filters: [{ name: 'JSON', extensions: ['json'] }],
+        });
+        if (file.canceled) return { ok: true, value: false };
+        const content = await workbench.exportRecording(...args);
+        await writeFile(file.filePath, content, { flag: 'wx', mode: 0o600, flush: true });
+        return { ok: true, value: true };
+      }
+      if (name === 'reviewRecording') {
+        const file = await dialog.showOpenDialog(window, {
+          title: text('openRecordingTitle'), properties: ['openFile'],
+          filters: [{ name: 'JSON', extensions: ['json'] }],
+        });
+        if (file.canceled) return { ok: true, value: null };
+        const handle = await open(file.filePaths[0], 'r');
+        try { return { ok: true, value: await workbench.reviewRecording(handle, ...args) }; }
+        finally { await handle.close(); }
       }
       return { ok: true, value: await workbench[name](...args) };
     } catch (e) {

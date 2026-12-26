@@ -48,7 +48,7 @@ jobs:
           retention-days: 3
 
   import-guides:
-    name: Import SKILL.md from ${{ matrix.source }} on ${{ matrix.host }}
+    name: Import guides and replay recordings from ${{ matrix.source }} on ${{ matrix.host }}
     needs: verify
     runs-on: ${{ matrix.host }}
     timeout-minutes: 20
@@ -74,7 +74,7 @@ jobs:
         with:
           name: guides-${{ matrix.source }}
           path: portable-guides
-      - run: node --test test/compatibility/guides.test.mjs
+      - run: node --test test/compatibility/guides.test.mjs test/compatibility/replay.test.mjs
         env:
           OMU_TEST_IMPORT_GUIDES: portable-guides
           OMU_TEST_GUIDE_PRODUCER: ${{ matrix.producer }}

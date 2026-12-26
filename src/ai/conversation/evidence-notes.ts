@@ -1,4 +1,8 @@
 import type { Checkpoint } from './continuation.js';
+import { nativeLabelPrefix } from './native-label.js';
+import { subjectKind } from './fresh-content.js';
+import { sensitiveText } from '../../execution/field-safety.js';
+import { coveredLabels } from './collection-session.js';
 import type { CollectedItem } from './item-collection.js';
 import type { screenControls, inspectFrame } from './perception.js';
 import { guardObservation, screenAvailable, type View } from '../../execution/step-model.js';
@@ -13,9 +17,13 @@ export type SavedEvidence = {
   pageLabel?: string;
   afterAction?: number;
   observedAt: string;
-  fields: { source: 'native' | 'ocr'; value: string }[];
+  fields: { source: 'native' | 'ocr'; value: string; truncated?: true }[];
   detailCount?: number;
 };
+
+export function displayReading(entry: Pick<SavedEvidence, 'fields'>) {
+  return entry.fields.map(f => f.truncated ? f.value + '…' : f.value).join(' · ');
+}
 
 // Context for the reviewer, never a selector or a guarantee of page identity.
 // Prefer a native heading, otherwise use the topmost passive text near the top.
@@ -38,6 +46,31 @@ export function pageLabel(view: View) {
 }
 
 const key = (s: string) => s.normalize('NFKC').trim().toLowerCase();
+
+// A final citation is singular, but the requested destination can have
+// several landmarks. Expose only exact labels already in the user request.
+export function requestedLabels(request: string, before: View, fresh: View) {
+  if (before.visualFallback || fresh.visualFallback || before.app !== fresh.app ||
+      before.window !== fresh.window || before.windowIdentity !== fresh.windowIdentity ||
+      before.width !== fresh.width || before.height !== fresh.height || before.rotation !== fresh.rotation) return;
+  const labels = (view: View) => {
+    const found = new Set<string>();
+    const covered = coveredLabels(view);
+    for (const node of view.controls) {
+      const label = node.labels[0]?.trim();
+      if (!label || label.length < 2 || label.length > 80 || !request.includes(label) ||
+          node.editable || node.secret || covered.has(node) || sensitiveText.test(label)) continue;
+      const { x, y, width, height } = node.bounds;
+      if (width > 0 && height > 0 && x >= 0 && y >= 0 && x + width <= view.width && y + height <= view.height)
+        found.add(label);
+    }
+    return found;
+  };
+  const seen = labels(before);
+  if (!seen.size) return;
+  const verified = [...labels(fresh)].filter(label => seen.has(label)).slice(0, 12);
+  if (verified.length) return verified;
+}
 type Reading = ReturnType<EvidenceNotes['read']>;
 
 // Only combine a subset and a superset from the same context. Never splice
@@ -83,6 +116,16 @@ export class EvidenceNotes {
       ...(this.evidence.length ? { evidence: [...this.evidence] } : {}) };
   }
 
+  // Preserve the raw key used for deduplication and checkpoint migration.
+  promptNotes() {
+    const marked = new Map<string, string>();
+    for (const entry of this.evidence) {
+      if (entry.fields.some(f => f.truncated))
+        marked.set(entry.fields.map(f => f.value).join(' · '), displayReading(entry));
+    }
+    return [...this.notes].map(line => marked.get(line) ?? line);
+  }
+
   read(identity: string, view: View, fresh: View, refs: string[], targets: Targets, lines: Lines,
     current?: Lines, details?: number) {
     const steps: RecordedStep[] = [];
@@ -93,7 +136,7 @@ export class EvidenceNotes {
         const { node, selector } = target;
         if (node.secret || node.editable || !node.labels[0]?.trim()) throw Error('INVALID_ARGUMENTS');
         steps.push(recordStep(fresh, { action: 'check', ...selector }, node));
-        return node.labels[0].trim().slice(0, 140);
+        return node.labels[0].trim();
       }
       const line = lines.get(ref);
       if (!line || !current || ![...current.values()].some(v => v.text === line.text && v.x === line.x && v.y === line.y))
@@ -107,16 +150,20 @@ export class EvidenceNotes {
     const fields: SavedEvidence['fields'] = [];
     const checks: RecordedStep[] = [];
     let detailCount = details === undefined ? undefined : 0;
-    raw.forEach((value, i) => {
+    raw.forEach((full, i) => {
+      const native = targets.has(refs[i]);
+      const value = native ? nativeLabelPrefix(full) : full;
       const normalized = key(value);
       if (seen.has(normalized)) return;
       seen.add(normalized);
-      fields.push({ source: targets.has(refs[i]) ? 'native' : 'ocr', value });
+      fields.push({ source: native ? 'native' : 'ocr', value, ...(value !== full && { truncated: true }) });
       checks.push(steps[i]);
       if (detailCount !== undefined && i > 0 && i <= details!) detailCount++;
     });
     const label = pageLabel(fresh);
+    const subject = targets.get(refs[0])?.node;
     return { steps: checks, values: fields.map(f => f.value), fields, detailCount, app: fresh.app, observedAt: new Date().toISOString(),
+      subjectKind: subjectKind(raw[0], subject?.id, subject?.role),
       pageLabel: label && label === pageLabel(view) ? label : undefined };
   }
 
@@ -143,6 +190,7 @@ export class EvidenceNotes {
     } else this.evidence.push(entry);
     this.add(values, detailCount);
     this.notes.add(values.join(' · '));
+    return entry.id;
   }
 
   verified(reading: Reading, detailCount?: number) {

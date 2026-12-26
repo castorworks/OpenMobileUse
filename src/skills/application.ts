@@ -1,6 +1,7 @@
 import type { Platform } from '../devices/types.js';
 import { deviceSkills } from './registry.js';
 import { isAppIdentifier, type InstalledApp, type StepDevice } from '../execution/step-model.js';
+import { withObservationSignal } from '../execution/observation.js';
 
 // The conversation tool accepts qualified IDs. The lower-level CLI and
 // recording validator also handles single-component module and ability names.
@@ -36,10 +37,14 @@ export function appNameMatches(platform: Platform, app: string, name: string) {
 export function appLookup(device: StepDevice, platform: Platform, signal: AbortSignal) {
   const { listInstalledApps } = deviceSkills(device);
   let inventory: Promise<InstalledApp[] | undefined> | undefined;
-  async function installed() {
+  let named = false;
+  async function installed(includeNames = false) {
     signal.throwIfAborted();
     if (!listInstalledApps) return;
-    inventory ??= listInstalledApps().catch(() => undefined);
+    if (!inventory || (platform === 'android' && includeNames && !named)) {
+      named = includeNames;
+      inventory = withObservationSignal(signal, () => listInstalledApps({ includeNames })).catch(() => undefined);
+    }
     const apps = await inventory;
     signal.throwIfAborted();
     return apps;
@@ -48,7 +53,7 @@ export function appLookup(device: StepDevice, platform: Platform, signal: AbortS
     const query = key(name);
     if (!query) throw Error('INVALID_ARGUMENTS');
     if (['settings', '设置', '系统设置'].includes(query)) return ['settings'];
-    const apps = await installed();
+    const apps = await installed(true);
     const ids = new Set<string>();
     for (const { id, name } of apps ?? []) {
       if (!isAppIdentifier(id) || !launchIdPattern.test(id) || id === 'settings' || id.length > 200) continue;

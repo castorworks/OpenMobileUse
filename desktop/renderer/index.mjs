@@ -1,5 +1,6 @@
 import { createSession } from './state.mjs';
 import { bindEvents } from './events.mjs';
+import { bindRecordings } from './chat/recordings.mjs';
 import { t, displayLanguage, translatePage, describe } from './i18n/index.mjs';
 import { renderButtons } from './components/buttons.mjs';
 import { createStatus } from './components/status.mjs';
@@ -26,6 +27,7 @@ const { busy, refresh, markFrame } = preview;
 const history = createHistory(ui, { message });
 const { refreshLibrary } = history;
 ui.recorder = createRecorder(ui, { busy, switchMode, preview });
+ui.recordings = bindRecordings(ui, { busy, message });
 ui.guides = createGuides(ui, { status, switchMode });
 ui.live = createLiveView(ui, { preview, renderFrame, message, refreshLibrary });
 const deviceList = createDevices(ui, {

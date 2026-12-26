@@ -21,9 +21,22 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 2。每轮有独立的时间预算和模型用量。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
+`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 2。`--max-model-calls` 限制整条请求链的调用次数，含分类、决策、定位、验收和重试，默认 256。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
+
+`chat --mode observe` 只观察当前页面。`--mode read` 允许导航，禁止编辑和可识别的写入。需要输入文字时可用 `--mode operate`，并用 `--forbid-effects send,publish,submit,delete,order,pay,transfer` 禁止相应操作。可按需选择其中几项。限制不会增加授权。收到 `ACTION_NOT_VERIFIED` 时应核对手机，避免重复执行。
 
 `devices --monitor` 读取一次设备状态。亮屏设置保存在服务端，支持 Android 和鸿蒙。单机 `on` 或 `off` 优先于全局，`inherit` 恢复跟随。仅设置全局时省略设备 ID，需具备全部设备权限。已熄屏的设备不会被自动解锁。
+
+## 录制与重放
+
+```text
+omu recording --conversation <uuid> --through 3 --output demo.json --json
+omu replay --device <deviceId> --recording demo.json --json
+```
+
+导出需要 `artifacts:read`。省略 `--through` 时包含截至最近已完成轮次的全部录制。导出只创建新文件，可能包含原输入、控件文字和局部图像，请妥善保存。Windows 和 macOS 共享 UTF-8 JSON 格式，兼容带 `schemaVersion: 1` 和无版本号的原始对话录制。
+
+第二条命令会**实际操作手机**。请先核对文件的全部内容、设备和起始页面。服务无需模型，支持可验证的原生控件点击、普通输入、应用导航、指定状态检查与有充分页面锚点的纵向滑动。平台不符、敏感步骤、原始坐标点击、未支持的视觉动作等将被拒绝。手势还要求屏幕尺寸及方向一致。用 `check` 或 `waitFor` 核实最终状态。失败时检查 `completedSteps` 和手机实际状态，避免重新执行已经生效的步骤。
 
 ## 界面语言
 
@@ -182,6 +195,8 @@ iOS 的 `back` 需要指定页面上的导航或取消按钮，鸿蒙与 Android
 
 ## 自由对话
 
+前台 `chat` 自动续跑时，`segments` 列出每次运行的明细，`stepCount`、`confirmedStepCount`、`modelCalls` 汇总本次请求的所有轮次。任一轮缺少计数时会省略相应总数。`durationMs` 从首轮开始算到最后一轮结束。回答和 `runId` 来自最后一轮。本次请求有录制步骤时，`--output` 会提炼截至末轮的对话录制，复用对话时也包含之前轮次的录制。
+
 `chat` 使用与工作台相同的对话引擎处理一条自然语言指令。模型由服务宿主配置。默认使用原生控件和本机识别文字，服务允许截图时可加 `--vision` 让模型按需接收截图。`--output` 只接受以 `.md` 结尾的新文件路径。
 
 若返回 `DEVICE_LOCKED`，请在手机上解锁后重新运行命令。对话可以按应用显示名称查找已安装应用。设备未提供名称或有同名应用时，可在指令中写明包名或 bundle ID。单步 `launch --app` 使用应用标识或 `settings`。
@@ -228,6 +243,19 @@ node dist/cli.js agent --device "$DEVICE" --task examples/tasks/agent-open-searc
 检查点全部通过时返回成功。遇到无法自主处理的阻碍、权限不足、模型或设备故障、预算耗尽时，返回失败及原因。
 
 ### 任务文件与视觉定位
+
+[跨应用往返示例](../../examples/tasks/agent-switch-roundtrip-android.json) 从微信切到抖音再回到微信。请在两款应用都已安装且允许测试的手机上运行。只需要前台验证时，使用 `"foreground": true` 代替 `target` 和 `state`。`afterAction` 必须是切换或启动相同目标包的操作。Android 可另用 `window` 限定 Activity。服务检查动作回执和两次前台观察。只核对应用时不能据此声称已打开某个栏目、找到内容或提交搜索。要验证页面内容，仍需单独的控件或读屏证据。
+
+Android 简体中文微信的原生树不可用时，可使用受限的本地导航。可在 `actions` 中加入 `{"name":"discover","app":"com.tencent.mm","route":"wechatDiscovery"}`，并在 `checkpoints` 中加入 `{"name":"verified","app":"com.tencent.mm","route":"wechatDiscovery","afterAction":"discover"}`。每种路线最多使用一次，配对时省略 `step`、`visual` 和控件选择器。此类任务在微信内仅允许受限导航、启动或切换应用。模型不会收到屏幕图像或聊天文字。
+
+- `wechatHome` 核验微信主界面底栏。仅当刚从其他应用切到微信且已确认恢复到没有活动输入框的 `ChattingUI` 时，才可执行一次返回。不会从搜索页自动返回。
+- `wechatDiscovery` 核验「发现」底栏，必要时选中，再检查选中状态和「视频号」「扫一扫」入口。
+- `wechatSearch` 必须在「发现」页找到「搜一搜」入口并核验独立的搜一搜页面。找不到入口时停止。
+- `wechatGlobalSearch` 通过「发现」页的放大镜进入并核验全局搜索页。两种搜索路线都不会输入查询词。
+
+[Android 超时恢复示例](../../examples/tasks/agent-settings-recovery-android.json) 使用华为 Android 10 简体中文设置中的“显示和亮度”页面作为起点。先核对页面和控件名称。示例会等待不存在的条目，核实超时后返回设置首页，再重新进入“显示和亮度”并核对两项内容。模型可能选错操作，请在测试设备上运行。
+
+为验证异常恢复，可在检查点加 `"afterOutcome": "WAIT_TIMEOUT"`。此时 `afterAction` 必须指向同一应用中的 `waitFor`，目标选择器相同且状态相反。例如等待某控件出现超时后，必须连续两次核实该控件仍不可见。处于该应用时，模型必须先执行指定的等待，才可走后续路径。若等待意外成功，运行返回 `UNEXPECTED_WAIT_RESULT`。仅在目标确实要求验证超时时使用此选项，普通任务省略。
 
 任务 JSON 包含 `schemaVersion: 1`、`id`、`goal`、允许的前台 `apps`、命名的 `actions`、有序 `checkpoints`，以及可选的 `limits.turns`（默认 20，最多 100）、`limits.ms`（默认 120000，最多 600000）。每个动作指定所在 App 和一项允许的设备操作。检查点指定所需动作 `afterAction`、目标 App、控件及所需状态。
 

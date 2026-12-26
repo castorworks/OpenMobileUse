@@ -139,7 +139,7 @@ export class ActionExecutor {
         const node = resolveControl(view, step.selector, false);
         if (!node.navigation) throw new Error('NAVIGATION_BUTTON_REQUIRED');
         await device.perform({ kind: 'tap', selector: step.selector }, view, node, signal);
-      } else await skills.goBack();
+      } else await skills.goBack(signal);
       return { action: step.kind, status: 'succeeded', observationId: id };
     }
     if (step.kind === 'dismissKeyboard') {
@@ -184,9 +184,9 @@ export class ActionExecutor {
 
   // Resolve a visual target on the same fresh frame used for the tap. A
   // missing point means the requested state has already been observed.
-  async tapWhen(resolve: (view: View) => Point | undefined, verify: () => Promise<boolean>) {
+  async tapWhen(resolve: (view: View) => Point | undefined | Promise<Point | undefined>, verify?: () => Promise<boolean>) {
     const view = await deviceSkills(this.device).recoverDevice(this.signal);
-    const point = resolve(view);
+    const point = await resolve(view);
     this.signal?.throwIfAborted();
     if (!point) return false;
     checkVisualTarget(view, { kind: 'tap', point });

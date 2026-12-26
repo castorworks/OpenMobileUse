@@ -1,6 +1,7 @@
 import { DOMParser, onErrorStopParsing, type Element as XmlElement } from '@xmldom/xmldom';
 import type { Bounds, Control, StepDevice, View } from '../../execution/step-model.js';
 import { deviceSkills } from '../../skills/registry.js';
+import { isWriteTarget } from '../../execution/intent.js';
 export type HarmonyNode = { attributes: Record<string, string>; children?: HarmonyNode[] };
 function isHarmonyLayout(layout: unknown): layout is HarmonyNode {
   return !!layout && typeof layout === 'object' && 'attributes' in layout && !!layout.attributes;
@@ -298,21 +299,11 @@ export function xmlControls(
       ? ['XCUIElementTypeTextField', 'XCUIElementTypeTextView', 'XCUIElementTypeSearchField'].includes(role)
       : androidEditable(n, role));
     const value = ios ? a('value') : a('text');
-    let navigation = false;
-    if (ios && role === 'XCUIElementTypeButton') {
-      navigation = [a('name'), a('label')].some((s) =>
-        ['BackButton', 'Back', '返回', 'Cancel', '取消'].includes(s),
-      );
-      for (
-        let ancestor = n.parentNode;
-        !navigation && ancestor?.nodeType === 1;
-        ancestor = ancestor.parentNode
-      ) {
-        navigation = (ancestor as typeof n).getAttribute('type') === 'XCUIElementTypeNavigationBar';
-      }
-    }
+    const showingHint = editable && (ios
+      ? !!a('placeholderValue') && (!value || value === a('placeholderValue'))
+      : a('showing-hint') === 'true');
     const control: Control = {
-      navigation: navigation || undefined,
+      showingHint: showingHint || undefined,
       checked: ios
         ? /^XCUIElementType(?:Switch|CheckBox|RadioButton)$/i.test(role)
           ? value === '1' ? true : value === '0' ? false : booleanAttribute(value)
@@ -331,13 +322,14 @@ export function xmlControls(
       focused: a('focused') === 'true',
       editable,
       secret,
-      value:
-        editable
-          ? (ios && value === a('placeholderValue')) || (!ios && a('showing-hint') === 'true')
-            ? ''
-            : value
-          : secret ? undefined : sliderValue(role, a('value'), value, a('stateDescription'), a('content-desc')),
+      value: editable ? (showingHint ? '' : value)
+        : secret ? undefined : sliderValue(role, a('value'), value, a('stateDescription'), a('content-desc')),
     };
+    // A navigation bar also hosts Save, Send and Publish. Require explicit
+    // back/cancel semantics and prefer the visible label over a reused ID.
+    if (ios && role === 'XCUIElementTypeButton' && !secret && control.enabled && control.clickable !== false &&
+        /^(?:BackButton|Back|返回|Cancel|取消)$/i.test((a('label') || a('name')).trim()) && !isWriteTarget(control))
+      control.navigation = true;
     result.push(control);
     if (!ios) androidNodes.set(n, control);
   }

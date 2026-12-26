@@ -25,7 +25,7 @@ function learningPrompt(evidence: ReturnType<typeof guideEvidence>, language?: s
   // Keep both ends of a long demo. The original indices make any gaps explicit.
   const limit = Math.min(16384, budget);
   const count = steps.length;
-  for (let size = Math.min(count, 80); size > 0; size = Math.floor(size / 2)) {
+  for (let size = Math.min(count, 80); size > 0; size = Math.max(2, Math.floor(size / 2))) {
     const sample = size === count ? steps :
       Array.from({ length: size }, (_, i) => steps[Math.round(i * (count - 1) / (size - 1))]);
     const input = { goal, platform, count, steps: sample };

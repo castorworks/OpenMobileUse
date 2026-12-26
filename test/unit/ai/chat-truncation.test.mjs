@@ -13,6 +13,8 @@ const initial = [{ role: 'user', content: 'first observation' }];
 
 test('the service allows enough decoding time for a larger recovery reply', async () => {
   const policy = chatRequestTimeout(true);
+  assert.equal(policy(12000, 1536, true), 30000);
+  assert.equal(policy(12000, 1536), 15000);
   assert.equal(policy(100, 1536), 15000);
   assert.equal(policy(500000, 1536), 25000);
   assert.equal(chatRequestTimeout(false)(500000, 1536), 15000);

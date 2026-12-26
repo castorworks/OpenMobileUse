@@ -3,6 +3,10 @@ const { contextBridge, ipcRenderer } = require('electron');
 // A scripted event or a direct call from page JS cannot read or overwrite
 // the user's clipboard through the connected phone.
 let clipboardKey;
+let replayClick;
+window.addEventListener('click', event => {
+  if (event.isTrusted && event.target?.id === 'replay-confirm') replayClick = event;
+}, true);
 window.addEventListener('keydown', event => {
   if (event.isTrusted && ['live-screen', 'live-keyboard'].includes(event.target?.id) && !event.repeat && !event.isComposing &&
       event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && /^[cv]$/i.test(event.key))
@@ -42,6 +46,10 @@ for (const method of [
   'learnGuide',
   'importGuide',
   'exportGuide',
+  'exportRecording',
+  'reviewRecording',
+  'confirmReplay',
+  'discardReplay',
   'startEmulator',
   'environment',
   'diagnoseService',
@@ -49,6 +57,12 @@ for (const method of [
   'chooseAndroidSdk',
 ]) {
   bridge[method] = async (...args) => {
+    if (method === 'confirmReplay') {
+      const click = replayClick;
+      replayClick = undefined;
+      if (!click?.eventPhase || !document.getElementById('replay-dialog')?.open ||
+          !document.getElementById('replay-reviewed')?.checked) throw Error('REPLAY_REVIEW_EXPIRED');
+    }
     if (method === 'liveKeyboard' && document.activeElement?.id !== 'live-keyboard') throw Error('LIVE_CONTROL_UNAVAILABLE');
     if (method === 'liveClipboard') {
       const key = clipboardKey;

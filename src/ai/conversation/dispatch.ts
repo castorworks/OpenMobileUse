@@ -2,6 +2,7 @@ import { ActionExecutor, AppNotForeground } from '../../execution/executor.js';
 import { appLookup } from '../../skills/application.js';
 import type { inspectFrame } from './perception.js';
 import type { ActionReceipts } from './action-receipts.js';
+import { sampleScroll, scrollStart } from './scroll-evidence.js';
 import type { Platform } from '../../devices/types.js';
 import { readObservation, reason } from '../../execution/observation.js';
 import { recordStep, type RecordedStep } from '../../automation/recording/step.js';
@@ -34,13 +35,14 @@ type NativeOutcome = {
   pendingLaunch?: PendingLaunch;
   pendingInput?: PendingInput;
   priorLabels?: Set<string>;
+  scrollStart?: ReturnType<typeof scrollStart>;
   home?: string;
 };
 
 export function nativeDispatcher(
   device: StepDevice, identity: string, platform: Platform,
   signal: AbortSignal, bounded: AbortSignal, record: (step: RecordedStep) => Promise<void>, receipts: ActionReceipts,
-  swipeRequest: ReturnType<typeof singleSwipeRequest>, single: SingleSwipe,
+  swipeRequest: ReturnType<typeof singleSwipeRequest>, single: SingleSwipe, measureDistance = false,
 ) {
   const executor = new ActionExecutor(device, identity, bounded);
   const apps = appLookup(device, platform, bounded);
@@ -51,7 +53,8 @@ export function nativeDispatcher(
 
   async function dispatch(
     name: string, a: Record<string, string>, description: string, view: View,
-    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch }: {
+    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch, ocrQuery }: {
+      ocrQuery?: string;
       target?: { node: Control; selector: Selector };
       captured: Awaited<ReturnType<typeof inspectFrame>>; native: ReturnType<typeof swipeObservation>;
       page: string; pixels?: Buffer; checkTarget: (view: View) => void; lastDispatch: string;
@@ -71,18 +74,23 @@ export function nativeDispatcher(
     else if (name === 'swipe') {
       // Leave overlapping rows on the screen when reading autoplay cards.
       const distance = view.visualMotion && (a.direction === 'up' || a.direction === 'down') ? 0.36 : undefined;
+      const measuring = measureDistance && platform === 'android' && !view.visualFallback &&
+        (a.direction === 'up' || a.direction === 'down');
+      // Keep substantial overlap instead of flinging past the next set of
+      // anchors. The gesture length itself is never a displacement reading.
+      const lower = measuring ? .82 : .78;
       const [fromX, fromY, toX, toY] = (
         {
           // Keep overlapping rows in view and avoid starting a gesture in
           // the pinned search bar or category strip.
-          up: distance ? [0.5, 0.8, 0.5, 0.8 - distance] : [0.5, 0.78, 0.5, 0.26],
-          down: distance ? [0.5, 0.42, 0.5, 0.42 + distance] : [0.5, 0.26, 0.5, 0.78],
+          up: distance ? [0.5, 0.8, 0.5, 0.8 - distance] : [0.5, lower, 0.5, 0.26],
+          down: distance ? [0.5, 0.42, 0.5, 0.42 + distance] : [0.5, 0.26, 0.5, lower],
           left: [0.78, 0.5, 0.26, 0.5],
           right: [0.26, 0.5, 0.78, 0.5],
         } as Record<string, number[]>
       )[a.direction];
       command = { action: 'swipe', fromX, fromY, toX, toY,
-        ...(distance && distance < 0.42 ? { durationMs: 700 } : {}) };
+        ...(distance ? { durationMs: 700 } : measuring ? { durationMs: 950 } : {}) };
     } else if (name === 'input_text')
       command = { action: 'input', ...target!.selector, text: a.text, replace: true };
     else command = { action: name, ...target?.selector };
@@ -123,12 +131,18 @@ export function nativeDispatcher(
       ? new Set(view.controls.flatMap((c) => c.labels))
       : undefined;
     const recording = recordStep(view, command, target?.node);
+    let scroll: ReturnType<typeof scrollStart>;
+    let sample: Awaited<ReturnType<typeof sampleScroll>>;
+    const capture = measureDistance && platform === 'android' && step.kind === 'swipe' &&
+      (a.direction === 'up' || a.direction === 'down');
     try {
       const result = await executor.execute(step, fresh => {
         validate(fresh);
         beforeDispatch();
       }, {
+        inspectFrame: capture ? async () => { sample = await sampleScroll(device, view, bounded); } : undefined,
         beforeSwipe(fresh) {
+          scroll = scrollStart(fresh, a.direction, sample);
           if (limitedSwipe) single.start = swipeStart(fresh, limitedSwipe.compare);
         },
         verifyAfterDispatchError: limitedSwipe?.compare ? async () => {
@@ -163,10 +177,10 @@ export function nativeDispatcher(
     // A submit paired with a deferred search is recorded atomically as
     // verifiedSearch once the result is visible, never as a bare submit.
     const tapped = step.kind === 'tap' && target && matchingControls(atDispatch, target.selector)[0];
-    if (!(tapped && target && receipts.tapped(atDispatch, tapped, target.selector)))
+    if (!(tapped && target && receipts.tapped(atDispatch, tapped, target.selector, ocrQuery)))
       await record(recording);
     if (step.kind === 'input') inputs.verified(view.app, step.selector, step.text);
-    return { outcome: 'dispatched', signature, priorLabels, home };
+    return { outcome: 'dispatched', signature, priorLabels, home, scrollStart: scroll };
   }
 
   return { dispatch };

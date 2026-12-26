@@ -212,6 +212,8 @@ test('only the actual single-swipe instruction allocates the limit', () => {
   }
   assert.deepEqual(singleSwipeRequest('只上滑一次，然后打开评论'), singleSwipeRequest('只上滑一次'));
   assert.ok(singleSwipeRequest('只上滑一次，不要再下滑'));
+  assert.equal(singleSwipeRequest('先保存标题，然后仅向上滑一次列表，读出新的内容。')?.direction, 'up');
+  assert.equal(singleSwipeRequest('解释“向上滑一次列表”的意思'), undefined);
   assert.equal(singleSwipeRequest('Swipe once').anyDirection, true);
   assert.equal(singleSwipeRequest('只滑动一次').anyDirection, true);
 });

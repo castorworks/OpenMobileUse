@@ -96,6 +96,20 @@ const expire = t => (_ref, _refs, deadline) => {
   return finish;
 };
 
+test('saving independent labels in one call records each checked field with a separate ID', async () => {
+  const device = phone(false);
+  const { result, state, records } = await run(device, task, [
+    ref => ['save_finding', { target: ref('caption'), also: [ref('author')] }],
+    ['stop_task', { message: 'done' }],
+  ]);
+  assert.deepEqual(state.evidence.map(e => [e.id, e.fields[0].value]), [['f1', '山间露营'], ['f2', '@一']]);
+  assert.deepEqual(state.trace.savedBy, { f1: 'save_finding', f2: 'save_finding' });
+  assert.equal(state.trace.total, 0);
+  assert.equal(result.modelCalls, 2);
+  assert.deepEqual(records.map(s => s.reading?.label), ['山间露营', '@一']);
+  assert.deepEqual(device.actions, []);
+});
+
 test('a verified search exposes the first result for collection before any swipe and checks the final home screen', async () => {
   const device = phone(true);
   const { result, prompts, records } = await run(device, '打开抖音，搜索露营，' + task + '，然后返回桌面', [

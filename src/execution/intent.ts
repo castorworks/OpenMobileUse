@@ -33,6 +33,27 @@ function identifier(node: Control) {
 const search = /^(?:搜索|查询|search)(?:[, ]*\s*(?:按钮|button))?$/;
 const mutating = /^(?:保存|更改|修改|修改密码|编辑|关注|点赞|收藏|同意|授权|开启|启用|停用|禁用|清除|重置|加入购物车|添加|订阅|安装|save\b|edit\b|follow\b|like\b|accept\b|allow\b|enable\b|disable\b|reset\b|add\b|subscribe\b|install\b)/;
 
+// Match a whole device status, never a substring in e.g. "not sent",
+// "payment failed" or the button that requested the action.
+const completed: Record<Impact, RegExp> = {
+  transfer: /^(?:已转账|转账成功|汇款成功|transfer (?:successful|complete|completed)|money sent)$/,
+  pay: /^(?:已支付|已付款|支付成功|付款成功|paid|payment (?:successful|complete|completed))$/,
+  order: /^(?:已下单|下单成功|订单已提交|订单提交成功|order (?:placed|confirmed|submitted))$/,
+  delete: /^(?:已删除|删除成功|已移除|已卸载|deleted|removed|uninstalled|moved to trash)$/,
+  publish: /^(?:已发布|发布成功|发表成功|已发表|published|posted|post published)$/,
+  send: /^(?:(?:消息)?(?:已发送|发送成功|已送达)|(?:message )?(?:sent|delivered))$/,
+  submit: /^(?:已提交|提交成功|submitted|submission successful)$/,
+};
+
+export function effectReceipt(effect: Impact, label: string) {
+  const text = normalize(label).replace(/[。.!]$/, '');
+  return completed[effect].test(text) ? text : undefined;
+}
+
+export function confirmationTarget(label: string) {
+  return /^(?:确定|确认|confirm\b)/.test(normalize(label));
+}
+
 export function targetImpacts(node?: Control, label?: string): Impact[] {
   const labels = [...(node && !node.editable ? node.labels : []), ...(label ? [label] : [])].map(normalize);
   const id = node && !node.editable ? identifier(node) : '';

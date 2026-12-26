@@ -6,7 +6,7 @@ import { runSummaries } from './history.mjs';
 import { formatFrame, readImage, RunPreview } from './preview.mjs';
 import { errorCode, runPath } from './requests.mjs';
 
-const runTitles = { chat: 'runChat', agent: 'runAgent' };
+const runTitles = { chat: 'runChat', agent: 'runAgent', replay: 'runReplay' };
 const maximumContinuations = 2;
 
 function progressEvent(event) {
@@ -235,7 +235,10 @@ export class RunTracker {
       }
       return record;
     };
-    const record = announce();
+    // A child may already have finished and linked a grandchild. Let follow
+    // announce that terminal state once, with its verified handoff attached.
+    const record = chain && terminalRunStatus(run.status)
+      ? runView(this.connection.language, run, [], display) : announce();
     entry.done = this.follow(api, signal, entry, announce).finally(() => {
       this.release(entry.chain);
       preview.close();

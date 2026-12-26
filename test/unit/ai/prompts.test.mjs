@@ -7,7 +7,7 @@ import { conversationTools, locationTools } from '../../../dist/ai/conversation/
 import { ScreenLocator } from '../../../dist/ai/conversation/locate.js';
 import { tool, decode } from '../../../dist/ai/tools/definitions.js';
 import { AgentTurn } from '../../../dist/ai/loop/turn.js';
-import { chatClient } from '../../../dist/ai/models/chat.js';
+import { chatClient, modelInputBytes, remember } from '../../../dist/ai/models/chat.js';
 
 const observationId = 't2';
 const state = { observationId, controls: [], screenText: [] };
@@ -72,7 +72,8 @@ test('ordinary goals use the same decision policy across apps, queries and prior
   }, tools, []);
   assert.equal(system(ordinary), system(search));
   assert.match(system(search), /证据充分就结束/);
-  assert.match(system(search), /用户授权/);
+  assert.match(system(search), /核对操作对象和内容/);
+  assert.doesNotMatch(system(search), /用户授权/);
   assert.doesNotMatch(system(search), /微信|历史目标|视频号|taskProgress|关键词|放大镜/);
   assert.equal(decode(search.tools, 'finish', JSON.stringify({ observationId, evidence: 'v1' })), null);
 });
@@ -133,6 +134,10 @@ test('small contexts prioritize live evidence over optional save tools and keep 
   const wide = conversationContext({ ...state, controls }, context, tools, [], 12000);
   assert.ok(size(wide) <= 12000 && wide.screen.controls.length < controls.length);
   const visible = wide.screen.controls.map(c => c.ref);
+  const finding = wide.tools.find(t => t.function.name === 'save_finding').function.parameters.properties;
+  assert.deepEqual(finding.also.items.enum, visible);
+  assert.deepEqual(wide.historyInput({ target: visible[0], also: visible.slice(1, 3) }).controls.map(c => c.ref),
+    visible.slice(0, 3));
   const params = wide.tools.find(t => t.function.name === 'save_item').function.parameters.properties;
   assert.deepEqual(params.target.enum, visible);
   assert.deepEqual(params.details.items.enum, visible);
@@ -191,6 +196,41 @@ test('large tool exchanges survive a dense screen whole and default inputs are b
     assert.ok(current(result).controls.some(c => c.ref === 'n999'));
     assert.ok(current(result).contextTrimmed);
   }
+});
+
+test('a million-token context keeps the entire live screen but only cited evidence from dense old screens', () => {
+  const limit = modelInputBytes(1_000_000);
+  const controls = Array.from({ length: 85 }, (_, i) => row('n' + i, '搜索结果第' + i + '条'));
+  const screenText = [1, 2, 3].map(i => ({ ref: 'v' + i, text: '文字' + i, x: .5, y: .2 * i }));
+  const screen = { ...state, controls, screenText, newLabelRefs: ['n3', 'n30', 'n84'], visualIconCenters: [{ x: .3, y: .8 }] };
+  const dialogue = [{ user: '早先的请求'.repeat(1200), assistant: '已完成' }, { user: '继续收集' }];
+  const meta = { ...context, dialogue };
+  const history = [];
+  const first = conversationContext(screen, meta, [finish, ask], history, limit);
+  assert.deepEqual(current(first).controls, controls);
+  assert.deepEqual(current(first).screenText, screenText);
+  assert.equal(current(first).contextTrimmed, undefined);
+  const args = { observationId, target: 'n84', details: ['v3', 'n3'], reviews: ['v1'] };
+  const compact = first.historyInput(args);
+  assert.deepEqual(compact.controls, [controls[3], controls[84]]);
+  assert.deepEqual(compact.screenText, [screenText[0], screenText[2]]);
+  assert.deepEqual(compact.newLabelRefs, ['n3', 'n84']);
+  assert.equal(compact.visualIconCenters, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(compact)) < Buffer.byteLength(JSON.stringify(screen)) / 5);
+  assert.deepEqual(first.historyInput({ target: 'n3', also: ['n30'] }).controls, [controls[3], controls[30]]);
+  assert.deepEqual(first.historyInput({ evidence: 'v2' }).screenText, [screenText[1]]);
+  assert.deepEqual(first.historyInput({ direction: 'up' }).controls, []);
+  const reply = { role: 'assistant', content: null, reasoning_content: 'reasoning'.repeat(700), tool_calls: [
+    { id: 'call-1', type: 'function', function: { name: 'save_item', arguments: JSON.stringify(args) } },
+  ] };
+  const receipt = JSON.stringify({ outcome: 'observed' });
+  remember(history, compact, reply, [receipt]);
+  const next = conversationContext({ ...screen, observationId: 't3' }, meta, [finish, ask], history, limit);
+  assert.deepEqual(goal(next).dialogue, dialogue);
+  assert.deepEqual(next.messages.slice(2, -1), [
+    { role: 'user', content: JSON.stringify(compact) }, reply, { role: 'tool', tool_call_id: 'call-1', content: receipt },
+  ]);
+  assert.deepEqual(current(next).controls, controls);
 });
 
 test('recovery distinguishes text sent from focus failure, and gives one actionable correction', () => {

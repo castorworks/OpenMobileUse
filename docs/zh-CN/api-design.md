@@ -79,6 +79,12 @@ flowchart LR
 
 ### 运行请求和结果
 
+Android 原生树不可用且页面持续变化时，只有同一窗口连续通过安全核验，采集才可降级为 `stable: false` 的只读帧。此帧不会签发手势、返回或核对凭据。对话只采用连续两帧里可复核的稳定文字，保存和完成前再次检查。微博访客首页的“发现”仅在明确请求、同一安全窗口内固定底栏和相邻文字反复核验后才可点击。拒绝在变化的信息流内容上猜点。
+
+滚动采集时，`evidence[].afterAction` 区分操作前后保存的记录。仅看到新文字可以说明内容变化。若要求验证实际滚动距离，需要同一列表里的多行唯一文字锚点在前后视图中有一致位移。缺少重叠内容、方向切换、发生重排或跨轮恢复时，不将手势长度换算为已浏览屏数。
+
+对话的 `result.tokenUsage` 和 Agent 每轮的 `result.rounds[i].tokenUsage` 提供模型服务商实际报告的输入、输出和可选缓存计数。只有同时收到有效的 `promptTokens` 和 `completionTokens` 才计入 `reportedCalls`。若该值小于 `modelCalls`，计数只覆盖部分请求。缺失的用量不会补零。参见[任务评测](task-eval.md)。
+
 `POST /api/runs` 用 `kind` 决定 `input` 的结构。共同字段为 `deviceId`、`kind`、`input`，以及可选的 `onBusy`、`startWithinMs`、`timeoutMs` 和 `preview`。`onBusy` 默认 `reject`。`queue` 表示允许等待，此时需要给出最长等待时间 `startWithinMs`。需要已有画面观测的单步动作使用 `reject`。`timeoutMs` 从会话开始准备时计时，由服务限制上限。`preview` 默认为 `false`，开启后可收到 PNG 产物事件。
 
 | `kind` | 输入 | 主要结果 |
@@ -87,7 +93,16 @@ flowchart LR
 | `diagnose` | 空对象 | 工具链、`probes`、`controllable` 和待确认动作摘要。 |
 | `step` | `step`、`observationId?`、`livePreview?`、`recordSkill?`、`conversationId?`、`conversationETag?` | 操作结果和核验。可选择返回临时录制步骤或将动作加入指定对话的录制。 |
 | `chat` | `message`、`conversationId?`、`conversationETag?`、`modelProfile?`、`useImages?`、`record?`、`guideRef?` | `conversationId`、轮次、`answer`、`replyRequested`、可选的 `autoContinuable`、`modelCalls` 和已确认动作数 `confirmedStepCount`。省略对话 ID 时创建新对话。模型参考技能时，结果中的 `guideRef` 包含 ID、版本和名称。 |
-| `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 原任务检查点、证据、每轮结果和失败原因。 |
+| `agent` | `taskId` 或现有 `task` 文件正文二选一。可传 `modelProfile`、`useImages`、`repeat`。 | 每轮含检查点证据、失败原因、`decisions`、`modelCalls`、`durationMs` 和 `missing`。 |
+| `replay` | `recording` 为审阅过的 `{schemaVersion: 1, platform, steps}` 或录制下载接口的原格式。 | `completedSteps` 为已完成步骤数。不使用模型，不排队，不自动重试。 |
+
+`chat.input.constraints.mode` 可选 `observe`（只看当前屏幕）、`read`（允许导航，禁止编辑和已识别的写入）或 `operate`（按请求操作）。可用 `forbiddenEffects` 数组禁止 `send`、`publish`、`submit`、`delete`、`order`、`pay`、`transfer`。显式限制只会收紧模型判断的范围，在同一任务的断点恢复中继续生效。需要输入搜索词时使用 `operate` 并按需排除外部操作。
+
+`input.maxModelCalls` 取值 1 到 1000，默认 256 次，原轮与自动续跑共用。用完返回 `MODEL_CALL_BUDGET`，连续模型错误达到重试上限时停止。`result.modelUsage` 按 `intent`、`planning`、`perception`、`review` 统计调用尝试，`retries` 是其中的传输层重试数。验收默认与规划共用 128,000 字节的输入上限。证据过大时分批校验，再核对整体验收条件。无法完整核验时不报成功。
+
+`replay` 需要目标设备的 `runs:submit`。录制以临时输入传给执行器，运行表只保存空输入和幂等摘要。原对话录制按原规则保留。重放前先校验所有步骤，执行时校验平台、应用、目标和已录制的状态。`completedSteps` 只说明步骤通过，需在录制中加入 `check` 或 `waitFor` 来验证预期终态。详见[录制与重放](cli.md#录制与重放)。
+
+运行详情因数量上限淘汰后，服务仍按 `runRetentionMs` 保存幂等摘要。同键同请求返回 `409 IDEMPOTENCY_RESULT_EXPIRED`，详情包含原运行 ID，不再操作手机。仍在续跑时，父运行保留供查询与取消。服务重启时，默认写请求即便尚未领取也会以 `RUN_INTERRUPTED` 结束。只有显式排队且仍在开始期限内的写请求才能恢复。
 
 Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true` 表示本次使用截图代替缺失的控件树。采集结果的 `controls` 为空，不能据此判定控件已消失。使用有效的 `observationId` 和归一化坐标发送点击或滑动，服务会复核窗口身份和截图内容。操作后如有 `frame`，以该帧的模式为准。
 
@@ -108,6 +123,8 @@ Android 的 `diagnose`、`capture` 或 `step` 结果中，`visualFallback: true`
 | `unverified` | `failed` 和 `GOAL_UNVERIFIED` 表示证据或复核结果不足。先核对实际状态，避免重复执行。 |
 
 `result.evidence` 中每条记录有本任务内的 ID、应用、观察时间和来自原生控件或 OCR 的字段。`completion.cited` 引用这些 ID。复核模型给出所需条数 `expected` 时，服务会按首字段规范化去重后检查引用数量。模型工作笔记和旧断点中的自由文本不能用作引用。语义和条数由模型判断，同名条目可能需要人工核对。用户交接、提前中止、旧版记录和本地指令可能没有 `completion`，始终以运行状态和原因码为准。
+
+原生控件字段带有 `truncated: true` 时，服务只保存了原文开头，无法据此判断原文结尾。旧版响应可能不含该标记。
 
 要用 API 获取搜索结果的前 N 个名称，可向 `POST /api/runs` 发送以下请求。将示例设备 ID 换成 `GET /api/devices` 返回的目标 ID，并提供 Bearer 令牌和 `Idempotency-Key` 请求头。
 

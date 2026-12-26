@@ -1,5 +1,5 @@
 import { validateCall, type ToolArguments } from '../tools/definitions.js';
-import { imageOnly, messagesFor, remember, type History } from './context.js';
+import { defaultConversationBytes, imageOnly, messagesFor, remember, type History } from './context.js';
 import type { Decide, InferenceOptions, Message, PromptImage, Reply, Tool } from './protocol.js';
 
 type Input = {
@@ -48,14 +48,15 @@ export class AgentTurn {
 
   get modelCalls() { return this.attempts; }
   get decisions() { return this.replies; }
+  get reviewBytes() { return this.decide.contextBytes ?? defaultConversationBytes; }
 
   // An isolated, read-only assessment of a pending finish. Do not transfer
   // planning history or offer device tools to the reviewer.
   async assess(instructions: string, input: object, schema: Tool, onReviewRetry?: () => void) {
     this.check();
     const tools = [schema];
-    const messages = messagesFor(instructions, [], input, tools, this.decide.contextBytes);
     const review = schema.function.name === 'verify_goal';
+    const messages = messagesFor(instructions, [], input, tools, review ? this.reviewBytes : this.decide.contextBytes);
     const invoke = (reviewAttempt: 1 | 2) => this.decide(messages, tools, this.deadline,
       () => this.attempts++, review ? { reviewAttempt } : undefined);
     // Only this isolated verdict may be retried against the same evidence.

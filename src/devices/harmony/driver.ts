@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hdcToolchain, run } from '../../host/toolchain.js';
-import { isTransientObservation, reason } from '../../execution/observation.js';
+import { isTransientObservation, observationSignal, reason } from '../../execution/observation.js';
 import { focusedHarmonyWindow, harmonyView } from '../../perception/layout/native.js';
 import { HarmonyScreen } from './screen.js';
 import {
@@ -144,14 +144,26 @@ export class Harmony implements Device {
   constructor(
     readonly id: string,
     private dispatch: Dispatch,
+    private readonly execute = run,
   ) {}
   private async shell(...args: string[]) {
-    return run(this.hdc, ['-t', this.id, 'shell', ...args]);
+    // Only reads inherit an observation deadline. A dispatched write must
+    // return its own receipt, and cleanup must survive cancellation.
+    const [command, operation] = args;
+    const read = command === 'hidumper' || command === 'cat' ||
+      (command === 'uitest' && operation === 'dumpLayout') ||
+      (command === 'bm' && operation === 'dump') ||
+      (command === 'testhelper' && operation === 'help');
+    const signal = read ? observationSignal() : undefined;
+    signal?.throwIfAborted();
+    return this.execute(this.hdc, ['-t', this.id, 'shell', ...args], command === 'rm' ? 2000 : undefined, signal);
   }
   isLocked() {
     return this.screen.isLocked();
   }
   private async layout(): Promise<Node> {
+    const signal = observationSignal();
+    signal?.throwIfAborted();
     const path = '/data/local/tmp/omu-' + randomUUID() + '.json';
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -165,7 +177,7 @@ export class Harmony implements Device {
             if (!(error instanceof SyntaxError)) throw error;
           }
         }
-        if (attempt === 0) await sleep(120);
+        if (attempt === 0) await sleep(120, undefined, { signal });
       }
       throw new Error('HDC_LAYOUT_UNAVAILABLE');
     } finally {
@@ -248,15 +260,16 @@ export class Harmony implements Device {
       ? classifyHarmony(settingsNodes(view.layout as Node))
       : { page: 'other' };
   }
-  async screenshot(signal?: AbortSignal) {
+  async screenshot(signal = observationSignal()) {
     signal?.throwIfAborted();
     const path = '/data/local/tmp/omu-' + randomUUID() + '.png';
     const dir = await mkdtemp(join(tmpdir(), 'omu-capture-'));
     try {
-      const out = await run(this.hdc, ['-t', this.id, 'shell', 'uitest', 'screenCap', '-p', path], 12000, signal);
+      const out = await this.execute(this.hdc, ['-t', this.id, 'shell', 'uitest', 'screenCap', '-p', path], 12000, signal);
+      signal?.throwIfAborted();
       if (!out.includes(path)) throw new Error('SCREENSHOT_UNAVAILABLE');
       const local = join(dir, 'screen.png');
-      await run(this.hdc, ['-t', this.id, 'file', 'recv', path, local], 12000, signal);
+      await this.execute(this.hdc, ['-t', this.id, 'file', 'recv', path, local], 12000, signal);
       try {
         return await readFile(local, { signal });
       } catch (error) {
@@ -266,7 +279,7 @@ export class Harmony implements Device {
     } finally {
       try {
         // Removing our own temporary screenshot must outlive a cancelled preview.
-        await run(this.hdc, ['-t', this.id, 'shell', 'rm', '-f', path], signal ? 2000 : 12000);
+        await this.shell('rm', '-f', path);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }

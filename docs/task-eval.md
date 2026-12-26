@@ -42,6 +42,7 @@ Pass `--manifest FILE` with a UTF-8 JSON file. Each task has a unique lowercase 
 ```
 
 - `app` accepts a literal app ID, `$settings` for the platform's Settings app, or `$initial` for the first foreground ID in the whole suite. The sample assumes this is the launcher.
+- Set `readOnly: true` for tasks that only inspect the current screen. The evaluator sends `constraints.mode` set to `observe`. Omitting the field or setting it to false leaves the service defaults in effect.
 - Each control must match exactly one non-secret node by `id` or `label`, optionally both and/or `role`. Optional `checked`, `enabled` and `value` must match that same node. All controls are required.
 - A navigation task whose destination already matches is blocked before chat. Split a round trip into separate tasks to prove the intermediate destination. For a reading task add `answer` with an exact expected string or `$app` for the observed final foreground ID. Surrounding whitespace is ignored. This allows an unchanged screen.
 
@@ -55,6 +56,11 @@ Only a service success with independently matching evidence passes. A success wi
 | `successRate` | Passes divided by attempts, including unverified attempts. |
 | `falsePositiveShare` | Contradicted successes divided by independently scored success claims. Empty denominators give `null`. |
 | `p50Ms`, `p95Ms` | Nearest-rank chat time from submission to completion as seen by this client. Independent captures are excluded. |
-| `modelCalls`, `missingModelCalls` | Total calls reported by the service and count of attempts lacking a call count. |
+| `modelCalls`, `missingModelCalls` | Total calls across the initial runs and automatic continuations. If any segment lacks a count, the attempt is reported as missing and excluded from the total. |
+| `tokenUsage.reportedCalls` | Calls with valid input and output token counts. Compare with `modelCalls` to check coverage. |
+| `tokenUsage.promptTokens`, `tokenUsage.completionTokens` | Total input and output tokens for those calls, including any refusals and truncated responses that reported usage. |
+| `tokenUsage.cachedTokens`, `tokenUsage.cacheMissTokens` | Input tokens served from cache and input tokens that missed cache. Each field appears only if every reporting call supplied that counter. |
+
+Each task row and the suite summary include `tokenUsage` when at least one call reports valid counts. Failed attempts and automatic continuations contribute their reported usage. A missing field means the value is unknown. For example, when `modelCalls` is 6 and `reportedCalls` is 4, the token totals cover four calls. The CLI uses the same fields for chat segments and agent rounds, with totals at the top level.
 
 Exit codes are 0 for successful validation or all tasks passing, 1 for a failed or incomplete suite and 2 for setup errors. Run `node --test test/integration/task-eval.test.mjs` after building to exercise the local HTTP fixture and negative cases without a phone.

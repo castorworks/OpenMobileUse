@@ -238,6 +238,11 @@ test('fallback checks the same window, geometry, and pixels across reads and tra
   const other = state.image, original = await picture();
   state.onScreenshot = () => { state.image = state.image === other ? original : other; };
   await assert.rejects(captureView(phone, identity), /STALE_OBSERVATION/);
+  const changing = await captureView(phone, identity, undefined, AbortSignal.timeout(5000), true);
+  assert.equal(changing.readOnlyFrame, true);
+  assert.equal(changing.metadata.stable, false);
+  assert.equal(changing.metadata.observationId, undefined);
+  assert.throws(() => guardObservation(identity, changing.before, tap)(changing.view), /STALE_OBSERVATION/);
   state.onScreenshot = () => { state.owner = 'def'; };
   await assert.rejects(phone.snapshot(), /STALE_OBSERVATION/);
   assert.deepEqual(state.actions, []);

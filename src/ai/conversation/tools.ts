@@ -70,7 +70,7 @@ export function conversationTools(
     },
   );
   swipe.function.parameters.properties.note = { type: 'string', maxLength: 180 };
-  const evidence = ['foreground'];
+  const evidence: string[] = captured.dynamicRead ? [] : ['foreground'];
   evidence.push(...targets.keys(), ...screenText.keys());
   const tools: Tool[] = [
     textTool(token, 'launch_app', 'Open settings or a known installed package/bundle ID. No names.',
@@ -156,14 +156,16 @@ export function conversationTools(
   const refs = [...targets].filter(([, { node }]) => node.labels[0]?.trim() && !node.editable && !node.secret)
     .map(([ref]) => ref).concat([...screenText.keys()]);
   if (refs.length) {
-    tools.push(tool(token, 'save_finding',
-      'Save a visible finding by ref without changing the screen.', { target: refs }));
+    const finding = tool(token, 'save_finding',
+      'Save exact text by ref. Prefer fresh native content for new results. Use also for independent labels in reading order.', { target: refs });
+    tools.push(finding);
     const save = tool(token, 'save_item',
       'Save one item by title ref, with optional refs for its details and review text.', { target: refs });
     const fields = save.function.parameters.properties;
     const list = (maxItems: number) => ({
       type: 'array' as const, items: { type: 'string' as const, enum: refs }, uniqueItems: true as const, maxItems,
     });
+    if (refs.length > 1) finding.function.parameters.properties.also = list(7);
     fields.details = list(8);
     fields.reviews = list(5);
     tools.push(save);

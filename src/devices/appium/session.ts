@@ -81,7 +81,7 @@ export class AppiumSession {
   }
 
   mobile<T>(name: string, args: object = {}) {
-    const read = ['getCurrentActivity', 'getCurrentPackage', 'activeAppInfo', 'isLocked'].includes(name);
+    const read = ['getCurrentActivity', 'getCurrentPackage', 'activeAppInfo', 'isLocked', 'listApps'].includes(name);
     return request<T>(this.url + '/execute/sync', 'POST', { script: 'mobile: ' + name, args: [args] },
       undefined, read ? observationSignal() : undefined);
   }

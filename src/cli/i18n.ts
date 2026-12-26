@@ -12,6 +12,8 @@ const english = {
     'anti-idle': 'Read settings or set the global or per-device keep-awake policy.',
     devices: 'List devices known to the service.',
     guides: 'List chat guides or import a reviewed SKILL.md.',
+    recording: 'Export a private, versioned conversation recording to a new JSON file.',
+    replay: 'Run a reviewed recording on a compatible phone. Stops on the first mismatch.',
     doctor: 'Check whether the device can be controlled.',
     inspect: 'Capture the device screen and controls.',
     observe: 'Read screen controls and temporary references as JSON.',
@@ -68,6 +70,8 @@ const chinese: typeof english = {
     'anti-idle': '读取亮屏状态，或设置全局和单台设备的保持亮屏策略。',
     devices: '列出服务发现的设备。',
     guides: '列出对话技能，或导入已审阅的 SKILL.md。',
+    recording: '将对话录制导出到新的 JSON 文件。录制可能包含私密内容。',
+    replay: '在兼容的手机上执行已审阅的录制。遇到不匹配立即停止。',
     doctor: '检查设备能否被控制。',
     inspect: '采集设备截图和控件信息。',
     observe: '以 JSON 返回页面控件和临时引用。',
@@ -157,6 +161,8 @@ omu runs [--device <deviceId>] [--active] [--cursor <cursor>] --json
 omu runs --id <runId> [--wait|--cancel] --json
 omu anti-idle [--device <deviceId>] [--mode on|off|inherit] --json
 omu guides [--import SKILL.md] --json
+omu recording --conversation <uuid> [--through <turn>] --output <recording.json> --json
+omu replay --device <deviceId> --recording <recording.json> [--timeout-ms <ms>] --json
 omu prepare --device <deviceId> --json
 omu doctor --device <deviceId> --json
 omu inspect --device <deviceId> --output <dir> [--include-layout]
@@ -164,7 +170,7 @@ omu observe --device <deviceId> [--format compact|json] [--json] [--icons]
 omu act <step> --device <deviceId> --observation <observationId> [step options] [--json]
 omu act tap --device <deviceId> --observation <observationId> --ref <ref>
 omu act input --device <deviceId> --observation <observationId> --ref <ref> --stdin
-omu chat --device <deviceId> --message <request> [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
+omu chat --device <deviceId> --message <request> [--mode observe|read|operate] [--forbid-effects <csv>] [--max-model-calls <1..1000>] [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
 
 export function cliHelp(messages: CliMessages) {
@@ -192,6 +198,10 @@ export function cliCommandHelp(messages: CliMessages, command: string) {
 }
 
 const chineseErrors: Record<string, string> = {
+  INVALID_CHAT_OPTIONS: '请检查 --mode、--forbid-effects 或 --max-model-calls',
+  INVALID_RECORDING: '请使用有效的录制 JSON 文件',
+  UNSAFE_REPLAY_STEP: '录制包含无法安全重放的步骤，请核对录制内容',
+  UNSUPPORTED_REPLAY_STEP: '该录制包含不支持的步骤',
   OBSERVATION_REQUIRED: '请传入 observe 返回的 --observation',
   INVALID_CONTROL_REF: '请使用同一次 observe 返回的控件引用和观察 ID',
   INVALID_OBSERVE_FORMAT: '--format 只能是 compact 或 json',

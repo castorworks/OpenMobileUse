@@ -192,10 +192,11 @@ export function bindManualControls(ui, { preview, renderFrame, message, refreshL
     let loc = {};
     if (ui.devices.find((t) => t.id === ui.selected)?.platform === 'ios') {
       const c = s.frame.controls[s.hit];
-      const choices = s.frame.controls.filter(
-        (c) => c.navigation && c.enabled && (c.id || c.labels.length),
-      );
-      const target = c?.navigation ? c : choices.length === 1 ? choices[0] : null;
+      // Older services marked every button in a navigation bar as Back.
+      const choices = s.frame.controls.filter(node =>
+        node.navigation && node.enabled && !node.secret && node.clickable !== false &&
+        /^(?:BackButton|Back|返回|Cancel|取消)$/i.test((node.labels[0] || node.id || '').trim()));
+      const target = c ? (choices.includes(c) ? c : null) : choices.length === 1 ? choices[0] : null;
       if (!target) {
         message(ui.selected, () => t('selectBackControl'), 'warning');
         return;

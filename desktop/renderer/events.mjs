@@ -22,8 +22,11 @@ function acceptRun(s, r, continuedBy) {
     if (s.active && s.active.id !== r.id) return false;
     if (continuedBy) {
       // Keep manual controls locked until the accepted run arrives. A
-      // concurrent takeover belongs to the new run ID too.
+      // fast child may send only a terminal event. Switch IDs now so its
+      // completion is accepted even if no running event ever arrives.
       if (s.takeoverRun === r.id) s.takeoverRun = continuedBy;
+      s.active = { id: continuedBy, mode: 'chat', chatId: r.chatId, status: 'queued',
+        automatic: (r.automatic || 0) + 1, events: [], lastEventId: 0 };
       s.runVersion++;
       return true;
     }
@@ -81,8 +84,10 @@ export function bindEvents(ui, { status, preview, render, refreshLibrary, onConn
     const s = state(event.device);
     if (event.type === 'run') {
       const r = event.record;
-      if (!acceptRun(s, r, event.continuedBy)) return;
-      if (event.continuedBy) {
+      const continuedBy = !s.completedRuns.has(event.continuedBy) && event.continuedBy;
+      if (!acceptRun(s, r, continuedBy)) return;
+      s.replayReport = r.mode === 'replay' ? r : undefined;
+      if (continuedBy) {
         refreshLibrary(event.device, r.chatId);
         return;
       }

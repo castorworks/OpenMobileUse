@@ -6,6 +6,7 @@ import { chatIsBusy } from '../state.mjs';
 export function renderButtons(ui) {
   ui.recorder?.sync();
   ui.guides?.sync();
+  ui.recordings?.sync();
   const { $, state } = ui;
   const s = state(),
     device = ui.devices.find((x) => x.id === ui.selected),

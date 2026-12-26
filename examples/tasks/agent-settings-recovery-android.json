@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "settings.verifiedTimeout",
+  "goal": "首先仅执行一次 checkOptionalEntry 检查可选入口。如果收到 WAIT_TIMEOUT，必须改走 returnToSettings 返回设置首页，再用 openDisplay 打开显示和亮度，检查护眼模式和休眠两个入口。不要重复探测。 禁止修改设置。只执行给出的导航和只读观察，检查点完成后结束。",
+  "apps": ["com.android.settings"],
+  "actions": [
+    {
+      "name": "checkOptionalEntry",
+      "app": "com.android.settings",
+      "step": { "action": "waitFor", "label": "OMU-Optional-Entry-Not-On-This-Device", "state": "visible", "timeoutMs": 500 }
+    },
+    {
+      "name": "returnToSettings",
+      "app": "com.android.settings",
+      "step": { "action": "tap", "label": "向上导航", "role": "android.widget.ImageButton" }
+    },
+    {
+      "name": "openDisplay",
+      "app": "com.android.settings",
+      "step": { "action": "tap", "label": "显示和亮度", "role": "android.widget.TextView" }
+    }
+  ],
+  "checkpoints": [
+    {
+      "name": "probeTimedOut",
+      "app": "com.android.settings",
+      "target": { "label": "OMU-Optional-Entry-Not-On-This-Device" },
+      "afterAction": "checkOptionalEntry",
+      "state": "hidden",
+      "afterOutcome": "WAIT_TIMEOUT"
+    },
+    { "name": "atMain", "app": "com.android.settings", "target": { "label": "更多连接" }, "afterAction": "returnToSettings" },
+    { "name": "eyeMenu", "app": "com.android.settings", "target": { "label": "护眼模式" }, "afterAction": "openDisplay" },
+    { "name": "sleepMenu", "app": "com.android.settings", "target": { "label": "休眠" }, "afterAction": "openDisplay" }
+  ],
+  "limits": { "turns": 6, "ms": 85000 }
+}
