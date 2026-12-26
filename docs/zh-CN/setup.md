@@ -15,6 +15,12 @@ node dist/cli.js serve
 
 保留签发结果中的访问令牌，供 CLI、外部程序或自定义连接模式的工作台使用。手动启动的服务默认监听 `127.0.0.1:18765`。服务和令牌管理命令使用同一个状态目录，默认在 `~/.openmobileuse/api`，可用 `OMU_API_STATE_DIR` 或 `--state-dir` 指定。CLI 用 `OMU_API_TOKEN` 配置令牌。可用 `OMU_API_URL` 指定连接地址。 [命令行配置](cli.md#准备)
 
+### 按需安装 IconLens
+
+首次安装默认下载 IconLens 运行时和模型。若要跳过下载，请在执行 npm 命令前，在 PowerShell 设置 `$env:OMU_SKIP_ICONLENS_INSTALL = '1'`，或在 macOS 终端执行 `export OMU_SKIP_ICONLENS_INSTALL=1`。安装主项目、工作台和后续构建时都应保留该设置。已安装的运行时仍可使用。未安装时，原生控件和本地 OCR 仍可用。
+
+如需补装，请清除该变量后在仓库根目录执行 `node scripts/install-iconlens.mjs`。IconLens 冒烟测试和 macOS 应用打包需要已安装的运行时。
+
 ### Appium 模式
 
 - **托管 Appium**。默认模式，也可显式指定 `serve --appium-mode managed`。服务在 Android 或 iPhone 会话需要时启动本机 Appium，并在关闭时回收其进程。

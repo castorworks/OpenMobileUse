@@ -15,6 +15,12 @@ node dist/cli.js serve
 
 Keep the access token returned by the token command for the CLI, external clients, or the workbench in custom service mode. A manually started service listens on `127.0.0.1:18765` by default. The service and token management commands use the same state directory, `~/.openmobileuse/api` by default. Set `OMU_API_STATE_DIR` or pass `--state-dir` to use a different directory. The CLI reads the token from `OMU_API_TOKEN` and the service URL from `OMU_API_URL`. [CLI setup](cli.md#setup)
 
+### Optional IconLens download
+
+The first install downloads the IconLens runtime and models. To skip these downloads, set `$env:OMU_SKIP_ICONLENS_INSTALL = '1'` in PowerShell or `export OMU_SKIP_ICONLENS_INSTALL=1` in macOS Terminal before running npm. Keep it set for both installs and subsequent builds. Existing runtimes remain usable. Without one, native controls and local OCR still work.
+
+To install IconLens later, clear the variable and run `node scripts/install-iconlens.mjs` in the repository root. The IconLens smoke test and macOS app packaging require an installed runtime.
+
 ### Appium mode
 
 - **Managed Appium** is the default. You can also specify `serve --appium-mode managed` explicitly. The service starts local Appium as needed for Android or iPhone sessions and stops the Appium process when the service shuts down.

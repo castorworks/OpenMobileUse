@@ -6,6 +6,12 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Skip installation only. Leave preinstalled and explicitly configured runtimes usable.
+if (process.env.OMU_SKIP_ICONLENS_INSTALL === '1') {
+  console.log('Skipping IconLens installation (OMU_SKIP_ICONLENS_INSTALL=1)');
+  process.exit(0);
+}
+
 // A relocatable CPython distribution. Nothing is installed into the host Python.
 const hosts = {
   'win32-x64': ['x86_64-pc-windows-msvc', '7c5ef9e80b5a1f1b69eff0761b98d9b9892d6bba317a0dbf92e8259ea939a2e9'],
