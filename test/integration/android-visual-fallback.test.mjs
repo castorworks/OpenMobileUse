@@ -121,6 +121,22 @@ test('Android root timeout switches diagnosis, workbench and guarded pointer act
   assert.equal(normal.controls[0].labels[0], 'Search');
 });
 
+test('a root-node timeout during launch rechecks the settled activity before taking its first screenshot', async t => {
+  const { phone, state } = await fixture(t);
+  state.window = '.Splash';
+  state.nextSource = () => {
+    state.window = '.Main';
+    state.owner = 'dc';
+    return missingRoot;
+  };
+  const view = await phone.snapshot();
+  assert.equal(view.window, '.Main');
+  assert.equal(view.windowIdentity, 'Window{dc u0 example.chat/example.chat.Main}');
+  assert.equal(state.images, 1);
+  assert.equal(state.sources, 1);
+  assert.deepEqual(state.actions, []);
+});
+
 test('a dismissed keyboard with a retained input view allows visual workbench control on a non-editor screen', async t => {
   const { phone, state, transport } = await fixture(t);
   state.window = '.Home';

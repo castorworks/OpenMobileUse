@@ -47,6 +47,7 @@ for (const method of [
   'importGuide',
   'exportGuide',
   'exportRecording',
+  'saveScreenshot',
   'reviewRecording',
   'confirmReplay',
   'discardReplay',

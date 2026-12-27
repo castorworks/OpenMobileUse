@@ -1916,7 +1916,7 @@ test('an unreadable initial view recovers after more than six attempts before an
   assert.deepEqual(records.map(s => s.action), ['check']);
 });
 
-test('standalone Android Home completes only after verification', async () => {
+test('planned Android Home completes only after verification', async () => {
   const device = phone([control('player')]);
   let launcher = 'example.launcher';
   let presses = 0;
@@ -1930,12 +1930,29 @@ test('standalone Android Home completes only after verification', async () => {
     if (obs.app === launcher) return ['finish', { evidence: 'foreground', message: '现在已看到桌面。' }];
     assert.ok(tools.includes('home'));
     return ['home', {}];
-  }, false, { user: '返回手机桌面' });
+  }, false, { user: '返回手机桌面，并确认当前页面' });
   assert.equal(result.status, 'succeeded');
   assert.equal(result.answer, '现在已看到桌面。');
   assert.equal(result.modelCalls, 2);
   assert.equal(presses, 1);
   assert.deepEqual(records, [{ inApp: 'example.feed', action: 'goHome' }]);
+});
+
+test('closing a named app only succeeds when the launcher replaces the original foreground', async () => {
+  const device = phone([]);
+  device.view.app = 'com.tencent.mm';
+  device.foregroundApp = async () => device.view.app;
+  device.goHome = async () => device.view.app;
+  const stayed = await run(device, assert.fail, false, { user: '关闭微信' });
+  assert.equal(stayed.result.reason, 'APP_NOT_BACKGROUNDED');
+  assert.deepEqual(stayed.records, []);
+  device.goHome = async () => {
+    device.view.app = 'test.launcher';
+    return device.view.app;
+  };
+  const left = await run(device, assert.fail, false, { user: '关闭微信' });
+  assert.equal(left.result.status, 'succeeded', left.result.reason);
+  assert.deepEqual(left.records, [{ action: 'goHome', inApp: 'com.tencent.mm' }]);
 });
 
 test('Android Home continues a request that also opens settings', async () => {

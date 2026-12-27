@@ -11,6 +11,13 @@ import { requireObservation } from './capture.js';
 import { json, type ServicePrincipal } from './contracts.js';
 
 type PendingRecord = PendingDispatch & { id: string; target: Target };
+type FailedCleanup = {
+  rows: Map<string, string>;
+  untracked: boolean;
+  running?: Promise<void>;
+  retryAt: number;
+  delay: number;
+};
 type Acknowledgement = {
   id: string; acknowledgedAt: string; outcome: 'applied' | 'not_applied' | 'accepted_current_state';
 };
@@ -29,6 +36,7 @@ export class RunSessions {
     id: string; viewer: AbortSignal; opened: DriverSession; detach(): void;
   }>();
   private readonly closing = new Map<string, Promise<void>>();
+  private readonly failed = new Map<string, FailedCleanup>();
 
   constructor(
     private readonly db: RunData['db'],
@@ -202,34 +210,88 @@ export class RunSessions {
   }
 
   async closeIdle() {
-    await Promise.allSettled([...this.closing.values(), ...Array.from(this.idle.keys(), id => this.releaseIdle(id))]);
+    await Promise.allSettled([...this.closing.values(), ...Array.from(this.idle.keys(), id => this.releaseIdle(id)),
+      ...Array.from(this.failed.values(), failure => failure.running)]);
   }
 
   async closeDriverSession(
     id: string, deviceId: string, opened: Awaited<ReturnType<ServiceDrivers['open']>>,
   ) {
+    let disconnected = false;
+    try { disconnected = this.devices.transport?.(deviceId)?.available === false; }
+    catch { /* A missing route cannot prevent cleanup of an existing session. */ }
     try {
-      await opened.close();
-      if (opened.owned) this.db.prepare('DELETE FROM service_owned_sessions WHERE runId = ?').run(id);
+      await opened.close(disconnected);
+      if (opened.owned) this.db.prepare('DELETE FROM service_owned_sessions WHERE runId = ? AND deviceId = ?').run(id, deviceId);
     } catch {
-      this.devices.cleanupFailed.add(deviceId);
-      throw Error('DEVICE_SESSION_CLOSE_FAILED');
+      // The DELETE reply can time out after Appium has already removed the
+      // session. Reconcile the exact original descriptor, never the action.
+      this.blockSession(id, deviceId, opened.owned && JSON.stringify(opened.owned));
+      await this.recoverDevice(deviceId);
     }
+  }
+
+  private blockSession(id: string, deviceId: string, descriptor?: string) {
+    this.devices.cleanupFailed.add(deviceId);
+    const failure = this.failed.get(deviceId) ?? { rows: new Map<string, string>(), untracked: false, retryAt: 0, delay: 1000 };
+    if (descriptor) failure.rows.set(id, descriptor);
+    else failure.untracked = true;
+    this.failed.set(deviceId, failure);
+  }
+
+  // The service's existing maintenance tick owns scheduling. Limit each
+  // device to one cleanup at a time, including an explicit diagnosis.
+  retryFailed() {
+    if (!this.drivers.recover) return;
+    const now = performance.now();
+    for (const [deviceId, failure] of this.failed) {
+      if (!failure.running && failure.rows.size && failure.retryAt <= now &&
+          !this.closing.has(deviceId) && !this.activeRun(deviceId))
+        void this.recoverDevice(deviceId).catch(() => {});
+    }
+  }
+
+  async recoverDevice(deviceId: string) {
+    if (!this.devices.cleanupFailed.has(deviceId)) return;
+    const failure = this.failed.get(deviceId);
+    if (failure && this.drivers.recover && failure.rows.size) {
+      failure.running ??= this.recoverOwned(deviceId, failure).finally(() => {
+        failure.running = undefined;
+        failure.retryAt = performance.now() + failure.delay;
+        failure.delay = Math.min(60_000, failure.delay * 2);
+      });
+      await failure.running;
+    }
+    if (this.devices.cleanupFailed.has(deviceId)) throw Error('DEVICE_SESSION_CLOSE_FAILED');
+  }
+
+  private async recoverOwned(deviceId: string, failure: FailedCleanup) {
+    // Restrict retries to failed closes. The same table also holds healthy,
+    // active and warm sessions, which must never be picked up by maintenance.
+    const key = ' WHERE runId = ? AND deviceId = ? AND descriptor = ?';
+    const current = this.db.prepare('SELECT 1 FROM service_owned_sessions' + key);
+    const remove = this.db.prepare('DELETE FROM service_owned_sessions' + key);
+    for (const [id, descriptor] of failure.rows) {
+      if (!current.get(id, deviceId, descriptor)) continue;
+      try {
+        const owned = json<OwnedDriverSession>(descriptor);
+        if (!owned?.endpoint || !owned.sessionId || !Array.isArray(owned.ports)) continue;
+        await this.drivers.recover!(owned);
+        if (remove.run(id, deviceId, descriptor).changes === 1) failure.rows.delete(id);
+      } catch { /* Keep both the durable owner and the device block for the next attempt. */ }
+    }
+    if (failure.rows.size || failure.untracked) return;
+    this.failed.delete(deviceId);
+    this.devices.cleanupFailed.delete(deviceId);
   }
 
   // Recover only driver sessions this service owned. Replay durable
   // acknowledgements to clean up any markers left by an interrupted close.
   async recover() {
     const sessions = this.db.prepare('SELECT * FROM service_owned_sessions').all();
-    for (const owner of sessions) {
-      try {
-        if (!this.drivers.recover) throw Error('DRIVER_RECOVERY_UNAVAILABLE');
-        await this.drivers.recover(json<OwnedDriverSession>(String(owner.descriptor)));
-        this.db.prepare('DELETE FROM service_owned_sessions WHERE runId = ?').run(String(owner.runId));
-      } catch {
-        this.devices.cleanupFailed.add(String(owner.deviceId));
-      }
-    }
+    for (const owner of sessions)
+      this.blockSession(String(owner.runId), String(owner.deviceId), String(owner.descriptor));
+    for (const deviceId of this.failed.keys()) await this.recoverDevice(deviceId).catch(() => {});
     const acknowledged = this.db.prepare('SELECT DISTINCT deviceId FROM service_acknowledgements').all();
     const audit = this.db.prepare('SELECT 1 FROM service_acknowledgements WHERE id = ? AND deviceId = ?');
     for (const { deviceId } of acknowledged) {

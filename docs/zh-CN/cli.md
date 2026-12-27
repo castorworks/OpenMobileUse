@@ -27,6 +27,59 @@ omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>"
 
 `devices --monitor` 读取一次设备状态。亮屏设置保存在服务端，支持 Android 和鸿蒙。单机 `on` 或 `off` 优先于全局，`inherit` 恢复跟随。仅设置全局时省略设备 ID，需具备全部设备权限。已熄屏的设备不会被自动解锁。
 
+## 屏幕录像（MP4）
+
+只录制已获授权的内容。请保持亮屏、方向不变，并将目标播放器留在前台。录像会包含通知和浮层。先试录一小段，检查是否有黑屏或静音。
+
+### 录制并保存微信视频号第一条视频
+
+对有可核验进度条、自动循环的微信视频号作品，自动裁剪会等待同一条作品的两次回绕，截取中间完整的一轮。请为录制预留接近两个播放周期和转码的时间。服务通过画面的动态区域识别横版视频边界，竖屏作品可能保留覆盖在画面上的控件。
+
+若工作台重启服务时不会继承终端环境，可在服务主机的 `~/.openmobileuse/ffmpeg.json` 中配置可执行文件，例如 `{"executable":"C:/Tools/ffmpeg/bin/ffmpeg.exe"}`。自定义状态目录时使用 `OMU_STATE_DIR` 下的同名文件。服务优先使用 `OMU_FFMPEG_PATH`，其次读取此文件，均未设置时搜索 `PATH`。
+
+在已登录简体中文微信的 Android 手机上，下面一条指令会打开视频号、静音录制推荐页第一条视频、自动裁剪并保存 MP4。请替换设备 UUID 并指定一个新的文件路径。
+
+```text
+omu task --device <uuid> --message "打开微信视频号，静音录制第一条视频，自动裁剪并保存" --output <new.mp4> --json
+```
+
+`task` 提交一次 `chat` 运行，等待录制和处理完成，再把成片下载到运行 CLI 的电脑。令牌还需 `conversations:write` 权限。省略 `--output` 时，Windows 默认保存到 `~/Videos/OpenMobileUse/`，macOS 默认保存到 `~/Movies/OpenMobileUse/`。Android 本地导航会核验微信页面、「发现」里的「视频号」入口和「推荐」标签。无法确认导航或播放状态时会停止。可从 `files[].output` 查看保存路径，从 `screenRecording.parts[].crop` 查看成片尺寸和保留的时间范围。
+
+自动裁剪需要**服务宿主**安装带 `libx264` 的 FFmpeg。启动服务前，请将可执行文件放入服务的 `PATH`，或把 `OMU_FFMPEG_PATH` 设为其绝对路径。工作台托管的本机服务空闲时，可在仓库根目录运行 `npm --prefix desktop start -- --reload-build` [重载构建](desktop.md#从源码重载本机服务)，工作台会自动重连。显式传入参数时，只有 `--record-mode video` 可配合 `--auto-crop` 使用。
+
+### 启动后台录制
+
+以下示例任选一条。前两条从当前屏幕开始，无需模型。第三条先进入微信视频号并核验主播和直播状态，再录到下播，最长两小时。第四条在已有任务成功后从当前播放位置开始录制。
+
+```text
+omu video start --device <uuid> --duration-seconds 60 --no-audio --json
+omu video start --device <uuid> --record-mode video --video-count 3 --duration-seconds 1800 --json
+omu chat --device <uuid> --message "进入微信视频号中 <主播名> 的直播间，核对主播名和直播状态" --record-mode live --record-seconds 7200 --segment-seconds 600 --reconnect-attempts 3 --json
+omu agent --device <uuid> --task playback.json --record-mode video --record-seconds 600 --from-current --no-audio --json
+```
+
+`video start` 用 `--duration-seconds`，`chat` 和 `agent` 用 `--record-seconds`。总时长上限为 1–14400 秒，涵盖所有视频、换片和重连等待。
+
+- `--record-mode timed` 为默认模式，到时或手动停止。可用 `--segment-seconds`（10–3600 秒）按关键帧分段。
+- `--record-mode video` 用 `--video-count` 指定连续录制 1–20 条作品，默认 1 条，每条独立保存。服务会尝试核实每条视频的开头。加 `--from-current` 可跳过重播或拖动进度。自动换片需要核实作品不同。加 `--same-author` 可要求每条作品的可见作者名一致。请另行核对发布时间顺序。
+- `--record-mode live` 多次确认下播提示后停止。默认每 600 秒在下一个关键帧处分段，断线最多重试 3 次。可用 `--segment-seconds`（10–3600 秒）和 `--reconnect-attempts`（0–5 次）调整。重连后须核实应用和直播身份一致，录制可能有缺口。
+
+从 `video start` 的 `id`、`chat` 或 `agent` 报告的 `screenRecording.id` 或运行详情的 `result.screenRecording.id` 获取录屏 ID。以上命令成功只表示录屏已启动。若提交超时，先用 `list` 核对，避免重复录制。
+
+```text
+omu video list --device <uuid> --json
+omu video status --id <recordingId> --json
+omu video stop --id <recordingId> --json
+omu video download --id <recordingId> --output clip.mp4 --json
+omu video download --id <recordingId> --part 1 --output clip-001.mp4 --json
+```
+
+仅在需要提前停止时使用 `stop`。已完成的单个文件可省略 `--part`。多个文件按 `parts[].index` 从 1 开始逐个下载。已保存的分段在录制中或失败后仍可下载。请核对 `stopReason`、`completedVideos`、`reconnects` 和失败原因 `reason`。视频或直播模式到时仍未核实结束会报告 `RECORDING_END_UNVERIFIED`。服务重启会中断录制，清理未完成的文件。
+
+CLI 默认要求设备内部声音，需要 Android 11 及以上，录制期间暂停手机外放。较旧的 Android、鸿蒙和 iPhone 请加 `--no-audio`。鸿蒙优先使用 HOScrcpy 视频，不可用时可回退至 HDC 截图。iPhone 需在 macOS 宿主上使用 WebDriverAgent。两种图像流都需要带 `libx264` 的 FFmpeg，请放入服务的 `PATH` 或设置 `OMU_FFMPEG_PATH` 为可执行文件的绝对路径。
+
+令牌须有目标设备的 `devices:read`、`runs:read`、`runs:submit` 和 `artifacts:read` 权限。仅本人和管理员可访问录像。请在 `expiresAt` 之前下载到新的私密 MP4 文件。服务按 `screenshotRetentionMs` 保留录像，默认 24 小时。
+
 ## 录制与重放
 
 ```text
@@ -120,11 +173,14 @@ Windows x64 和 macOS 13 及以上（Apple 芯片和 Intel）安装 OpenMobileUs
 ```sh
 node dist/cli.js prepare --device "$DEVICE" --json
 node dist/cli.js goHome --device "$DEVICE" --json
+node dist/cli.js recentApps --device "$DEVICE" --json
 node dist/cli.js switchApp --device "$DEVICE" --app com.android.settings --json
 node dist/cli.js dismissKeyboard --device "$DEVICE" --json
 ```
 
 `switchApp` 接收已安装应用的包名或 bundle ID。上例用的是 Android 设置。应用已在前台时，服务会跳过启动并核对结果。若驱动无法收起键盘或无法确认结果，请在手机上检查后继续。
+
+`recentApps` 在 Android 和鸿蒙上发送系统最近任务按键，在 iPhone 上执行底部上滑停留手势。成功表示动作已派发，请查看屏幕确认任务列表是否出现。
 
 ### 启动指定 App
 

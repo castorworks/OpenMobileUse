@@ -4,12 +4,26 @@ import { createServer } from 'node:net';
 import { PassThrough, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { androidInputArgs } from '../../../dist/devices/android/adapter.js';
 import { androidPreview } from '../../../dist/service/devices/android-preview.js';
 import { ScrcpyClipboard } from '../../../dist/service/devices/android-clipboard.js';
 import { androidTouchView } from '../../../dist/service/devices/android-touch.js';
 import { scrcpyPackets, screenrecordPackets, videoFrames } from '../../../dist/service/devices/preview-h264.js';
 
 const hex = value => Buffer.from(value, 'hex');
+
+test('Android live input uses the primary display without waiting for a focused activity', () => {
+  const view = androidTouchView('Display: mDisplayId=0\n DisplayFrames w=1080 h=2310 r=0', true);
+  const point = { x: .055, y: .059 };
+  assert.deepEqual(androidInputArgs({ kind: 'tap', point }, view), ['tap', '59', '136']);
+  assert.deepEqual(androidInputArgs({ kind: 'longPress', point, duration: 800 }, view),
+    ['swipe', '59', '136', '59', '136', '800']);
+  assert.deepEqual(androidInputArgs({ kind: 'swipe', from: point, to: { x: 1, y: 1 }, duration: 275 }, view),
+    ['swipe', '59', '136', '1079', '2309', '275']);
+  assert.deepEqual(androidInputArgs({ kind: 'back' }), ['keyevent', 'KEYCODE_BACK']);
+  assert.throws(() => androidTouchView('Display: mDisplayId=2\n DisplayFrames w=596 h=1280 r=0', true),
+    /DISPLAY_GEOMETRY_UNAVAILABLE/);
+});
 
 test('Record touch coordinates on the device display even when scrcpy creates a virtual display first', () => {
   const encoder = '  Display: mDisplayId=2\n  DisplayFrames w=576 h=1280 r=0\n';

@@ -29,6 +29,8 @@ export function deviceWarning(s) {
 // A status sample is display-only. Only a capture can issue an observation
 // or authorize preparation, and a power probe cannot clear a sensitive view.
 export function deviceBadge(device, s) {
+  if (device.state === 'driver_unavailable' && device.errorCode === 'DEVICE_SESSION_CLOSE_FAILED')
+    return ['warning', t('sessionCleanupPending')];
   if (!device.available) return ['offline', t(['unauthorized', 'offline'].includes(device.state) ? device.state : 'unavailable')];
   if (s.active || device.busy) return ['running', t('running')];
   if (device.needsReview || s.pendingActions?.length) return ['warning', t('pendingReview')];
@@ -101,6 +103,18 @@ export function actionObservation(ui, action) {
 
 export function canAct(ui) {
   return !!actionObservation(ui, 'tap');
+}
+
+// System keys operate on the device, not a point in a previously captured
+// image. The service takes a fresh, guarded observation under its device lock.
+export function canUseSystemKeys(ui) {
+  const s = ui.state(), device = ui.devices.find(item => item.id === ui.selected);
+  if (!device?.available || device.busy || device.needsReview || s.busy || s.active || s.pendingActions.length ||
+      s.reviewAfterRun || s.watchError || s.blockedReason || s.frame?.blockedReason || s.diagnostic?.controllable === false ||
+      device.screenState?.power === 'asleep' || ['authentication', 'swipe'].includes(device.screenState?.lock) ||
+      ui.model?.connectionStatus !== 'online' || (s.recordManual && s.loadingChat)) return false;
+  if (ui.recorder?.recording(ui.selected) && ui.$('rec-action').disabled) return false;
+  return ui.live?.streaming ? !!ui.live.displayedStream : canReadFrame(ui);
 }
 
 export function controlSelector(controls, c) {

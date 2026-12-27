@@ -2,35 +2,8 @@ import type { Platform } from '../devices/types.js';
 import { deviceSkills } from './registry.js';
 import { isAppIdentifier, type InstalledApp, type StepDevice } from '../execution/step-model.js';
 import { withObservationSignal } from '../execution/observation.js';
-
-// The conversation tool accepts qualified IDs. The lower-level CLI and
-// recording validator also handles single-component module and ability names.
-export const launchIdPattern = /^(?:settings|[A-Za-z0-9_][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)+)$/;
-
-// Some versions of bm and Appium return only identifiers. An alias can label
-// an installed entry, but it can never create an entry or nominate another OS's ID.
-const aliases: Partial<Record<Platform, Record<string, string[]>>> = {
-  harmony: {
-    'com.xingin.xhs_hos': ['小红书', 'rednote', 'xiaohongshu'],
-    'com.tencent.wechat': ['微信', 'WeChat'],
-    'com.ss.hm.ugc.aweme': ['抖音', 'Douyin'],
-  },
-  android: {
-    'com.dianping.v1': ['大众点评', 'Dianping'],
-    'com.xingin.xhs': ['小红书', 'rednote', 'xiaohongshu'],
-    'com.tencent.mm': ['微信', 'WeChat'],
-    'com.ss.android.ugc.aweme': ['抖音', 'Douyin'],
-  },
-};
-
-const key = (name: string) => name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
-
-// The same platform-specific name must identify an installed app and its
-// observed foreground package, even if it was already open at task start.
-export function appNameMatches(platform: Platform, app: string, name: string) {
-  const query = key(name);
-  return aliases[platform]?.[app]?.some(label => key(label) === query) ?? false;
-}
+import { appNameKey as key, appNameMatches, launchIdPattern } from '../shared/app-names.js';
+export { appNameMatches, launchIdPattern };
 
 // Keep the installed inventory on the host, scoped to one device and turn.
 // Only expose matches for the requested name, never the full list.

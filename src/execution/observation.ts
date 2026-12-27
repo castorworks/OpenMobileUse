@@ -65,6 +65,7 @@ export async function readObservation<T>(
 type ObservationChecks = {
   signal?: AbortSignal;
   report?: (code: string, check: string) => void;
+  connectionFailure?: (error: unknown) => Promise<string | undefined>;
 };
 
 // Run-scoped, never attached to a reused driver or a serialized observation.
@@ -105,7 +106,7 @@ export function androidVisualCheck(error: unknown) {
   return error instanceof Error ? /^[A-Z][A-Z_0-9]*: (ANDROID_VISUAL_[A-Z_0-9]+)$/.exec(error.message)?.[1] : undefined;
 }
 
-async function checkedRead<T>(read: () => Promise<T>, { signal, report }: ObservationChecks): Promise<T> {
+async function checkedRead<T>(read: () => Promise<T>, { signal, report, connectionFailure }: ObservationChecks): Promise<T> {
   let delay = 200;
   for (;;) {
     signal?.throwIfAborted();
@@ -116,9 +117,16 @@ async function checkedRead<T>(read: () => Promise<T>, { signal, report }: Observ
     } catch (error) {
       signal?.throwIfAborted();
       observationSignal()?.throwIfAborted();
+      const code = reason(error);
+      if (connectionFailure && (code === 'DEVICE_ERROR' || code === 'OBSERVATION_INCOMPLETE' ||
+          code === 'OBSERVATION_TIMEOUT' || code === 'SCREENSHOT_UNAVAILABLE')) {
+        const disconnected = await connectionFailure(error);
+        signal?.throwIfAborted();
+        observationSignal()?.throwIfAborted();
+        if (disconnected) throw observationFailure(disconnected, 'DEVICE_CONNECTION');
+      }
       const check = androidVisualCheck(error);
       if (!check) throw error;
-      const code = reason(error);
       report?.(code, check);
       if (!signal || code !== 'OBSERVATION_INCOMPLETE') throw error;
       try {
@@ -138,7 +146,7 @@ export function withObservationChecks<T extends StepDevice>(device: T, options: 
     get(target, key) {
       const value = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
-      if (key === 'snapshot')
+      if (key === 'snapshot' || (options.connectionFailure && (key === 'screenshot' || key === 'foregroundApp')))
         return (...args: unknown[]) => checkedRead(() => Reflect.apply(value, target, args), options);
       return value.bind(target);
     },

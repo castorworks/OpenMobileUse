@@ -47,6 +47,21 @@ test('the whole recording must be valid, portable and supported before any dispa
   ]) await assert.rejects(prepare(tap, step), /UNSAFE_REPLAY_STEP|INVALID_RECORDING/);
 });
 
+test('recent apps replay uses the same platform and foreground guards as other system keys', async () => {
+  const recent = recordStep(page(button), { action: 'recentApps' });
+  assert.deepEqual(recent, { action: 'recentApps', inApp: app });
+  const plan = await prepare(recent);
+  const phone = fixture(page(button));
+  await phone.run(plan);
+  assert.deepEqual(phone.writes, ['recentApps']);
+  assert.deepEqual(phone.progress, [[1, 'recentApps']]);
+  await assert.rejects(prepare({ action: 'recentApps' }), /UNSAFE_REPLAY_STEP/);
+  await assert.rejects(prepare({ ...recent, id: 'open' }), /INVALID_RECORDING/);
+  const other = fixture({ ...page(button), app: 'other.app' });
+  await assert.rejects(other.run(plan), /REPLAY_CONTEXT_CHANGED/);
+  assert.deepEqual(other.writes, []);
+});
+
 test('replay refuses a changed app, geometry, landmarks, reading or target before dispatch', async () => {
   const plan = await prepare(tap);
   for (const screen of [

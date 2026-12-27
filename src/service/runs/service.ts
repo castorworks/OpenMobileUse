@@ -6,6 +6,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { conversationTimeLimitMs } from '../../ai/conversation/conversation.js';
 import { parseTask } from '../../automation/tasks/task.js';
 import { connectionError, diagnose, diagnosticView } from '../../devices/doctor.js';
+import { recordStep } from '../../automation/recording/step.js';
+import { compileStep } from '../../execution/steps.js';
 import type { Dispatch } from '../../devices/session.js';
 import {
   androidVisualCheck, readObservation, reason, reportObservationCheck, withObservationChecks, withObservationReporter,
@@ -19,9 +21,13 @@ import {
 import { NativeServiceDrivers, type ServiceDrivers } from '../devices/drivers.js';
 import { DeviceRegistry } from '../devices/registry.js';
 import { AntiIdle } from '../devices/anti-idle.js';
-import { LiveControls, type ClipboardInput, type TouchInput } from '../devices/live-controls.js';
+import { checkLiveGeometry, LiveControls, type ClipboardInput, type TouchInput } from '../devices/live-controls.js';
 import { NativeGestures } from '../devices/native-gestures.js';
 import { RunScheduler } from '../scheduler/scheduler.js';
+import { ScreenRecordings } from '../recording/recordings.js';
+import { executeWithRecording } from '../recording/run.js';
+import { directRecording, recordingManagement } from '../recording/commands.js';
+import { RecordingStore } from '../recording/store.js';
 import { serviceVersion } from '../version.js';
 import { RunCaptures } from './capture.js';
 import {
@@ -39,6 +45,7 @@ const day = 24 * 60 * 60 * 1000;
 
 export class RunService {
   readonly antiIdle: AntiIdle;
+  readonly recordings: ScreenRecordings;
   private readonly store: RunStore;
   private readonly db: DatabaseSync;
   private readonly artifacts: ArtifactStore;
@@ -104,15 +111,28 @@ export class RunService {
     this.sessions = new RunSessions(this.db, this.devices, this.drivers, this.limits.defaultTimeoutMs, deviceId => {
       const touching = this.touches.owner(deviceId);
       if (touching) return touching;
+      const recording = this.recordings.lease(deviceId);
+      if (recording) return recording;
       const running = this.scheduler.current(deviceId);
       return running && !terminal(this.store.head(running).status) ? running : undefined;
     });
     this.touches = new NativeGestures(this.devices, this.sessions, this.drivers);
+    this.recordings = new ScreenRecordings(
+      new RecordingStore(this.db, options.artifactDir, this.limits.screenshotRetentionMs, this.limits.runRetentionMs),
+      this.devices, this.drivers, this.sessions, (principal, deviceId) => options.authorizeRecording?.(principal, deviceId),
+      (deviceId, runId) => {
+        if (!this.ready || this.draining) throw new ServiceError(503, 'SERVICE_DRAINING');
+        if (this.touches.owner(deviceId) || this.db.prepare(
+          `SELECT 1 FROM service_runs WHERE deviceId=? AND status IN ${active} AND id<>? LIMIT 1`
+        ).get(deviceId, runId ?? '')) throw new ServiceError(409, 'DEVICE_BUSY');
+        if (this.sessions.hasPending(deviceId)) throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
+      },
+    );
     const captures = new RunCaptures(this.db, this.artifacts, this.limits.observationTtlMs,
       ({ row, request }, evidence, observedAt) => {
         this.checkAuthorization(json<ServicePrincipal>(row.principal), request);
         this.sessions.reconcile(row.deviceId, row.owner, evidence, observedAt);
-      }, (id, blocked) => this.touches.screen(id, blocked));
+      }, (id, blocked, visual) => this.touches.screen(id, blocked, visual));
     this.results = new RunResults(options.data, this.store, resources);
     this.execution = new RunExecution(this.profiles, resources, captures, this.artifacts, this.results);
     this.submissions = new RunSubmission({
@@ -126,6 +146,8 @@ export class RunService {
       checkAuthorization: (principal, request) => this.checkAuthorization(principal, request),
       hasPending: id => this.sessions.hasPending(id),
       touching: id => !!this.touches.owner(id),
+      recording: id => this.recordings.active(id),
+      recordingLease: id => !!this.recordings.lease(id),
       accepting: () => this.ready && !this.draining,
       schedule: () => this.scheduler.schedule(),
     });
@@ -145,6 +167,7 @@ export class RunService {
       throw new ServiceError(503, 'HOST_SERVICE_BUSY');
     }
     try {
+      await this.recordings.store.initialize();
       await this.sessions.recover();
       await this.results.recover((deviceId, runId) => this.sessions.hasPending(deviceId, runId));
       await this.artifacts.removeOrphans();
@@ -153,10 +176,11 @@ export class RunService {
       this.antiIdle.start();
       this.scheduler.schedule();
       this.interval = setInterval(() => {
+        this.sessions.retryFailed();
         this.scheduler.schedule();
         this.retention ??= this.artifacts.prune(this.limits, (deviceId, id) =>
           this.scheduler.current(deviceId) === id || this.sessions.hasPending(deviceId, id),
-        ).catch(error => console.warn('RETENTION_FAILED', reason(error)))
+        ).then(() => this.recordings.store.prune()).catch(error => console.warn('RETENTION_FAILED', reason(error)))
           .finally(() => { this.retention = undefined; });
       }, 1000);
       this.interval.unref();
@@ -173,6 +197,7 @@ export class RunService {
     clearInterval(this.interval);
     await this.antiIdle.close();
     await this.scheduler.drain();
+    await this.recordings.close();
     await this.touches.close();
     await Promise.allSettled([this.devices.scanning, this.retention]);
     await this.sessions.closeIdle();
@@ -188,6 +213,7 @@ export class RunService {
     return {
       ...serviceVersion,
       antiIdle: true,
+      screenRecording: !!this.drivers.recordScreen,
       maxContinuations: 2,
       deviceMonitor: true,
       kinds: [...kinds],
@@ -202,7 +228,7 @@ export class RunService {
 
   // Claim the idle interval synchronously with submit's in-transaction draining check.
   beginIdleShutdown() {
-    if (!this.ready || this.draining || this.scheduler.busy || this.touches.busy ||
+    if (!this.ready || this.draining || this.scheduler.busy || this.touches.busy || this.recordings.busy ||
         this.db.prepare(`SELECT 1 FROM service_runs WHERE status IN ${active} LIMIT 1`).get()) return false;
     this.draining = true;
     return true;
@@ -214,12 +240,14 @@ export class RunService {
   previewSource(id: string, signal: AbortSignal, stillOnly: boolean, principal: ServicePrincipal,
     notify?: (ready: boolean, clipboard: boolean) => void) {
     const target = this.devices.transport(id);
+    // A new viewer must not steal the hardware encoder from a recording.
+    if (target.platform !== 'ios' && this.recordings.active(id)) stillOnly = true;
     if (!target.available) throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
     if (!this.drivers.preview) throw new ServiceError(503, 'LIVE_PREVIEW_UNAVAILABLE');
     const network = target.platform !== 'ios' && this.devices.getDevice(id).connection === 'network';
-    const control = this.controls.open(id, target, principal, signal, stillOnly ? undefined : notify);
+    const control = this.controls.open(id, target, principal, signal, notify);
     return {
-      frames: this.drivers.preview(target, signal, stillOnly, control.bind),
+      frames: this.drivers.preview(target, signal, stillOnly, stillOnly ? undefined : control.bind),
       // A TCP address can be reassigned between two independent captures.
       // Revalidate before exposing an image or a new video sequence.
       verifyNetwork: network ? async (deviceRestricted: boolean) => {
@@ -229,6 +257,7 @@ export class RunService {
       } : undefined,
       control,
       checkAccess: (owner?: string) => {
+        this.recordings.checkOwner(id, owner);
         this.devices.assertRoute(id, target);
         const activeRun = this.scheduler.current(id);
         if (owner && activeRun && this.store.getRunOwner(activeRun) !== owner)
@@ -238,6 +267,8 @@ export class RunService {
   }
   private nativeControl(id: string, principal: ServicePrincipal, input: TouchInput | ClipboardInput) {
     if (this.draining) throw new ServiceError(503, 'SERVICE_DRAINING');
+    this.recordings.checkOwner(id, principal.subject);
+    if (this.recordings.lease(id)) throw new ServiceError(409, 'RECORDING_BUSY');
     const target = this.devices.transport(id);
     if (!target.available) throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
     return { target, channel: this.controls.channel(id, principal, input, target) };
@@ -266,6 +297,7 @@ export class RunService {
 
   private checkAuthorization(principal: ServicePrincipal, request: RunRequest) {
     if (this.authorized?.(principal, request) === false) throw new ServiceError(403, 'FORBIDDEN');
+    this.recordings.checkOwner(request.deviceId, principal.subject);
   }
 
   submit(request: RunRequest, principal: ServicePrincipal, idempotencyKey: string) {
@@ -302,20 +334,26 @@ export class RunService {
       const platform = this.devices.deviceRow(row.deviceId).platform;
       // Both the iPhone stream and XCUITest are bound directly to its UDID.
       // Avoid a multi-second Xcode enumeration while the stream is open.
-      if (platform !== 'ios' || request.input.livePreview === undefined) await this.devices.scan(platform);
+      const management = recordingManagement(job.recordingCommand);
+      if (!management && (platform !== 'ios' || request.input.livePreview === undefined)) await this.devices.scan(platform);
       signal.throwIfAborted();
       if (row.queueUntil !== null && row.queueUntil <= Date.now()) throw Error('QUEUE_TIMEOUT');
       const target = this.devices.transport(row.deviceId);
-      if (request.kind === 'diagnose' && !target.available) {
+      if (management) {
+        // Status, list and stop are local operations, also during an outage.
+        this.store.claim(row.id);
+        result = await executeWithRecording(this.recordings, row, request, job, principal, signal, { status: 'succeeded' });
+      } else if (request.kind === 'diagnose' && !target.available) {
         this.store.claim(row.id);
         result = this.offlineDiagnosis(row, target);
       } else {
         if (!target.available) throw Error(connectionError(target));
-        if (this.devices.cleanupFailed.has(row.deviceId)) throw Error('DEVICE_SESSION_CLOSE_FAILED');
+        if (request.kind !== 'diagnose' && this.devices.cleanupFailed.has(row.deviceId))
+          throw Error('DEVICE_SESSION_CLOSE_FAILED');
         let waitedForLock = false;
         for (;;) {
           try {
-            result = await this.sessions.withLocks(row.deviceId, target, row.id, async (dispatch) => {
+            const prepare = async (dispatch?: Dispatch): Promise<Result> => {
               signal.throwIfAborted();
               if (waitedForLock) {
                 await this.devices.scan(platform);
@@ -335,13 +373,19 @@ export class RunService {
                 controller.abort(Error('RUN_TIMEOUT'));
               }, timeout);
               expiry.unref();
+              if (!dispatch) return { status: 'succeeded' };
               const reported = new Set<string>();
               return withObservationReporter((code, check) => {
                 if (reported.has(check)) return;
                 reported.add(check);
                 this.results.event(row.id, 'run.progress', { name: check, status: code });
               }, () => this.openAndExecute({ ...row, deadlineAt: deadline }, request, job, principal, target, dispatch, signal));
-            });
+            };
+            // End the navigation lease before the recorder acquires its own. A
+            // stop or status request must not wait behind the playback monitor.
+            const outcome = directRecording(job.recordingCommand) ? await prepare() :
+              await this.sessions.withLocks(row.deviceId, target, row.id, prepare);
+            result = await executeWithRecording(this.recordings, row, request, job, principal, signal, outcome);
             break;
           } catch (error) {
             if (started || reason(error) !== 'DEVICE_BUSY' || row.queueUntil === null) throw error;
@@ -391,7 +435,7 @@ export class RunService {
     const check = () => {
       signal.throwIfAborted();
       this.devices.assertRoute(row.deviceId, target);
-      this.controls.check(request, principal, target, row.createdAt);
+      const directInput = this.controls.check(request, principal, target, row.createdAt);
       const claim = activeClaim.get(row.id);
       if (!claim) throw Error('CANCELLED');
       if (claim.deadlineAt && Date.parse(String(claim.deadlineAt)) <= Date.now()) throw Error('RUN_TIMEOUT');
@@ -402,6 +446,7 @@ export class RunService {
         signal.throwIfAborted();
         throw error;
       }
+      return directInput;
     };
     const guardedDispatch: Dispatch = (kind, perform, verify) => {
       check();
@@ -421,7 +466,34 @@ export class RunService {
     let cleanupError: string | undefined;
     let reusable = false;
     try {
-      check();
+      const directInput = check();
+      if (request.kind === 'diagnose' && this.devices.cleanupFailed.has(row.deviceId)) {
+        stage = 'cleanup';
+        await this.sessions.recoverDevice(row.deviceId);
+        check();
+        stage = 'session';
+      }
+      // The viewer has direct control of this phone. A live gesture has no
+      // saved target to match. Do not open Appium or compare video frames.
+      if (directInput && target.platform === 'android' && request.kind === 'step' && request.input.livePreview &&
+          this.drivers.prepareLiveInput && !this.touches.isBlocked(row.deviceId)) {
+        const { input } = request;
+        const { step } = await compileStep(input.step, target.platform);
+        if (!(step.kind === 'tap' && 'point' in step) && step.kind !== 'swipe' &&
+            !(step.kind === 'back' && !step.selector) && step.kind !== 'longPress') throw Error('INVALID_STEP');
+        const start = performance.now();
+        const recording = !!job.conversation || !!input.recordSkill;
+        const prepared = await this.drivers.prepareLiveInput(target, step, signal, recording);
+        if (prepared.view) checkLiveGeometry(input.livePreview, prepared.view);
+        if (recording && !prepared.view) throw Error('TOUCH_RECORDING_UNAVAILABLE');
+        const recorded = recording && recordStep(prepared.view!, { ...input.step, action: step.kind });
+        await guardedDispatch(step.kind, prepared.send);
+        if (recorded && job.conversation) this.results.confirm(row, job, recorded);
+        this.results.event(row.id, 'step.result', { index: 1, action: step.kind, status: 'succeeded',
+          durationMs: Math.round(performance.now() - start) });
+        return { status: 'succeeded', result: { kind: 'step', action: step.kind, directInput: true,
+          ...(input.recordSkill && { skillStep: recorded }), conversationId: job.conversation?.id, turn: job.conversation?.turn } };
+      }
       const cached = await this.sessions.takeIdle(row.id, row.deviceId, guardedDispatch,
         request.kind === 'diagnose' ? undefined : this.controls.viewer(request, principal, target));
       opened = cached;
@@ -440,11 +512,30 @@ export class RunService {
       check();
       probes.push({ stage, ok: true });
       stage = 'observation';
+      let nextRouteProbe = 0;
       const device = target.platform === 'android' ? withObservationChecks(opened.device, {
+        connectionFailure: async error => {
+          // Appium can return an opaque proxy error when USB disappears.
+          // Recheck the original route before retrying a read, even if a
+          // different route to the same phone has become available.
+          if (reason(error) === 'DEVICE_ERROR' || performance.now() >= nextRouteProbe) {
+            await this.devices.scan(target.platform);
+            nextRouteProbe = performance.now() + 1500;
+          }
+          try { this.devices.assertRoute(row.deviceId, target); }
+          catch (lost) {
+            return reason(lost) === 'DEVICE_IDENTITY_CONFLICT' ? 'DEVICE_IDENTITY_CONFLICT' :
+              this.devices.getDevice(row.deviceId).state === 'unauthorized' ? 'AUTHORIZATION_REQUIRED' : 'DEVICE_OFFLINE';
+          }
+          const code = diagnose(error);
+          if (['DEVICE_OFFLINE', 'DEVICE_UNAVAILABLE', 'AUTHORIZATION_REQUIRED',
+              'APPIUM_UNREACHABLE', 'APPIUM_SESSION_UNAVAILABLE'].includes(code)) return code;
+        },
         report: (code, check) => {
-          // Direct video input bypasses observations. Fall back to guarded
-          // controls until a new capture can verify the device again.
-          if (code === 'OBSERVATION_INCOMPLETE') this.touches.screen(row.deviceId, 'NATIVE_TOUCH_UNAVAILABLE');
+          // A failed read cannot identify an editor. It says nothing about
+          // the pointer transport and must not clear a known screen block.
+          if (code === 'OBSERVATION_INCOMPLETE' && !this.touches.isBlocked(row.deviceId))
+            this.touches.screen(row.deviceId, undefined, true);
           reportObservationCheck(code, check);
         },
       }) : opened.device;
@@ -454,7 +545,7 @@ export class RunService {
         probes.push({ stage, ok: true });
         // The first live tap must not wait for another cold Appium start.
         reusable = !!view.visualFallback;
-        this.touches.screen(row.deviceId, view.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined);
+        this.touches.screen(row.deviceId, undefined, !!view.visualFallback);
         result = { status: 'succeeded', result: {
           kind: 'diagnose', controllable: true, probes, pendingActions: this.listPendingActions(row.deviceId),
           ...(view.visualFallback && { visualFallback: true }),
@@ -468,7 +559,7 @@ export class RunService {
         }, check, task);
         reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
         if (request.input.livePreview && result.status === 'succeeded')
-          this.touches.screen(row.deviceId, result.result?.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined);
+          this.touches.screen(row.deviceId, undefined, result.result?.visualFallback === true);
         if (result.reason && ['DEVICE_LOCKED', 'DEVICE_AUTH_REQUIRED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'LOCK_STATE_UNAVAILABLE'].includes(result.reason))
           this.touches.screen(row.deviceId, result.reason);
       }

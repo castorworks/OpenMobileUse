@@ -89,6 +89,7 @@ test('CLI subcommand help is localized and does not require a service connection
     ['auth', /Create or revoke/, /创建或撤销/],
     ['devices', /List devices/, /列出服务发现的设备/],
     ['tap', /Tap a control/, /点击设备屏幕/],
+    ['recentApps', /system app switcher/, /系统最近任务/],
   ]) {
     const english = (await cli(env, command, '--help', '--lang=en')).stdout;
     const chinese = (await cli(env, '--lang=zh-CN', command, '--help')).stdout;

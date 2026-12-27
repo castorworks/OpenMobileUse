@@ -8,6 +8,7 @@ tags:
 - {name: Service}
 - {name: Devices}
 - {name: Tasks}
+- {name: Recordings, description: "MP4 screen capture on Android, HarmonyOS and iPhone. All operations require devices:read, runs:read, runs:submit and artifacts:read on the device. Recordings are scoped to their owner."}
 - {name: Runs}
 - {name: Guides}
 - {name: Conversations}
@@ -213,7 +214,7 @@ paths:
         schema: {type: boolean, default: false}
       - name: X-OMU-Touch
         in: header
-        description: "Opt into native control notifications with devices:control. Zero-length records 5 and 6 indicate ready and unavailable. Neither increments the frame counter."
+        description: "Opt into direct control with devices:control. Zero-length records 5 and 6 indicate native touch ready and unavailable. Neither increments the frame counter. Android livePreview gestures on this stream can also use direct ADB input without comparing screenshots."
         schema: {type: string, const: "1"}
       - name: X-OMU-Clipboard
         in: header
@@ -522,6 +523,152 @@ paths:
         '401': {$ref: '#/components/responses/Error401'}
         '403': {$ref: '#/components/responses/Error403'}
         '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+  /api/recordings:
+    post:
+      operationId: startRecording
+      tags: [Recordings]
+      summary: Start a timed recording, video batch or live stream recording
+      x-omu-permission: runs:submit
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        description: Reuse this key for retries of the same recording request.
+        schema: {type: string, minLength: 1, maxLength: 128}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceId, durationSeconds]
+              properties:
+                deviceId: {type: string, format: uuid}
+                durationSeconds: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/durationSeconds'}
+                audio: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/audio'}
+                mode: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/mode'}
+                count: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/count'}
+                sameAuthor: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/sameAuthor'}
+                fromStart: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/fromStart'}
+                autoCrop: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/autoCrop'}
+                segmentSeconds: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/segmentSeconds'}
+                reconnectAttempts: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/reconnectAttempts'}
+      responses:
+        '202':
+          description: Recording accepted. Check the recording ID for the final outcome.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScreenRecording'}
+        '200':
+          description: Recording associated with the supplied idempotency key.
+          headers:
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScreenRecording'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '413': {$ref: '#/components/responses/Error413'}
+        '415': {$ref: '#/components/responses/Error415'}
+        '422': {$ref: '#/components/responses/Error422'}
+        '500': {$ref: '#/components/responses/Error500'}
+        '503': {$ref: '#/components/responses/Error503'}
+    get:
+      operationId: listRecordings
+      tags: [Recordings]
+      summary: List the 100 most recent accessible screen recordings for a device
+      x-omu-permission: artifacts:read
+      parameters:
+      - {name: deviceId, in: query, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Most recent first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ScreenRecording'}}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '500': {$ref: '#/components/responses/Error500'}
+  /api/recordings/{recordingId}:
+    get:
+      operationId: getRecording
+      tags: [Recordings]
+      summary: Check a recording and its download availability
+      x-omu-permission: artifacts:read
+      parameters:
+      - {name: recordingId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Current recording state.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScreenRecording'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+  /api/recordings/{recordingId}/stop:
+    post:
+      operationId: stopRecording
+      tags: [Recordings]
+      summary: Stop recording and finalize the MP4
+      x-omu-permission: runs:submit
+      parameters:
+      - {name: recordingId, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: Recording state after the stop request.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ScreenRecording'}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '410': {$ref: '#/components/responses/Error410'}
+        '500': {$ref: '#/components/responses/Error500'}
+  /api/recordings/{recordingId}/file:
+    get:
+      operationId: downloadRecording
+      tags: [Recordings]
+      summary: Stream a completed MP4 or a saved part
+      description: Supply a part index for multipart recordings. Saved parts remain downloadable while recording continues or after a failure. Omit the index for a completed recording with a single file.
+      x-omu-permission: artifacts:read
+      parameters:
+      - {name: recordingId, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: part, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 2000}}
+      responses:
+        '200':
+          description: Video file with an optional device audio track.
+          headers:
+            Content-Length:
+              required: true
+              schema: {type: integer, minimum: 1}
+          content:
+            video/mp4:
+              schema: {type: string, format: binary}
+        '400': {$ref: '#/components/responses/Error400'}
+        '401': {$ref: '#/components/responses/Error401'}
+        '403': {$ref: '#/components/responses/Error403'}
+        '404': {$ref: '#/components/responses/Error404'}
+        '409': {$ref: '#/components/responses/Error409'}
+        '410': {$ref: '#/components/responses/Error410'}
         '500': {$ref: '#/components/responses/Error500'}
   /api/runs:
     post:
@@ -1259,6 +1406,7 @@ components:
         protocolVersion: {type: integer, minimum: 1}
         desktopManaged: {type: boolean}
         antiIdle: {type: boolean}
+        screenRecording: {type: boolean, description: Server supports MP4 screen recording. Device capabilities depend on the platform and available drivers.}
         maxContinuations: {type: integer, minimum: 0, maximum: 2, description: Maximum automatic follow-up runs per chat request.}
         deviceMonitor: {type: boolean}
         kinds:
@@ -1595,6 +1743,12 @@ components:
           oneOf:
           - {$ref: '#/components/schemas/NativeStep'}
           - type: object
+            description: Request the system app switcher. Success confirms dispatch only. No observation is required. This action cannot use livePreview.
+            required: [action]
+            properties:
+              action: {const: recentApps}
+            additionalProperties: false
+          - type: object
             required: [action, ref]
             properties:
               action: {const: tap}
@@ -1773,10 +1927,82 @@ components:
         required: [markdown]
         properties:
           markdown: {type: string}
+    ScreenRecordingOptions:
+      type: object
+      description: Start a background recording once the requested task succeeds. Use result.screenRecording.id to query its current status.
+      required: [durationSeconds]
+      additionalProperties: false
+      properties:
+        durationSeconds: {type: integer, minimum: 1, maximum: 14400, description: Time limit for the entire recording including all videos or parts.}
+        audio: {type: boolean, description: Require device audio. Defaults to true on Android and false on HarmonyOS and iPhone. Audio requires Android 11 or later.}
+        mode:
+          enum: [timed, video, live]
+          default: timed
+          description: Timed captures until the time limit. Video and live also monitor playback for an earlier end.
+        count: {type: integer, minimum: 1, maximum: 20, default: 1, description: Video mode only. Number of consecutive videos to capture in separate MP4 files.}
+        sameAuthor: {type: boolean, default: false, description: Video mode only. Require a matching visible native author on each new item.}
+        fromStart: {type: boolean, default: true, description: Video mode only. Set false to begin at the current playback position.}
+        autoCrop: {type: boolean, default: false, description: Video mode only. Trim and crop each recording on the service host using FFmpeg with libx264.}
+        segmentSeconds: {type: integer, minimum: 10, maximum: 3600, description: Timed and live modes only. Split at the next video key frame. Defaults to 600 seconds in live mode.}
+        reconnectAttempts: {type: integer, minimum: 0, maximum: 5, default: 3, description: Live mode only. Set zero to disable reconnection.}
+    RecordingPart:
+      type: object
+      required: [index, durationMs, sizeBytes, downloadUrl]
+      additionalProperties: false
+      properties:
+        index: {type: integer, minimum: 1, maximum: 2000, description: One-based index for the part query parameter.}
+        crop:
+          type: object
+          additionalProperties: false
+          required: [width, height, startMs, endMs]
+          description: Output dimensions in pixels and retained time range in the source recording.
+          properties:
+            width: {type: integer, minimum: 1}
+            height: {type: integer, minimum: 1}
+            startMs: {type: number, minimum: 0}
+            endMs: {type: number, minimum: 0}
+        durationMs: {type: integer, minimum: 1}
+        sizeBytes: {type: integer, minimum: 1}
+        downloadUrl: {type: string, description: Authenticated path to this MP4.}
+    ScreenRecording:
+      type: object
+      required: [id, deviceId, status, durationSeconds, audio, createdAt]
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        deviceId: {type: string, format: uuid}
+        status: {enum: [starting, recording, reconnecting, processing, stopping, completed, failed]}
+        durationSeconds: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/durationSeconds'}
+        audio: {type: boolean}
+        mode: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/mode'}
+        count: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/count'}
+        sameAuthor: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/sameAuthor'}
+        fromStart: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/fromStart'}
+        autoCrop: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/autoCrop'}
+        segmentSeconds: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/segmentSeconds'}
+        reconnectAttempts: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/reconnectAttempts'}
+        reconnects: {type: integer, minimum: 0, maximum: 5}
+        completedVideos: {type: integer, minimum: 0, maximum: 20}
+        stopReason: {enum: [manual, duration, videoEnded, liveEnded]}
+        cleanupError: {type: string, description: Device session cleanup failed after recording. Saved files remain available.}
+        parts:
+          type: array
+          description: Saved MP4 files in order. Only finalized files are listed.
+          maxItems: 2000
+          items: {$ref: '#/components/schemas/RecordingPart'}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+        expiresAt: {type: string, format: date-time}
+        durationMs: {type: integer, minimum: 0, description: Recorded media duration in milliseconds.}
+        sizeBytes: {type: integer, minimum: 1}
+        reason: {type: string}
+        downloadUrl: {type: string, description: Authenticated URL path when the completed recording has a single MP4 file.}
     ChatInput:
       type: object
       required: [message]
       properties:
+        screenRecording: {$ref: '#/components/schemas/ScreenRecordingOptions'}
         constraints:
           type: object
           additionalProperties: false
@@ -1818,6 +2044,7 @@ components:
     AgentInput:
       type: object
       properties:
+        screenRecording: {$ref: '#/components/schemas/ScreenRecordingOptions'}
         taskId: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_.-]{0,80}$'}
         task: {$ref: '#/components/schemas/TaskDefinition'}
         modelProfile: {type: string, minLength: 1}
@@ -2212,6 +2439,7 @@ components:
           kind: {type: string, const: step}
           frame: {$ref: '#/components/schemas/CaptureResult'}
           visualFallback: {type: boolean, description: The action used a screenshot observation. A newer frame reports its own mode.}
+          directInput: {type: boolean, description: The live gesture was sent directly without a new control tree or screenshot.}
           captureError: {type: string}
           skillStep: {$ref: '#/components/schemas/DemonstrationStep'}
           skillLaunch: {$ref: '#/components/schemas/DemonstrationStep'}
@@ -2236,6 +2464,8 @@ components:
         required: [kind, conversationId, turn, modelCalls]
         properties:
           kind: {type: string, const: chat}
+          screenRecording: {$ref: '#/components/schemas/ScreenRecording'}
+          screenRecordings: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/ScreenRecording'}}
           frame: {$ref: '#/components/schemas/CaptureResult'}
           captureError: {type: string}
           conversationId: {type: string, format: uuid}
@@ -2281,6 +2511,7 @@ components:
         required: [kind, rounds]
         properties:
           kind: {type: string, const: agent}
+          screenRecording: {$ref: '#/components/schemas/ScreenRecording'}
           rounds:
             type: array
             items: {$ref: '#/components/schemas/RoundReport'}

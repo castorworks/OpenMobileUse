@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { setTimeout: sleep } = require('node:timers/promises');
-const { app, nativeImage } = require('electron');
+const { app, nativeImage, dialog } = require('electron');
 
 app.disableHardwareAcceleration();
 app.dock?.hide();
@@ -17,6 +17,7 @@ async function smoke() {
   const errors = [];
   const acknowledged = [];
   const gestures = [];
+  const systemKeys = [];
   const touches = [];
   const clipboardCommands = [];
   const keyboardCommands = [];
@@ -162,6 +163,11 @@ async function smoke() {
     },
     action(...args) {
       assert.equal(args[0], 'phone');
+      if (['goHome', 'recentApps', 'back', 'dismissKeyboard'].includes(args[1].action)) {
+        assert.ok(args.slice(2).every(arg => arg === undefined));
+        systemKeys.push(args[1].action);
+        return { result: { action: args[1].action, status: 'succeeded' }, frame: frame() };
+      }
       if (args[5] === true) {
         assert.deepEqual(args.slice(1, 5), [{ action: 'input', text: 'Pattern', replace: true }, undefined, undefined, undefined]);
         return { result: { status: 'succeeded', skillStep: { ...args[1], id: 'query', inApp: 'demo.app' } } };
@@ -240,6 +246,7 @@ async function smoke() {
   let hosInstalls = 0;
   const window = createWorkbenchWindow({
     workbench,
+    text: key => key,
     configureHost: () => ({ android: true, harmony: true, hosSdkInstalled: hosInstalls > 0, androidSetup: { supported: true } }),
     setupHosSdk() { hosInstalls++; },
     updateMenu() {},
@@ -290,6 +297,7 @@ async function smoke() {
       !document.getElementById('scan').disabled
   `);
   assert.deepEqual(calls, ['config', 'devices']);
+  await check("$('phone-shortcuts').hidden");
   await check("$('anti-idle').hidden");
   await check("$('service-warning').textContent.includes('different build')");
   const connection = (serviceWarning, reconnected = false) => window.webContents.send('omu:event', {
@@ -303,6 +311,17 @@ async function smoke() {
   await check("!$('service-warning').textContent");
   await checkPicture(40, 1);
   const initialBounds = await phoneBounds();
+  const checkToolbar = () => check(`(() => {
+    const toolbar = $('phone-shortcuts'), rect = toolbar.getBoundingClientRect();
+    const phone = ($('live-screen').hidden ? $('screen') : $('live-screen')).getBoundingClientRect();
+    const stage = toolbar.parentElement.getBoundingClientRect();
+    const keys = [...toolbar.querySelectorAll('button')];
+    return !toolbar.hidden && rect.width >= 36 && stage.right > rect.right && stage.bottom > rect.bottom &&
+      phone.right + 4 < rect.left && phone.left > stage.left && rect.top > stage.top &&
+      keys.length === 5 && keys.every(b => b.title && b.getAttribute('aria-label') &&
+        b.getBoundingClientRect().height >= 26 && b.getBoundingClientRect().bottom <= rect.bottom);
+  })()`);
+  await checkToolbar();
   const firstLiveId = liveId;
   monitoredScreen = { power: 'awake', lock: 'swipe' };
   await check("$('devices').textContent.includes('Swipe to unlock')");
@@ -329,6 +348,7 @@ async function smoke() {
   assert.equal(liveId, undefined);
   assert.equal(captures, 2);
   await check("$('manual-hint').textContent.includes('DEVICE_LOCKED') && $('back').disabled && !$('refresh').disabled");
+  await check("$('quick-back').disabled && $('quick-home').disabled && $('quick-screenshot').disabled");
   await check("$('shot').naturalWidth && $('screen').style.width");
   assert.deepEqual(await phoneBounds(), initialBounds);
   await check("$('prepare-device').hidden");
@@ -344,8 +364,29 @@ async function smoke() {
   await check("!$('back').disabled && $('prepare-device').hidden && $('notice').textContent.includes('phone is ready')");
   assert.ok(await evaluate("return $('input').getBoundingClientRect().bottom <= $('phone-tools').getBoundingClientRect().bottom"));
   assert.equal(calls.filter(name => name === 'action').length, 1);
+  await check("!$('quick-screenshot').disabled && !$('quick-home').disabled");
+  await checkToolbar();
   await evaluate("$('live-toggle').click()");
   await checkPicture(40, 3);
+  await check("!$('quick-screenshot').disabled && !$('quick-home').disabled && !$('quick-back').disabled");
+  const saveDialog = dialog.showSaveDialog;
+  let snapshot;
+  dialog.showSaveDialog = async (_parent, options) => {
+    snapshot = options.defaultPath;
+    return { canceled: true };
+  };
+  try {
+    await evaluate("$('quick-screenshot').click()");
+    await check("!$('quick-screenshot').disabled", () => !!snapshot);
+    assert.match(snapshot, /\.png$/);
+  } finally { dialog.showSaveDialog = saveDialog; }
+  for (const key of ['home', 'recents', 'back', 'keyboard']) {
+    const count = systemKeys.length + 1;
+    await evaluate(`$('quick-${key}').click()`);
+    await check("!$('quick-home').disabled && !$('live-screen').hidden", () => systemKeys.length === count);
+  }
+  assert.deepEqual(systemKeys, ['goHome', 'recentApps', 'back', 'dismissKeyboard']);
+  await checkToolbar();
   assert.deepEqual(await phoneBounds(), initialBounds);
   assert.notEqual(liveId, firstLiveId);
   assert.equal(acknowledged.at(-1), liveId);

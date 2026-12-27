@@ -1,4 +1,5 @@
 import type { Impact } from '../execution/intent.js';
+import type { RecordingOptions } from '../service/recording/types.js';
 
 export const kinds = ['capture', 'diagnose', 'step', 'chat', 'agent', 'replay'] as const;
 export type RunKind = typeof kinds[number];
@@ -9,7 +10,7 @@ export type ActionConstraints = {
 
 // Shared by the client and the scheduler. OpenAPI validates nested task,
 // demonstration and step payloads before service-specific checks.
-type ModelOptions = { modelProfile?: string; useImages?: boolean };
+type ModelOptions = { modelProfile?: string; useImages?: boolean; screenRecording?: RecordingOptions };
 type RunInputs = {
   capture: { includeLayout?: boolean; includeRefs?: boolean; includeIcons?: boolean; reconcilePendingActions?: boolean };
   diagnose: Record<string, never>;

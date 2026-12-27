@@ -1,10 +1,18 @@
 import { ApiError, canUseDevice, hasPermission, requireDevice, requirePermission, type Grant, type ApiData } from '../storage/api-data.js';
 import type { RunService, RunRequest } from '../service/runs/service.js';
+import { recordingCommand } from '../service/recording/commands.js';
+
+export function authorizeRecording(grant: Grant, deviceId: string) {
+  for (const scope of ['devices:read', 'runs:submit', 'runs:read', 'artifacts:read']) requirePermission(grant, scope);
+  requireDevice(grant, deviceId);
+}
 
 export function authorizeRun(grant: Grant, request: RunRequest) {
   requirePermission(grant, 'runs:submit');
   requireDevice(grant, request.deviceId);
   const input = request.input as Record<string, unknown>;
+  if (input.screenRecording !== undefined || (request.kind === 'chat' && typeof input.message === 'string' &&
+      recordingCommand(input.message))) authorizeRecording(grant, request.deviceId);
   if (input.livePreview !== undefined || input.recordSkill === true) {
     for (const scope of ['devices:read', 'runs:read', 'artifacts:read']) requirePermission(grant, scope);
   }

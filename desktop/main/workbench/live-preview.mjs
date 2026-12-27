@@ -125,7 +125,7 @@ export class LivePreview {
     signal.addEventListener('abort', () => stream.ack?.(), { once: true });
     try {
       const response = await api.request(devicePath(device) + '/preview' + (images ? '?images=true' : ''), {
-        headers: { Accept: previewMediaType, ...(!images && { 'X-OMU-Touch': '1', 'X-OMU-Clipboard': '1' }) }, signal,
+        headers: { Accept: previewMediaType, 'X-OMU-Touch': '1', ...(!images && { 'X-OMU-Clipboard': '1' }) }, signal,
       });
       stream.previewId = response.headers.get('X-OMU-Preview');
       stream.keyboard = response.headers.get('X-OMU-Keyboard') === '1';

@@ -167,11 +167,11 @@ export class DeviceRegistry {
     let state: 'available' | 'offline' | 'unauthorized' | 'driver_unavailable' | 'conflict' = 'offline';
     let errorCode: string | undefined;
     if (route?.present && route.conflict) state = 'conflict';
-    else if (driver?.available === false || this.cleanupFailed.has(id)) {
+    else if (route?.present && target && connectionError(target) === 'AUTHORIZATION_REQUIRED') state = 'unauthorized';
+    else if (route?.present && target?.available && (driver?.available === false || this.cleanupFailed.has(id))) {
       state = 'driver_unavailable';
       errorCode = this.cleanupFailed.has(id) ? 'DEVICE_SESSION_CLOSE_FAILED' : driver?.code;
     } else if (route?.present && target?.available) state = 'available';
-    else if (route?.present && target && connectionError(target) === 'AUTHORIZATION_REQUIRED') state = 'unauthorized';
     return {
       id, platform: row.platform, name: target?.model.trim() || row.platform,
       state, connection: deviceConnection(target),

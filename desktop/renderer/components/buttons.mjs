@@ -1,7 +1,20 @@
 import { t, nice, clock } from '../i18n/index.mjs';
-import { actionObservation, canAct, canReview, preparation } from '../devices/access.mjs';
+import { actionObservation, canAct, canReview, canUseSystemKeys, preparation } from '../devices/access.mjs';
+import { canSaveDisplayedScreen } from '../devices/screenshot.mjs';
 import { resumeState } from '../chat/continuation.mjs';
 import { chatIsBusy } from '../state.mjs';
+
+export function renderShortcuts(ui) {
+  const { $, state } = ui;
+  const device = ui.devices.find(x => x.id === ui.selected);
+  $('phone-shortcuts').hidden = !device?.available;
+  const keys = canUseSystemKeys(ui);
+  $('quick-home').disabled = $('quick-recents').disabled = $('quick-keyboard').disabled = !keys;
+  const ios = device?.platform === 'ios';
+  $('quick-back').disabled = !keys || (ios && !actionObservation(ui, 'back'));
+  $('quick-back').title = t(ios && ui.live?.streaming ? 'liveIosBack' : 'quickBack');
+  $('quick-screenshot').disabled = !!(state().busy || state().active) || !canSaveDisplayedScreen(ui);
+}
 
 export function renderButtons(ui) {
   ui.recorder?.sync();
@@ -29,6 +42,7 @@ export function renderButtons(ui) {
   $('gesture-modes').hidden = !!prepare;
   $('tap').disabled = !enabled || (!s.point && (s.hit === null || !!s.frame.controls?.[s.hit]?.focusOnly));
   $('back').disabled = !actionObservation(ui, 'back');
+  renderShortcuts(ui);
   $('text').disabled = !actionObservation(ui, 'input');
   $('input').disabled = $('text').disabled || !$('text').value;
   $('control').disabled = !enabled || !!s.frame.visualFallback;

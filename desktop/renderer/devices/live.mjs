@@ -152,5 +152,7 @@ export function createLiveView(ui, { preview, renderFrame, message, refreshLibra
   return {
     sync,
     get streaming() { return !!owner && !paused && !unavailable; },
+    get displayedStream() { return current?.format && current.displayedFrame && current.device === ui.selected ? current.id : undefined; },
+    get touching() { return controls.touching; },
   };
 }

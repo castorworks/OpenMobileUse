@@ -5,6 +5,7 @@ import { createStatus } from '../../desktop/renderer/components/status.mjs';
 import { createFrameView } from '../../desktop/renderer/devices/frame.mjs';
 import { createLiveView } from '../../desktop/renderer/devices/live.mjs';
 import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
+import { createDevices } from '../../desktop/renderer/devices/list.mjs';
 import { actionObservation, canReview, deviceBadge } from '../../desktop/renderer/devices/access.mjs';
 import { bindManualControls } from '../../desktop/renderer/devices/manual.mjs';
 import { createSettings } from '../../desktop/renderer/settings/dialog.mjs';
@@ -156,13 +157,8 @@ test('Pause requires a newly loaded observation, and resuming disables every man
   for (const action of ['tap', 'back', 'swipe', 'input']) assert.equal(actionObservation(ui, action), undefined);
 });
 
-test('Visual mode keeps checked live gestures and restores direct touch only after a native observation', async context => {
-  const { ui, $, preview, frame, click, phases } = nativeDesktop(context);
-  const sent = [];
-  ui.api.liveAction = async (_, __, step) => {
-    sent.push(step);
-    return { result: { status: 'succeeded', visualFallback: sent.length === 1 } };
-  };
+test('Visual mode sends live touches directly and keeps text transfers off until a native observation', async context => {
+  const { ui, $, preview, frame, click, canvas, pointer, touches, actions } = nativeDesktop(context);
   ui.api.liveClipboard = ui.api.liveKeyboard = () => assert.fail('Unexpected keyboard or clipboard transfer');
   await frame(key);
   await frame({ nativeTouch: true, keyboard: true, clipboard: true });
@@ -170,17 +166,33 @@ test('Visual mode keeps checked live gestures and restores direct touch only aft
   assert.deepEqual(deviceBadge(ui.devices[0], ui.state()), ['ready', t('visualMode')]);
   assert.equal($('foreground').textContent, 'Visual mode · H.264');
   assert.equal($('live-keyboard').hidden, true);
+  assert.equal(canvas.tabIndex, -1);
   await click();
-  await click({ clientY: 320 });
-  assert.deepEqual(sent, [
-    { action: 'tap', x: 0.25, y: 0.25 },
-    { action: 'swipe', fromX: 0.25, fromY: 0.25, toX: 0.25, toY: 0.5 },
+  await canvas.onpointerdown(pointer);
+  await frame(key);
+  await canvas.onpointermove({ ...pointer, buttons: 1, clientY: 320 });
+  await canvas.onpointerup({ ...pointer, clientY: 320 });
+  assert.deepEqual(touches.map(({ phase, x, y }) => [phase, x, y]), [
+    ['down', 0.25, 0.25], ['up', 0.25, 0.25],
+    ['down', 0.25, 0.25], ['move', 0.25, 0.5], ['up', 0.25, 0.5],
   ]);
-  assert.deepEqual(phases(), []);
+  assert.deepEqual(actions, []);
+  assert.equal($('live-keyboard').hidden, true);
+  ui.api.liveAction = async (_, __, step) => {
+    assert.deepEqual(step, { action: 'back' });
+    return { result: { status: 'succeeded', directInput: true } };
+  };
+  await click({}, { button: 2 });
+  assert.equal($('foreground').textContent, 'Visual mode · H.264');
+  assert.equal($('live-keyboard').hidden, true);
+  ui.state().diagnostic = { controllable: false };
+  await click();
+  assert.deepEqual(touches.slice(5).map(touch => touch.phase), ['down', 'up']);
+  assert.equal($('live-keyboard').hidden, true);
+  preview.markFrame('first', capture('native'));
   assert.equal($('foreground').textContent, 'H.264');
   assert.equal($('live-keyboard').hidden, false);
-  await click();
-  assert.deepEqual(phases(), ['down', 'up']);
+  assert.equal(canvas.tabIndex, 0);
 });
 
 test('Paused visual capture authorizes coordinates only after display and never sends text or a stale selector', async context => {
@@ -283,6 +295,66 @@ test('Device changes, backgrounding and service changes release sessions and dis
   assert.deepEqual(calls.map(item => item.device),
     ['first', '', 'second', '', 'second', '', 'second', '', 'second', '']);
   assert.equal(new Set(calls.map(item => item.streamId)).size, 5);
+});
+
+test('A reconnected phone restores live input once, ignoring a capture from before disconnect', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  const { ui, $, page, preview, render, frame, calls, click, phases } = nativeDesktop(context);
+  const s = ui.state(), status = createStatus(ui);
+  const chat = { id: 'current', revision: 'v1', turns: [{ status: 'failed', reason: 'DEVICE_OFFLINE' }] };
+  s.chat = chat;
+  s.draft = 'Unsent draft';
+  const phone = { ...ui.devices[0], state: 'available' }, other = ui.devices[1];
+  let device = phone;
+  ui.api.devices = async () => ({ devices: [{ ...device }, other] });
+  const pending = Promise.withResolvers();
+  let reads = 0;
+  ui.api.refresh = async () => ++reads === 1 ? pending.promise :
+    { frame: { image: 'moving-video', controls: [], stable: false, visualFallback: true }, unconfirmed: [] };
+  ui.api.start = context.mock.fn();
+  const list = createDevices(ui, { status, ...preview, render() { render(); status.renderNotice(); } });
+  const poll = async changes => {
+    device = { ...phone, ...changes };
+    context.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  list.watch(page);
+  preview.markFrame('first', capture('old'));
+  const previous = preview.refresh();
+  await poll({ available: false, state: 'driver_unavailable', errorCode: 'DEVICE_SESSION_CLOSE_FAILED' });
+  assert.equal($('empty-label').textContent, 'Session cleanup pending');
+  assert.match($('notice').textContent, /Connection diagnostics/);
+  assert.equal($('chat-resume').disabled, true);
+  assert.equal(s.frame, null);
+  assert.equal(calls.at(-1).device, '');
+  await poll({ available: false, state: 'offline', errorCode: 'DEVICE_SESSION_CLOSE_FAILED' });
+  assert.equal($('empty-label').textContent, 'Offline');
+  assert.match($('notice').textContent, /DEVICE_OFFLINE/);
+  await poll({ busy: true });
+  assert.equal(ui.devices[0].busy, true);
+  assert.equal(calls.at(-1).device, 'first');
+  pending.resolve({ frame: capture('stale'), unconfirmed: [{ id: 'stale' }] });
+  await previous;
+  assert.equal(s.frame, null);
+  assert.deepEqual(s.pendingActions, []);
+  assert.equal(reads, 1);
+  await poll({ busy: false });
+  assert.equal(s.frame.image, 'moving-video');
+  assert.deepEqual(s.diagnostic, { controllable: true, visualFallback: true });
+  assert.equal(s.chat, chat);
+  assert.equal(s.draft, 'Unsent draft');
+  assert.equal(ui.api.start.mock.callCount(), 0);
+  await frame(key);
+  await frame({ nativeTouch: true });
+  assert.equal($('chat-resume').disabled, false);
+  chat.turns[0] = { status: 'failed', reason: 'DEVICE_ERROR', historyError: 'DEVICE_SESSION_CLOSE_FAILED' };
+  render();
+  assert.equal($('chat-resume').disabled, false);
+  assert.equal($('notice').hidden, true);
+  await click();
+  assert.deepEqual(phases(), ['down', 'up']);
+  await poll({ busy: false });
+  assert.equal(reads, 2);
 });
 
 test('An interrupted view clears live status and reconnects. Older services keep manual screenshots', async context => {
@@ -622,6 +694,56 @@ test('Visual mode blocks recorded text entry without preventing navigation or re
   preview.markFrame('first', capture('native'));
   assert.equal($('rec-text').disabled, false);
   assert.equal($('rec-add').disabled, false);
+});
+
+test('direct Android fallback records the pre-tap image without delaying input or sending a second gesture', async context => {
+  const { $, ui, canvas, click, frame, touches, drafts } = await recordingDesktop(context);
+  await frame({ nativeTouch: false });
+  const target = Promise.withResolvers(), recognized = [], sent = [];
+  let picture = 1;
+  canvas.toBlob = resolve => resolve(new Blob([Uint8Array.of(picture)]));
+  ui.api.identifySkillTap = (bytes, point) => {
+    recognized.push([new Uint8Array(bytes)[0], point]);
+    return target.promise;
+  };
+  ui.api.liveAction = async (_, __, step) => {
+    picture++;
+    sent.push(step);
+    return { result: { status: 'succeeded', directInput: true, skillStep: { ...step, inApp: 'demo.app' } } };
+  };
+  await click();
+  await click({ clientY: 400 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(recognized, [[1, { x: .25, y: .25 }]]);
+  assert.deepEqual(sent.map(step => step.action), ['tap', 'swipe']);
+  assert.deepEqual(touches, []);
+  const finished = $('rec-finish').onclick();
+  assert.equal(drafts.length, 0);
+  target.resolve({ action: 'tapScreenText', text: 'Search' });
+  await finished;
+  assert.deepEqual(drafts[0].steps, [
+    { action: 'tapScreenText', text: 'Search', inApp: 'demo.app' },
+    { ...sent[1], inApp: 'demo.app' },
+  ]);
+});
+
+test('fallback recognition leaves checked taps and existing selectors alone, and keeps the point on failure', async context => {
+  const { $, ui, canvas, click, frame, drafts } = await recordingDesktop(context);
+  await frame({ nativeTouch: false });
+  const point = { action: 'tap', x: .25, y: .25, inApp: 'demo.app' };
+  const selector = { action: 'tap', id: 'search', inApp: 'demo.app' };
+  const replies = [{ skillStep: point }, { skillStep: selector, directInput: true },
+    { skillStep: point, directInput: true }];
+  let calls = 0;
+  canvas.toBlob = resolve => resolve(new Blob(['frame']));
+  ui.api.identifySkillTap = async () => { calls++; throw Error('SCREEN_TEXT_UNAVAILABLE'); };
+  ui.api.liveAction = async () => ({ result: { status: 'succeeded', ...replies.shift() } });
+  await click();
+  await click();
+  await click();
+  await $('rec-finish').onclick();
+  assert.equal(calls, 1);
+  assert.deepEqual(drafts[0].steps, [point, selector, point]);
 });
 
 test('live skill recording accepts a burst during delayed acknowledgements and recognition, in pointer order', async context => {

@@ -8,6 +8,7 @@ import { guardObservation } from '../../../dist/execution/guards.js';
 import { sameVerifiedVisualWindow, verifiedAndroidVisualView, visualView } from '../../../dist/perception/capture.js';
 import { readScreenText } from '../../../dist/perception/ocr/text.js';
 import { RunCaptures } from '../../../dist/service/runs/capture.js';
+import { localOperation, requestsHome } from '../../../dist/ai/conversation/local.js';
 
 const id = 'android:fixture';
 const images = await Promise.all(['red', 'blue', 'green'].map(background =>
@@ -39,7 +40,115 @@ const device = () => {
     screenshot: assert.fail, perform: assert.fail, back: assert.fail, goHome: assert.fail };
 };
 
-test('a changing Android screenshot cannot authorize or reconcile a gesture or enable live input', async () => {
+test('standalone Home skips OCR and planning on video, verifies the launcher twice and records one step', async () => {
+  const phone = device(), actions = [], reads = [], saved = [];
+  phone.goHome = async () => { actions.push('home'); return 'example.launcher'; };
+  phone.foregroundApp = async () => { reads.push('foreground'); return 'example.launcher'; };
+  const result = await runConversation(phone, id, 'android', [{ user: '返回桌面' }], assert.fail, signal(),
+    async step => saved.push(step), () => {}, () => true, undefined, false, undefined, assert.fail,
+    { intent: { observeOnly: false, readOnly: true, requested: [] } });
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.modelCalls, 0);
+  assert.equal(result.answer, '已返回手机桌面。');
+  assert.deepEqual(actions, ['home']);
+  assert.deepEqual(reads, ['foreground', 'foreground']);
+  assert.deepEqual(saved, [{ action: 'goHome', inApp: 'example.stream' }]);
+});
+
+test('closing foreground WeChat backgrounds only the verified package, even while Channels is playing', async () => {
+  const saved = [], events = [];
+  const phone = device();
+  let reads = 0;
+  phone.snapshot = async () => view(reads++, { app: 'com.tencent.mm', window: '.plugin.finder.ui.FinderHomeAffinityUI' });
+  phone.goHome = async () => { events.push('home'); return 'example.launcher'; };
+  phone.foregroundApp = async () => { events.push('read'); return 'example.launcher'; };
+  phone.listApps = assert.fail;
+  const result = await runConversation(phone, id, 'android', [{ user: '关闭微信' }], assert.fail, signal(),
+    async step => saved.push(step), () => {}, () => true, undefined, false, undefined, assert.fail,
+    { intent: { observeOnly: false, readOnly: true, requested: [] } });
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.answer, '已将微信退到后台，并确认已返回手机桌面。未强制停止应用。');
+  assert.equal(result.modelCalls, 0);
+  assert.deepEqual(events, ['home', 'read', 'read']);
+  assert.deepEqual(saved, [{ action: 'goHome', inApp: 'com.tencent.mm' }]);
+});
+
+test('close app never backgrounds another foreground app or implies termination or a settings change', async () => {
+  const phone = device();
+  phone.listApps = async () => [{ id: 'example.stream', name: '微信' }];
+  const run = () => runConversation(phone, id, 'android', [{ user: '关闭微信' }], assert.fail, signal(),
+    assert.fail, () => {}, () => true);
+  const wrong = await run();
+  assert.equal(wrong.reason, 'APP_NOT_FOREGROUND');
+  assert.match(wrong.answer, /保留当前画面/);
+  let reads = 0;
+  phone.foregroundApp = assert.fail;
+  phone.snapshot = async () => view(reads++, { app: reads === 1 ? 'com.tencent.mm' : 'example.stream' });
+  assert.equal((await run()).reason, 'STALE_OBSERVATION');
+  for (const text of ['关闭微信通知', '关闭应用通知', '关闭微信支付', '退出微信登录', '关闭微信视频号', '关闭蓝牙', '强制停止微信',
+    '彻底关闭微信', '请问能关闭微信吗？', '输入“关闭微信”', '关闭微信，然后打开设置', 'Do not close WeChat'])
+    assert.equal(localOperation(text), undefined, text);
+  for (const text of ['关闭微信', '让微信退到后台', '请把微信退到后台', '关掉微信', 'Close WeChat', 'Minimize WeChat'])
+    assert.equal(localOperation(text)?.kind, 'goHome', text);
+});
+
+test('Home still refuses moved windows, missing provenance, blocked pages and observe-only requests', async () => {
+  for (const [patch, bind, expected] of [
+    [{ windowIdentity: 'different' }, verifiedAndroidVisualView, 'STALE_OBSERVATION'],
+    [{ visualEditorInactive: false }, verifiedAndroidVisualView, 'STALE_OBSERVATION'],
+    [{}, visualView, 'STALE_OBSERVATION'],
+    [{ controls: [{ secret: true }] }, verifiedAndroidVisualView, 'SENSITIVE_OR_BLOCKED_SCREEN'],
+  ]) {
+    const phone = device();
+    let calls = 0;
+    phone.foregroundApp = assert.fail;
+    phone.snapshot = async () => calls++ ? view(1, patch, bind) : view(0);
+    const result = await runConversation(phone, id, 'android', [{ user: 'Go to the home screen.' }], assert.fail,
+      signal(), assert.fail, () => {}, () => true);
+    assert.equal(result.reason, expected);
+  }
+  const blocked = await runConversation({ snapshot: assert.fail, goHome: assert.fail }, id, 'android',
+    [{ user: '返回桌面' }], assert.fail, signal(), assert.fail, () => {}, () => true,
+    undefined, false, undefined, assert.fail, { intent: { observeOnly: true, requested: [] } });
+  assert.equal(blocked.reason, 'ACTION_NOT_AUTHORIZED');
+  for (const text of ['返回桌面吗？', '不要返回桌面', '输入“返回桌面”', '打开微信首页', '返回应用首页', '返回桌面，然后打开设置'])
+    assert.equal(localOperation(text), undefined);
+  assert.equal(requestsHome('请记下“第一步，返回桌面，然后等待”'), false);
+});
+
+test('a compound task can leave a dynamic video with Home but receives no point or Back tools', async () => {
+  const phone = device(), records = [];
+  const launcher = 'example.launcher';
+  const snapshot = phone.snapshot;
+  let home = 0;
+  phone.goHome = async () => { home++; return launcher; };
+  phone.foregroundApp = async () => launcher;
+  phone.snapshot = async () => !home ? snapshot() : {
+    app: launcher, window: 'launcher', width: 200, height: 400, rotation: 0,
+    controls: [{ id: 'settings', labels: ['设置'], role: 'Button', clickable: true, enabled: true, editable: false,
+      secret: false, focused: false, bounds: { x: 0, y: 10, width: 40, height: 40 } }],
+  };
+  const decide = async (messages, tools, _deadline, count) => {
+    count();
+    const obs = JSON.parse(messages.at(-1).content);
+    if (!home) {
+      const offered = tools.map(t => t.function.name);
+      assert.ok(offered.includes('home'));
+      assert.ok(!offered.some(t => ['tap', 'tap_visual', 'swipe', 'back', 'launch_app'].includes(t)));
+    }
+    const [name, args] = home ? ['finish', { evidence: 'foreground', message: '已确认桌面。' }] : ['home', {}];
+    return { role: 'assistant', content: null, tool_calls: [{ id: obs.observationId, type: 'function',
+      function: { name, arguments: chatArguments(name, obs.observationId, args) } }] };
+  };
+  const result = await runConversation(phone, id, 'android', [{ user: '返回桌面，确认当前应用' }], decide, signal(),
+    async step => records.push(step.action), () => {}, () => true, undefined, false, undefined, async () => [],
+    { intent: { observeOnly: false, readOnly: true, requested: [] } });
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(home, 1);
+  assert.deepEqual(records, ['goHome']);
+});
+
+test('a changing Android screenshot grants no gesture receipts and keeps the live channel in visual mode', async () => {
   const stored = [], blockers = [];
   const captures = new RunCaptures({ prepare: assert.fail }, {
     async save(_id, kind, _format, bytes, metadata, publish) {
@@ -48,7 +157,7 @@ test('a changing Android screenshot cannot authorize or reconcile a gesture or e
       assert.equal(metadata.observationId, undefined);
       assert.equal(publish, undefined);
     },
-  }, 60000, assert.fail, (_id, reason) => blockers.push(reason));
+  }, 60000, assert.fail, (deviceId, blocked, visualFallback) => blockers.push({ deviceId, blocked, visualFallback }));
   const run = { row: { deviceId: id, id: 'capture' }, platform: 'android', device: device(), signal: signal(),
     request: { kind: 'capture', input: { includeIcons: true, includeRefs: true, reconcilePendingActions: true } } };
   const { result } = await captures.capture(run);
@@ -57,7 +166,7 @@ test('a changing Android screenshot cannot authorize or reconcile a gesture or e
   assert.equal(result.iconStatus, 'skipped');
   for (const field of ['observationId', 'gestureObservationId', 'backObservationId']) assert.equal(result[field], undefined);
   assert.deepEqual(stored, ['screenshot']);
-  assert.deepEqual(blockers, ['NATIVE_TOUCH_UNAVAILABLE']);
+  assert.deepEqual(blockers, [{ deviceId: id, blocked: undefined, visualFallback: true }]);
   run.device.isLocked = async () => true;
   await assert.rejects(captures.capture(run), /DEVICE_LOCKED/);
   assert.deepEqual(stored, ['screenshot']);

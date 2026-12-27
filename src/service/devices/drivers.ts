@@ -12,16 +12,20 @@ import { agentToolchain, adbPath, androidToolEnvironment, hdcToolchain, list, re
 import type { Platform, Target } from '../../devices/types.js';
 import type { ScreenState } from '../../skills/types.js';
 import { AndroidScreenProbe } from '../../devices/android/screen.js';
+import { androidInputArgs } from '../../devices/android/adapter.js';
 import { AndroidHierarchy } from '../../devices/android/visual.js';
 import { localVideoFrame } from '../../devices/android/raw-screen.js';
 import { HarmonyScreenProbe } from '../../devices/harmony/screen.js';
 import { Harmony } from '../../devices/harmony/driver.js';
 import type { Device } from '../../features/bluetooth/navigation.js';
 import type { Dispatch } from '../../devices/session.js';
-import type { StepDevice, View } from '../../execution/step-model.js';
+import type { CommandStep, StepDevice, View } from '../../execution/step-model.js';
 import type { CommentVideo } from '../../features/video/comment-panel.js';
 import { appiumEndpoint, WebDriver } from '../../devices/appium/webdriver.js';
 import { androidPreview } from './android-preview.js';
+import { androidRecording } from './android-recording.js';
+import { harmonyRecordingFrames, platformRecording } from './platform-recording.js';
+import type { RecordingPacket } from '../recording/types.js';
 import { androidTouchView } from './android-touch.js';
 import { harmonyPreview } from './harmony-preview.js';
 import { iosPreview } from './ios-preview.js';
@@ -36,15 +40,20 @@ export type ServiceDevice = StepDevice & Device & {
   deferHierarchyRetry?(): void;
 };
 export type DriverStatus = { platform: Platform; available: boolean; code?: string };
-export type OwnedDriverSession = { endpoint: string; sessionId: string; ports: number[] };
+export type OwnedDriverSession = { endpoint: string; sessionId: string; ports: number[]; managed?: boolean };
 export type DriverSession = {
   device: ServiceDevice;
   owned?: OwnedDriverSession;
   rebind?(dispatch: Dispatch): ServiceDevice;
-  close(): Promise<void>;
+  close(disconnected?: boolean): Promise<void>;
 };
 
+export type LiveGesture = Extract<CommandStep, { kind: 'back' | 'swipe' | 'longPress' } | { kind: 'tap'; point: unknown }>;
+
 export interface ServiceDrivers {
+  prepareLiveInput?(target: Target, step: LiveGesture, signal: AbortSignal, recording: boolean):
+    Promise<{ view?: View; send(): Promise<void> }>;
+  recordScreen?(target: Target, signal: AbortSignal, audio: boolean): AsyncIterable<RecordingPacket>;
   keepAwake?: typeof keepAwake;
   screenState?(target: ConnectedTarget): Promise<ScreenState | undefined>;
   preview?(target: Target, signal: AbortSignal, stillOnly: boolean, bind?: BindPreviewTouch): AsyncIterable<PreviewFrame>;
@@ -269,17 +278,31 @@ export class NativeServiceDrivers implements ServiceDrivers {
     return (android ? new AndroidScreenProbe(shell) : new HarmonyScreenProbe(shell)).getLockState();
   }
 
+  // Video-only streams and system Back have no pointer socket. Only coordinate
+  // scaling and recording need display metadata. Never wait for a hierarchy.
+  async prepareLiveInput(target: Target, step: LiveGesture, signal: AbortSignal, recording: boolean) {
+    if (target.platform !== 'android') throw Error('LIVE_CONTROL_UNAVAILABLE');
+    const view = step.kind === 'back' && !recording ? undefined : await this.touchView(target, signal, !recording);
+    const args = androidInputArgs(step, view);
+    const env = androidToolEnvironment(this.environment);
+    return { view, async send() {
+      if (await run(adbPath(), ['-s', target.id, 'shell', 'input', ...args], 12000, undefined, env))
+        throw Error('ANDROID_INPUT_UNCONFIRMED');
+    } };
+  }
+
   // Read the foreground context for an opted-in recording in parallel with
   // the finger contact. Never open Appium or take a screenshot for a touch.
-  async touchView(target: Target, signal: AbortSignal): Promise<View> {
+  async touchView(target: Target, signal: AbortSignal, displayOnly = false): Promise<View> {
     signal.throwIfAborted();
     if (target.platform === 'harmony') {
       const phone = new Harmony(target.id, async () => { throw Error('READ_ONLY_PREVIEW'); });
       try { return await phone.snapshot(); } finally { await phone.close(); }
     }
     if (target.platform !== 'android') throw Error('TOUCH_RECORDING_UNAVAILABLE');
-    const windows = await run(adbPath(), ['-s', target.id, 'shell', 'dumpsys', 'window', 'displays'], 1500, signal);
-    return androidTouchView(windows);
+    const windows = await run(adbPath(), ['-s', target.id, 'shell', 'dumpsys', 'window', 'displays'],
+      1500, signal, androidToolEnvironment(this.environment));
+    return androidTouchView(windows, displayOnly);
   }
 
   preview(target: Target, signal: AbortSignal, stillOnly: boolean, bind?: BindPreviewTouch): AsyncIterable<PreviewFrame> {
@@ -287,6 +310,14 @@ export class NativeServiceDrivers implements ServiceDrivers {
     if (target.platform === 'harmony') return harmonyPreview(target, signal, stillOnly, undefined, bind);
     if (target.platform === 'ios' && mac) return iosPreview(target, signal, () => this.startedWda.has(target.id));
     throw Error('LIVE_PREVIEW_UNAVAILABLE');
+  }
+
+  recordScreen(target: Target, signal: AbortSignal, audio: boolean) {
+    if (target.platform === 'android') return androidRecording(target, signal, audio, this.environment);
+    if (audio) throw Error('RECORDING_AUDIO_UNAVAILABLE');
+    if (target.platform === 'ios' && !mac) throw Error('RECORDING_MACOS_REQUIRED');
+    return platformRecording(target, signal, streamSignal => target.platform === 'harmony'
+      ? harmonyRecordingFrames(target, streamSignal) : this.preview(target, streamSignal, false));
   }
 
   async status(platform: Platform): Promise<DriverStatus> {
@@ -404,13 +435,15 @@ export class NativeServiceDrivers implements ServiceDrivers {
         disableAutoLaunch: true,
       });
       if (target.platform === 'ios') this.startedWda.add(target.id);
-      const owned = { endpoint, sessionId: device.sessionId, ports };
+      const owned = { endpoint, sessionId: device.sessionId, ports, managed: this.mode === 'managed' };
       return {
         device,
         owned,
         rebind: (dispatch: Dispatch) => device.withDispatch(dispatch),
-        close: async () => {
-          await WebDriver.closeSession(endpoint, device.sessionId);
+        close: async (disconnected = false) => {
+          // Cleanup may wait on a transport that has physically disappeared.
+          // Keep the ownership record until the exact session is gone.
+          await WebDriver.closeSession(endpoint, device.sessionId, disconnected ? 2_000 : undefined);
           release();
         },
       };
@@ -433,12 +466,20 @@ export class NativeServiceDrivers implements ServiceDrivers {
   }
 
   async recover(owned: OwnedDriverSession) {
-    // A managed watchdog has already stopped its own Appium on IPC EOF.
-    if (this.mode === 'managed' && owned.endpoint !== this.managed?.endpoint) {
-      const alive = await appiumStatus(owned.endpoint).then(() => true, () => false);
-      if (!alive) return;
+    const watchdog = this.managed;
+    const current = watchdog?.endpoint === owned.endpoint &&
+      watchdog.child.exitCode === null && !watchdog.child.signalCode;
+    try {
+      // DELETE of an already removed Appium session returns invalid session
+      // id, which closeSession accepts. Never infer success from a timeout.
+      await WebDriver.closeSession(owned.endpoint, owned.sessionId, 3_000);
+    } catch (error) {
+      // A managed watchdog exits with its host. Old records predate the
+      // managed flag, so only accept a refused connection in managed mode.
+      const managed = owned.managed ?? this.mode === 'managed';
+      if (!managed || current || (error as Error & { cause?: NodeJS.ErrnoException }).cause?.code !== 'ECONNREFUSED')
+        throw error;
     }
-    await WebDriver.closeSession(owned.endpoint, owned.sessionId);
     for (const port of owned.ports) this.reserved.delete(port);
   }
 

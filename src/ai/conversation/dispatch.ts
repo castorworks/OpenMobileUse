@@ -1,4 +1,5 @@
 import { ActionExecutor, AppNotForeground } from '../../execution/executor.js';
+import { guardHome } from './local.js';
 import { appLookup } from '../../skills/application.js';
 import type { inspectFrame } from './perception.js';
 import type { ActionReceipts } from './action-receipts.js';
@@ -106,10 +107,12 @@ export function nativeDispatcher(
     ]);
     const preview = name === 'swipe' && frame && !view.visualMotion ? pixels : undefined;
     let atDispatch = view;
-    const validate = guardObservation(identity, view, step, fresh => {
+    const checkFresh = (fresh: View) => {
       checkTarget(fresh);
       atDispatch = fresh;
-    });
+    };
+    const validate = step.kind === 'goHome' ? guardHome(identity, view, checkFresh) :
+      guardObservation(identity, view, step, checkFresh);
     if (limitedSwipe && single.start) return { outcome: 'SWIPE_LIMIT_REACHED' };
     if (step.kind === 'tap' && target && receipts.waitingForSwitch(view, target.node))
       return { outcome: 'SWITCH_STATE_UNVERIFIED' };

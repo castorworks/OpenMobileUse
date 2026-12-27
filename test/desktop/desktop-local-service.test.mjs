@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
-import { ensureLocalService, restartLocalService } from '../../desktop/main/service/local-service.mjs';
+import { ensureLocalService, reloadLocalBuild, restartLocalService } from '../../desktop/main/service/local-service.mjs';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
 import { publishLocalConnection } from '../../dist/service/local-connection.js';
 import { serviceVersion, serviceVersionWarning } from '../../dist/service/version.js';
@@ -227,6 +227,62 @@ test('settings restart a managed build once, reusing its token and refreshing mo
   assert.deepEqual(result, {
     baseURL: current, token: 'saved', stateDirectory: stateDir, instanceId: differentInstance, capabilities: updated,
   });
+});
+
+test('windowless reload reuses desktop authorization, verifies the new build and keeps encoder settings', async t => {
+  const stateDir = await state(t);
+  const prefs = {
+    ...preferences({ baseURL: outdated, token: 'saved', stateDirectory: stateDir }),
+    config: () => ({ mode: 'local' }),
+  };
+  let peer, busy, wrongBuild, launches = 0;
+  const options = {
+    stateDir, timeoutMs: 2000,
+    serviceEnvironment: async (_secure, { strict }) => {
+      assert.equal(strict, true);
+      return { OMU_FFMPEG_PATH: join(stateDir, 'test-ffmpeg') };
+    },
+    async fetch(url, { headers }) {
+      const original = url.origin === outdated;
+      if (url.pathname === '/healthz') return health(original ? instanceId : differentInstance);
+      assert.equal(headers.Authorization, 'Bearer saved');
+      if (url.pathname === '/api/capabilities') return Response.json({
+        ...serviceVersion, desktopManaged: true,
+        buildId: original || wrongBuild ? 'other' : serviceVersion.buildId,
+      });
+      assert.equal(url.pathname, '/api/local/stop-if-idle');
+      assert.equal(original, true);
+      assert.equal(headers['X-OMU-Instance'], instanceId);
+      if (busy) return new Response(null, { status: 409 });
+      await rm(join(stateDir, 'connection.json'));
+      if (peer) await publish(stateDir, current, differentInstance);
+      return new Response(null, { status: 204 });
+    },
+    spawn(_node, _args, { env }) {
+      launches++;
+      assert.equal(env.OMU_FFMPEG_PATH, join(stateDir, 'test-ffmpeg'));
+      void publish(stateDir, current, differentInstance);
+      return Object.assign(new EventEmitter(), { unref() {} });
+    },
+    execFile: () => assert.fail('reload must not create a new credential'),
+  };
+  await publish(stateDir, outdated);
+  busy = true;
+  await assert.rejects(reloadLocalBuild(prefs, options), /LOCAL_SERVICE_BUSY/);
+  assert.equal(launches, 0);
+  busy = false;
+  assert.deepEqual(await reloadLocalBuild(prefs, options), { status: 'ready', ...serviceVersion });
+  assert.equal(launches, 1);
+  peer = true;
+  await publish(stateDir, outdated);
+  assert.deepEqual(await reloadLocalBuild(prefs, options), { status: 'ready', ...serviceVersion });
+  wrongBuild = true;
+  await publish(stateDir, outdated);
+  await assert.rejects(reloadLocalBuild(prefs, options), /SERVICE_BUILD_MISMATCH/);
+  assert.equal(launches, 1);
+  await assert.rejects(reloadLocalBuild({ config: () => ({ mode: 'custom' }) }, options), /LOCAL_SERVICE_NOT_MANAGED/);
+  await assert.rejects(reloadLocalBuild({ config: () => ({ mode: 'local', storageWarning: 'KEYCHAIN_UNAVAILABLE' }) },
+    options), /KEYCHAIN_UNAVAILABLE/);
 });
 
 test('settings cannot change a manual, newer, unverified or replaced service', async t => {

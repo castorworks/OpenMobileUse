@@ -70,7 +70,7 @@ function parseScreen(raw: unknown, platform: Platform): Screen | undefined {
   return { width, height, rotation, anchors: selectors };
 }
 
-const supported = new Set(['launchApp', 'launch', 'switchApp', 'goHome', 'back', 'dismissKeyboard',
+const supported = new Set(['launchApp', 'launch', 'switchApp', 'goHome', 'recentApps', 'back', 'dismissKeyboard',
   'tap', 'swipe', 'input', 'waitFor', 'check']);
 
 function parseStep(raw: unknown, platform: Platform): ReplayStep {

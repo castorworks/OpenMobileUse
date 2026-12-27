@@ -10,6 +10,11 @@ import type { RouteContext, Handler } from './types.js';
 const terminal = new Set(['succeeded', 'failed', 'cancelled']);
 
 function visibleRun(run: ReturnType<RunService['getRun']>, grant: Grant) {
+  if (run.result && (!hasPermission(grant, 'artifacts:read') || !hasPermission(grant, 'devices:read') ||
+      !hasPermission(grant, 'runs:submit'))) {
+    delete run.result.screenRecording;
+    delete run.result.screenRecordings;
+  }
   // A receipt can contain a local image patch or the field's previous value.
   // Another token for the same subject might have fewer viewing permissions.
   if (run.result?.skillStep && (!hasPermission(grant, 'artifacts:read') || !hasPermission(grant, 'devices:read'))) {

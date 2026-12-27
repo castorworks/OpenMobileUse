@@ -67,8 +67,8 @@ export class WebDriver implements Device, StepDevice {
     return new WebDriver(await AppiumSession.open(platform, id, dispatch, mode, options, capabilities), options.androidHierarchy);
   }
 
-  static closeSession(endpoint: string, sessionId: string) {
-    return AppiumSession.closeSession(endpoint, sessionId);
+  static closeSession(endpoint: string, sessionId: string, timeoutMs?: number) {
+    return AppiumSession.closeSession(endpoint, sessionId, timeoutMs);
   }
 
   withDispatch(dispatch: Dispatch) {
@@ -250,7 +250,7 @@ export class WebDriver implements Device, StepDevice {
   async perform(step: Step, view: View, node?: Control, signal?: AbortSignal, verify?: () => Promise<boolean>) {
     signal?.throwIfAborted();
     if (this.adapter instanceof AndroidAdapter && this.adapter.usingBridge &&
-        (step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step))) {
+        (step.kind === 'recentApps' || step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step))) {
       if (this.bridgeFrame !== view) throw Error('STALE_OBSERVATION');
       this.bridgeFrame = undefined;
       return this.adapter.bridgeGesture(view, step, signal, verify);

@@ -234,6 +234,29 @@ export function createRecorder(ui, { busy, switchMode, preview }) {
       cancel(reason) { finish(undefined, reason || 'LIVE_CONTROL_UNAVAILABLE'); },
     };
   }
+  function freezeTap(owner, canvas) {
+    if (!api.identifySkillTap || !canvas?.toBlob || owner.jobs.size + owner.contacts.size + Number(owner.pending) > 8 ||
+        canvas.width * canvas.height > 4_000_000) return;
+    // toBlob takes a snapshot now, before the next decoder output, and
+    // encodes it asynchronously. A failed snapshot leaves the point intact.
+    return new Promise(resolve => canvas.toBlob(resolve, 'image/png')).catch(() => null);
+  }
+  function recognizeTap(owner, receipt, picture) {
+    const { action, x, y, inApp } = receipt.step;
+    if (!picture || action !== 'tap' || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    const job = (async () => {
+      const blob = await picture;
+      if (!blob || !owner.jobs.has(job) || session !== owner || !owner.receipts.includes(receipt)) return;
+      const target = await api.identifySkillTap(await blob.arrayBuffer(), { x, y });
+      if (target && owner.jobs.has(job) && session === owner && owner.receipts.includes(receipt))
+        receipt.step = { ...target, ...(inApp && { inApp }) };
+    })().catch(() => {}).finally(() => {
+      delete receipt.job;
+      if (owner.jobs.delete(job) && session === owner) draw();
+    });
+    receipt.job = job;
+    owner.jobs.add(job);
+  }
   // Reserve the position at DOWN. Replies and visual recognition can finish
   // out of order, but neither is allowed to append, retry or move a gesture.
   function startNative(id) {
@@ -243,13 +266,7 @@ export function createRecorder(ui, { busy, switchMode, preview }) {
     const settle = track(owner);
     let picture;
     return {
-      freeze(canvas) {
-        if (!api.identifySkillTap || !canvas.toBlob || owner.jobs.size + owner.contacts.size > 8 ||
-            canvas.width * canvas.height > 4_000_000) return;
-        // toBlob takes a snapshot now, before the next decoder output, and
-        // encodes it asynchronously. A failed snapshot leaves the point intact.
-        picture = new Promise(resolve => canvas.toBlob(resolve, 'image/png')).catch(() => null);
-      },
+      freeze(canvas) { picture = freezeTap(owner, canvas); },
       cancel(reason) {
         if (!settle()) return;
         const index = owner.receipts.indexOf(receipt);
@@ -267,36 +284,26 @@ export function createRecorder(ui, { busy, switchMode, preview }) {
         receipt.step = tap && context?.tap ? context.tap :
           { ...step, ...(context && { inApp: context.inApp, screen: context.screen }) };
         receipt.list = context?.list;
-        if (tap && !context?.tap && !result?.recordingError && picture) {
-          const job = (async () => {
-            const blob = await picture;
-            if (!blob || !owner.jobs.has(job) || session !== owner || !owner.receipts.includes(receipt)) return;
-            const target = await api.identifySkillTap(await blob.arrayBuffer(), { x: step.x, y: step.y });
-            if (target && owner.jobs.has(job) && session === owner && owner.receipts.includes(receipt))
-              receipt.step = { ...target, ...(context && { inApp: context.inApp }) };
-          })().catch(() => {}).finally(() => {
-            delete receipt.job;
-            if (owner.jobs.delete(job) && session === owner) draw();
-          });
-          receipt.job = job;
-          owner.jobs.add(job);
-        }
+        if (!context?.tap && !result?.recordingError) recognizeTap(owner, receipt, picture);
         draw();
       },
     };
   }
-  async function capture(id, send) {
+  async function capture(id, send, canvas) {
     if (!recording(id) || session.pending) throw Error('DEVICE_BUSY');
     const owner = session, segment = session.segment;
     owner.pending = true;
     feedback(t('recPending'));
     sync();
     try {
+      const picture = freezeTap(owner, canvas);
       const response = await send(true);
       if (owner !== session) return response;
       const { status, skillStep, skillList, skillLaunch, reason } = response.result;
       if (status === 'succeeded' && skillStep) {
-        owner.receipts.push({ step: skillStep, list: skillList, launch: skillLaunch, segment });
+        const receipt = { step: skillStep, list: skillList, launch: skillLaunch, segment };
+        owner.receipts.push(receipt);
+        if (response.result.directInput) recognizeTap(owner, receipt, picture);
         feedback('');
         draw();
       } else {

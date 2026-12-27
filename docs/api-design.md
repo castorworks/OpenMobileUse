@@ -224,6 +224,48 @@ stateDiagram-v2
 4. **Recovery.** On restart, the service can dispatch unclaimed queued runs whose deadlines remain valid. It marks claimed runs as `failed` with `RUN_INTERRUPTED`. If it finds an unconfirmed action, it uses `ACTION_OUTCOME_UNKNOWN` and retains the record. Agent tasks, chats and single-step actions that were in progress require a new run to continue. The acknowledgment endpoint requires a fresh observation from the same device and records the reviewer and outcome for audit. The caller submits the next run when ready.
 5. **Shutdown.** The service stops accepting submissions, cooperatively cancels started runs, and waits for device sessions to close before shutting down managed Appium and forwarding. It marks sessions still open at the shutdown deadline for recovery. On restart, it cleans up remaining sessions it can verify it owns before accepting new operations for their devices. [Action journal](../src/devices/session.ts)
 
+When an Android read fails and discovery confirms the original connection is gone, the run reports `DEVICE_OFFLINE`. An uncertain write still takes precedence as `ACTION_OUTCOME_UNKNOWN`. The service retries cleanup only for sessions it owns, with the retry interval increasing to 60 seconds. A disconnected device reports `offline`. Once connected, a device still awaiting cleanup reports `driver_unavailable` with `DEVICE_SESSION_CLOSE_FAILED`. Submit `diagnose` to retry immediately. Confirmed cleanup clears the restriction and preserves historical receipts.
+
+### Screen recording
+
+Only record authorized content. The whole display is captured, including notifications and overlays. Keep the player in front and the screen awake in one orientation. Check a short sample first. Content protection can produce black video or silent audio even in a valid MP4.
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /api/recordings` | Start on the current screen with an `Idempotency-Key` and a body such as `{"deviceId":"<uuid>","mode":"live","durationSeconds":7200,"segmentSeconds":600,"reconnectAttempts":3}`. Identical retries return the same ID. |
+| `GET /api/recordings?deviceId=<uuid>` | List up to 100 accessible recordings, newest first. |
+| `GET /api/recordings/{id}` | Read `status`, `stopReason`, available files and any failure `reason`. |
+| `POST /api/recordings/{id}/stop` | Stop early. Repeated calls return the terminal record. |
+| `GET /api/recordings/{id}/file` | Stream a completed single MP4. For multiple files use `?part=1`, then each subsequent index in `parts`. Expired files return `410`. |
+
+To navigate first, set `input.screenRecording` on `chat` or `agent` to the same options without `deviceId`. The service starts capture once after the last successful round. Use `result.screenRecording.id` to follow it separately. A successful run confirms startup. The recording can continue after the CLI and Desktop exit. The duration limit of 1–14,400 seconds covers the entire recording, including transitions and reconnection delays.
+
+For a single request through local saving, use the CLI with a new output path.
+
+```text
+omu task --device <uuid> --message "打开微信视频号，静音录制第一条视频，自动裁剪并保存" --output <new.mp4> --json
+```
+
+The CLI submits a `chat` run to `POST /api/runs`, waits for the recording to complete and downloads the file. The local Android route checks the WeChat screen, Discover entry and Recommended tab before recording the first video. It requires a signed-in Simplified Chinese WeChat session. The token also needs `conversations:write`. Omitting `--output` saves to `~/Videos/OpenMobileUse/` on Windows or `~/Movies/OpenMobileUse/` on macOS, on the CLI host.
+
+With structured options, set `{"mode":"video","durationSeconds":1800,"audio":false,"autoCrop":true}` for a silent, automatically cropped video. Only video mode supports `autoCrop` (CLI `--record-mode video --auto-crop`). During `processing`, keep polling the recording. On completion, `parts[].crop` reports output `width` and `height` in pixels and the retained source interval `startMs` to `endMs`. The service needs FFmpeg with `libx264` on its `PATH` or an absolute `OMU_FFMPEG_PATH`. To apply a new build on an idle desktop-managed host, run `npm --prefix desktop start -- --reload-build` as described in [Desktop](desktop.md#reload-the-local-service-from-source).
+
+| Mode | Options and stop conditions |
+| --- | --- |
+| `timed` (default) | Runs until the deadline or manual stop, even after playback ends. Optional `segmentSeconds` (10–3600) splits at the next video key frame. |
+| `video` | Saves each video separately. `count` is 1–20, default 1. `fromStart` defaults to true and may seek or replay. Set it to false to start at the current position. The service checks playback time, loops or end markers and verifies a distinct item before recording the next one. Chat in `observe` mode requires `fromStart: false` and `count: 1`. |
+| `live` | Checks the live status and repeated end markers. `segmentSeconds` defaults to 600 (10–3600). `reconnectAttempts` defaults to 3 (0–5). On a dropped connection, resumption requires matching app and stream identity. Check `reconnects` for possible gaps. |
+
+Direct chat examples include “record the screen for 30 seconds”, “record the next 3 videos” and “record the current live stream until it ends”. Use “screen recording status”, “list screen recordings” or “stop screen recording” to manage them. These commands work without a model. Video commands without a duration allow 30 minutes per requested item, capped at four hours for the batch. Live commands without a duration allow four hours. Available controls and local text recognition vary by player. A batch follows the current feed. Set `sameAuthor: true` to require a matching native author label for each item. An absent or different label stops the batch. Check account identity and publication order separately.
+
+Check `completedVideos` against the requested count and `stopReason` for `videoEnded`, `liveEnded`, `manual` or `duration`. If a monitored recording reaches its limit without a confirmed end, it fails with `RECORDING_END_UNVERIFIED`. Download published parts through each `parts[].downloadUrl` even while recording or after a failure. A restart interrupts active recordings and removes unfinished files. Published files retain their individual sizes and durations and expire per `screenshotRetentionMs` (24 hours by default).
+
+Android uses bundled scrcpy on Windows or macOS. The API requests device audio by default on Android, redirecting it from the phone speaker. This requires Android 11+. Set `audio: false` on older devices. HarmonyOS and iPhone support video only and default to silent recording. HarmonyOS prefers HOScrcpy H.264 and can fall back to HDC screenshots. An iPhone needs WebDriverAgent on a macOS host. Image streams require FFmpeg with `libx264` in the service's `PATH` or at the absolute path in `OMU_FFMPEG_PATH`.
+
+On some Android devices, WeChat Channels exposes only a countdown and no native playback controls. In the portrait recommendation feed the service can verify the progress bar and caption across several frames. Seeking requires a moving indicator, matching caption and stable bar geometry. A countdown, a still frame or a single reset to zero cannot establish completion. Screen recordings may include the seek gesture and a short replay while the service verifies the loop.
+
+All endpoints require `devices:read`, `runs:submit`, `runs:read` and `artifacts:read` for the device. Only the owner and administrators can access the recordings. One capture can be active per device. Monitored recordings and all iPhone captures hold the device session. See the [CLI examples](cli.md#screen-recording-mp4).
+
 ### Events and live previews
 
 The device preview requires `devices:read`, `runs:submit`, `runs:read` and `artifacts:read` for the selected device. The service checks the live grant and device route while streaming. A non-admin viewer cannot watch another subject's active run. Each device accepts up to four viewers. Additional viewers use independent images so that one phone only needs one video encoder.
@@ -240,13 +282,15 @@ The clipboard and keyboard endpoints create no runs or recordings. During a [ski
 
 Native input gives a human operator direct control of the screen. Grant this permission only to trusted operators. The service checks authorization, the stream and device lock, outstanding reviews and known blocked states. This path skips per-event control-tree capture. Each contact takes one lock and expires after 30 seconds. Disconnecting ends the contact. A successful response means the transport accepted an event. Check the picture for the result and never retry uncertain input automatically. Optionally include `conversationId` and the current `conversationETag` on `down` with `conversations:write`. The release response reports the recording revision or a recording error.
 
-For the checked fallback or system Back, send a separate `step` run using the same device and token. Set `input.livePreview` to `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}` using the displayed frame’s sequence number and decoded dimensions. Count picture records starting at one. Use normalized coordinates, omit `observationId`, keep `preview` off and use `onBusy: "reject"`. A focused text input can be sent separately using the current native editor.
+When native touch is unavailable or for system Back, send a separate `step` run using the same device and token. Set `input.livePreview` to `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}` using the displayed frame’s sequence number and decoded dimensions. Count picture records starting at one. Use normalized coordinates, omit `observationId`, keep `preview` off and use `onBusy: "reject"`. A focused text input can be sent separately using the current native editor.
 
 To include a manual `step` run in a demonstration, set `input.recordSkill` to `true`. Omit conversation fields and use `onBusy: "reject"`. This also enables long presses on the live preview. In addition to run submission, the token needs the preview permissions `devices:read`, `runs:read` and `artifacts:read`.
 
 On success, read `result.skillStep` from `GET /api/runs/{id}` within 60 seconds. The optional `skillLaunch` suggests a direct launch, and `skillList` identifies actions on the same list. Use these cues when summarizing a demonstration for learning. These transient fields expire on restart. Normal status, idempotency and explicitly requested captures retain their usual lifetimes. If the receipt is missing, check the phone before any further action.
 
-Before taking input, the service verifies the stream, frame freshness and device route. The last frame on a static screen stays valid until superseded. Under the device lock, the service checks screen geometry, lock state and the current target. A stale gesture is dropped. After a capture or live gesture the service can reuse the Appium connection for up to 45 seconds of inactivity on the same stream. Each action acquires its own lock and permissions. Confirmed steps use the existing recording format.
+On Android streams opened with `X-OMU-Touch: 1` and `devices:control`, the built-in driver can dispatch live gestures and system Back directly over ADB, including on `images=true` streams. It scales coordinates to the phone’s primary display and skips control-tree and screenshot comparisons. A receipt with `result.directInput: true` confirms dispatch. Check the phone for the outcome. Visual mode still disables direct keyboard and clipboard transfers.
+
+The service verifies the stream, device route and permissions and acquires the device lock for each action. Without direct control, it also checks frame freshness, screen geometry, lock state and the current target. The last frame on a static screen stays valid until superseded. Captures and gestures using Appium can reuse the connection for up to 45 seconds of inactivity on the same stream. Confirmed steps use the existing recording format.
 
 Each run has a persistent, increasing event sequence. Event types include `run.status`, `run.progress`, `step.result`, `message.completed`, and `artifact.available`. States and their associated events commit together. The SSE event `id` is its sequence number, and the run details return `lastEventId`. Clients can resume from that cursor and deduplicate by sequence number.
 

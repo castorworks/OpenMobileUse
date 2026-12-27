@@ -81,7 +81,7 @@ export class RunCaptures {
     private readonly artifacts: ArtifactStore,
     private readonly observationTtlMs: number,
     private readonly reconcile: (run: LiveRun, evidence: string, observedAt: number) => void,
-    private readonly screen?: (deviceId: string, blocked?: string) => void,
+    private readonly screen?: (deviceId: string, blocked?: string, visualFallback?: boolean) => void,
   ) {}
 
   requireForStep(id: string, deviceId: string, step: CommandStep) {
@@ -139,7 +139,7 @@ export class RunCaptures {
       }
     }
     signal.throwIfAborted();
-    this.screen?.(row.deviceId, blockedReason ?? (view.visualFallback ? 'NATIVE_TOUCH_UNAVAILABLE' : undefined));
+    this.screen?.(row.deviceId, blockedReason, !!view.visualFallback);
     const stable = !metadata.controlsChangedDuringCapture;
     const detection = request.input.includeIcons === true
       ? blockedReason || !stable ? { iconStatus: 'skipped', icons: [] } : await scanIcons(image, signal)

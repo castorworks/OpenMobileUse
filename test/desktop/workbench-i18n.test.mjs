@@ -43,6 +43,11 @@ test('The workbench translates its markup, accessible labels and messages when t
     assert.match(describe('NO_PROGRESS'), /\(NO_PROGRESS\)$/);
     for (const code of ['GUIDE_NOT_FOUND', 'GUIDE_UNAVAILABLE', 'GUIDE_PLATFORM_MISMATCH', 'GUIDE_VERSION_MISMATCH'])
       assert.match(describe(code), language === 'en' ? /skill/i : /技能/);
+    for (const code of ['APPIUM_UNREACHABLE', 'DEVICE_SESSION_CLOSE_FAILED'])
+      assert.match(describe(code), language === 'en' ? /Connection diagnostics/ : /连接诊断/);
+    assert.match(describe('APPIUM_SESSION_UNAVAILABLE'), language === 'en' ? /session ended/ : /会话已结束/);
+    assert.match(describe('DEVICE_OFFLINE'), language === 'en' ? /offline/ : /已离线/);
+    assert.match(describe('DEVICE_UNAVAILABLE'), language === 'en' ? /Rescan devices/ : /重新扫描设备/);
     for (const code of ['GUIDE_TOO_LARGE', 'GUIDE_INVALID_RESPONSE', 'MODEL_NETWORK_ERROR', 'MODEL_HTTP_429', 'CONTEXT_BUDGET'])
       assert.match(describe(code), language === 'en' ? /[a-z]/ : /\p{Script=Han}/u);
     assert.equal(draft.textContent, '原始内容 / Original content');

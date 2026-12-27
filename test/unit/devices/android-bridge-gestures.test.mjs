@@ -11,7 +11,7 @@ const app = 'example.feed', identity = 'android:fixture';
 const tap = { kind: 'tap', point: { x: .5, y: .25 } };
 const swipe = { kind: 'swipe', from: { x: .5, y: .8 }, to: { x: .5, y: .2 }, duration: 405 };
 
-async function setup(t) {
+async function openPhone(t) {
   const frame = await sharp({ create: { width: 321, height: 641, channels: 3, background: 'white' } })
     .composite([{ top: 100, left: 40, input: { create: { width: 20, height: 40, channels: 3, background: 'blue' } } }])
     .png().toBuffer();
@@ -31,13 +31,15 @@ async function setup(t) {
       case 'source':
         if (state.recovered) return reply('<node package="' + app + '" class="Button" text="Ready" bounds="[1,2][30,40]"/>');
         state.now += 20_000;
+        state.onTimeout?.();
         throw new DOMException('source stalled', 'TimeoutError');
       case 'actions': return reply(null);
       default: assert.fail('unexpected WebDriver call ' + cmd);
     }
   });
   t.mock.method(AndroidAdapter.prototype, 'shell', async args => {
-    const title = 'Window{' + state.owner + ' ' + state.user + ' ' + app + '/' + state.activity + '}';
+    const current = state.packageName ?? app;
+    const title = 'Window{' + state.owner + ' ' + state.user + ' ' + current + '/' + state.activity + '}';
     if (args[0] === 'input') {
       state.writes.push(args);
       if (state.lost) throw Error('lost response');
@@ -53,7 +55,7 @@ async function setup(t) {
         return 'Display: mDisplayId=0\n mCurrentFocus=' + title + '\n DisplayFrames w=321 h=641 r=0';
       case 'dumpsys activity activities':
         if (state.transitioning) return '';
-        return 'mResumedActivity: ActivityRecord{abcd ' + state.user + ' ' + app + '/' + state.activity + ' t22}';
+        return 'mResumedActivity: ActivityRecord{abcd ' + state.user + ' ' + current + '/' + state.activity + ' t22}';
       default: assert.fail(args.join(' '));
     }
   });
@@ -65,11 +67,66 @@ async function setup(t) {
     state.journal.push({ kind, verify });
     await perform();
   }, 'foreground', { androidHierarchy: hierarchy });
+  return { phone, state };
+}
+
+async function setup(t) {
+  const { phone, state } = await openPhone(t);
   const first = await phone.snapshot();
   assert.ok(first.visualFallback);
   state.calls.length = 0;
   return { phone, state, first };
 }
+
+test('a splash activity replaced during a stalled source is observed on the settled window without another Appium read', async t => {
+  const { phone, state } = await openPhone(t);
+  state.onTimeout = () => { state.activity = '.Feed'; state.owner = 'dc'; };
+  let reports = 0;
+  state.onCheck = () => { state.transitioning = ++reports === 1; };
+  const view = await phone.snapshot();
+  assert.equal(view.window, '.Feed');
+  assert.equal(view.windowIdentity, 'Window{dc u0 example.feed/.Feed}');
+  assert.ok(view.visualFallback);
+  assert.equal(state.calls.at(-1), 'source');
+  assert.equal(state.calls.filter(c => c === 'source').length, 1);
+  state.calls.length = 0;
+  const fresh = await phone.snapshot();
+  guardObservation(identity, view, tap)(fresh);
+  assert.deepEqual(state.calls, []);
+  assert.deepEqual(state.journal, []);
+});
+
+for (const [name, change, reason] of [
+  ['another app', { packageName: 'other.app' }, /STALE_OBSERVATION/],
+  ['a secure activity', { flags: 'SECURE' }, /SENSITIVE_OR_BLOCKED_SCREEN/],
+  ['a locked phone', { power: 'Asleep' }, /DEVICE_LOCKED/],
+  ['a focused editor', { keyboard: 'mInputShown=true\nmInputEditorInfo:\n  inputType=0x1\n  packageName=example.feed' }, /STALE_OBSERVATION/],
+]) test('a source timeout cannot follow the launch into ' + name, async t => {
+  const { phone, state } = await openPhone(t);
+  state.onTimeout = () => Object.assign(state, { activity: '.Feed' }, change);
+  let images = 0;
+  state.onFrame = () => { images++; };
+  await assert.rejects(phone.snapshot(), reason);
+  assert.equal(images, 0);
+  assert.deepEqual(state.journal, []);
+});
+
+test('a change during the replacement capture still invalidates that frame', async t => {
+  const { phone, state } = await openPhone(t);
+  state.onTimeout = () => { state.activity = '.Feed'; };
+  state.onFrame = () => { state.owner = 'cd'; };
+  await assert.rejects(phone.snapshot(), /STALE_OBSERVATION/);
+  assert.deepEqual(state.journal, []);
+});
+
+test('losing the device during a replacement capture does not retry through the blocked Appium session', async t => {
+  const { phone, state } = await openPhone(t);
+  state.onTimeout = () => { state.activity = '.Feed'; };
+  state.onFrame = () => { throw Error('DEVICE_OFFLINE'); };
+  await assert.rejects(phone.snapshot(), /DEVICE_OFFLINE/);
+  assert.equal(state.calls.at(-1), 'source');
+  assert.deepEqual(state.journal, []);
+});
 
 test('bridge gestures use the guarded executor, one dispatch and the verified display coordinates', async t => {
   const { phone, state, first } = await setup(t);
@@ -121,6 +178,28 @@ test('a source timeout on an unchanged activity avoids repeatedly stalling the s
   state.now += 35_000;
   assert.equal((await phone.snapshot()).controls[0].labels[0], 'Ready');
   assert.ok(state.calls.includes('source'));
+});
+
+test('recent apps uses one guarded system key behind a stalled Appium source and never reuses or retries the frame', async t => {
+  const { phone, state, first } = await setup(t);
+  const recent = { kind: 'recentApps' };
+  state.flags = 'SECURE';
+  await assert.rejects(phone.perform(recent, first), /SENSITIVE_OR_BLOCKED_SCREEN/);
+  assert.deepEqual(state.journal, []);
+  state.flags = 'HARDWARE_ACCELERATED';
+  await assert.rejects(phone.perform(recent, first), /STALE_OBSERVATION/);
+  const result = await executeStep(phone, identity, recent);
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.foregroundVerified, undefined);
+  state.lost = true;
+  const fresh = await phone.snapshot();
+  await assert.rejects(phone.perform(recent, fresh), /lost response/);
+  await assert.rejects(phone.perform(recent, fresh), /STALE_OBSERVATION/);
+  assert.deepEqual(state.journal.map(j => j.kind), ['recentApps', 'recentApps']);
+  assert.deepEqual(state.writes, [
+    ['input', 'keyevent', 'KEYCODE_APP_SWITCH'], ['input', 'keyevent', 'KEYCODE_APP_SWITCH'],
+  ]);
+  assert.deepEqual(state.calls, []);
 });
 
 test('pre-dispatch changes to the bridge, lock, editor or secure bit stop even a previously verified tap', async t => {

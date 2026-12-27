@@ -20,6 +20,7 @@ Run `omu serve` on the host connected to your phone. The service manages devices
 | Standalone service and CLI | Supported | Supported for HarmonyOS and Android |
 | Physical HarmonyOS devices | Requires HDC from DevEco Studio | Requires HDC from DevEco Studio |
 | Physical Android devices | Requires the Android SDK and Java | Requires the Android SDK and Java |
+| [Timed, short video and live recording (MP4)](docs/cli.md#screen-recording-mp4) | Android, HarmonyOS and iPhone | Android and HarmonyOS |
 | Android emulator | The workbench can create and start an API 35 emulator | Start it from Device Manager in Android Studio |
 | Physical iPhones | Requires Xcode and developer signing | Unavailable |
 | Local screen text recognition | Apple Vision or Tesseract | Tesseract |

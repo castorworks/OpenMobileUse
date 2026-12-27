@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { bluetoothTask } from '../../ai/agent/agent.js';
 import { continuationReply, continuing } from '../../ai/conversation/continuation.js';
-import { isRetiredInvocation, localOperation } from '../../ai/conversation/local.js';
+import { isRetiredInvocation, localOperation, permitsLocal } from '../../ai/conversation/local.js';
 import { compileStep } from '../../execution/steps.js';
 import { object } from '../../shared/validation.js';
 import { parseTask } from '../../automation/tasks/task.js';
@@ -15,6 +15,8 @@ import { servicePlatforms } from '../devices/drivers.js';
 import type { DeviceRegistry } from '../devices/registry.js';
 import type { LiveControls } from '../devices/live-controls.js';
 import { chatConstraints } from './chat-options.js';
+import { directRecording, recordingCommand, recordingManagement, resolveRecordingOptions } from '../recording/commands.js';
+import { recordingSettings } from '../recording/options.js';
 import { requireObservation, resolveControlRef } from './capture.js';
 import type { Job, ModelProfile, RunLimits, RunRequest, RunResources, ServicePrincipal } from './contracts.js';
 
@@ -84,6 +86,8 @@ interface SubmissionOptions {
   checkAuthorization(principal: ServicePrincipal, request: RunRequest): void;
   hasPending(deviceId: string): boolean;
   touching(deviceId: string): boolean;
+  recording(deviceId: string): boolean;
+  recordingLease(deviceId: string): boolean;
   accepting(): boolean;
   schedule(): void;
 }
@@ -117,7 +121,8 @@ export class RunSubmission {
     return store.summary(store.runRow(String(existing.runId)));
   }
 
-  private async prepare(request: RunRequest, principal: ServicePrincipal, platform: Platform): Promise<Job> {
+  private async prepare(request: RunRequest, principal: ServicePrincipal, platform: Platform,
+    command?: Job['recordingCommand']): Promise<Job> {
     const { data, resources, profiles } = this.options;
     const { input, kind } = request;
     if (!kinds.includes(kind)) throw new ServiceError(422, 'INVALID_REQUEST');
@@ -140,7 +145,7 @@ export class RunSubmission {
       let step: CommandStep;
       try {
         const compiled = await compileStep(input.step, platform);
-        if (compiled.observation || compiled.step.kind === 'recentApps') throw Error('INVALID_STEP');
+        if (compiled.observation) throw Error('INVALID_STEP');
         step = compiled.step;
         const gesture = step.kind === 'swipe' || (step.kind === 'tap' && 'point' in step) ||
           (input.recordSkill === true && step.kind === 'longPress');
@@ -170,8 +175,12 @@ export class RunSubmission {
       if (typeof input.message !== 'string' || !input.message.trim() || input.message.length > 2000)
         throw new ServiceError(422, 'INVALID_MESSAGE');
       if (isRetiredInvocation(input.message)) throw new ServiceError(422, 'UNSUPPORTED_COMMAND');
+      if (directRecording(command)) {
+        if (input.guideRef) throw new ServiceError(422, 'INVALID_GUIDE_REQUEST');
+        return { recordingCommand: command };
+      }
       const direct = localOperation(input.message);
-      if (direct && constraints?.mode && constraints.mode !== 'operate')
+      if (direct && !permitsLocal(direct, constraints?.mode))
         throw new ServiceError(422, 'ACTION_NOT_AUTHORIZED');
       if (input.guideRef !== undefined) {
         // Keep just the reference in the job. Reopen it with current grants after queueing.
@@ -187,7 +196,7 @@ export class RunSubmission {
     const profile = requireProfile(profiles, typeof input.modelProfile === 'string' ? input.modelProfile : undefined);
     const locator = input.useImages === true ? imageLocator(profiles, profile) : undefined;
     const models = { modelProfile: profile.id, locatorProfile: locator?.id };
-    if (kind === 'chat') return models;
+    if (kind === 'chat') return { ...models, recordingCommand: command };
     if (typeof input.taskId === 'string') {
       this.getTask(input.taskId);
       if (input.useImages === true) throw new ServiceError(422, 'TASK_HAS_NO_VISUAL_ACTIONS');
@@ -210,6 +219,14 @@ export class RunSubmission {
     const checksum = digest(request);
     const replay = this.existingRequest(principal, idempotencyKey, checksum);
     if (replay) return replay;
+    const command = request.kind === 'chat' && typeof request.input.message === 'string'
+      ? recordingCommand(request.input.message) : undefined;
+    if (command?.action === 'start' && command.route && devices.deviceRow(request.deviceId).platform !== 'android')
+      delete command.route;
+    if (request.kind === 'chat' && command) {
+      const screenRecording = resolveRecordingOptions(command, request.input.screenRecording);
+      if (screenRecording) request = { ...request, input: { ...request.input, screenRecording } };
+    }
     // Hash the caller's request first so retries still work after observation expiry.
     if (request.kind === 'step' && object(request.input.step) && request.input.step.ref !== undefined) {
       const step = resolveControlRef(data.db, request.deviceId, request.input.observationId, request.input.step);
@@ -217,13 +234,22 @@ export class RunSubmission {
     }
     const { deviceId, kind, input } = request;
     const device = devices.getDevice(deviceId);
-    if (kind !== 'diagnose' && device.state !== 'available')
+    if (input.screenRecording !== undefined) {
+      if (request.kind !== 'agent' && request.kind !== 'chat') throw new ServiceError(422, 'INVALID_RECORDING_OPTIONS');
+      const settings = recordingSettings(request.input.screenRecording!, device.platform);
+      if (request.kind === 'chat' && request.input.constraints?.mode === 'observe' &&
+          (settings.fromStart || (settings.count ?? 1) > 1 || (command?.action === 'start' && command.route)))
+        throw new ServiceError(422, 'ACTION_NOT_AUTHORIZED');
+    }
+    // ADB screen recording works even when an external Appium server is down.
+    if (kind !== 'diagnose' && !recordingManagement(command) && device.state !== 'available' &&
+        !(directRecording(command) && device.state === 'driver_unavailable' && devices.transport(deviceId).available))
       throw new ServiceError(409, device.errorCode ?? connectionError(devices.transport(deviceId)));
-    if (!['capture', 'diagnose'].includes(kind) && device.needsReview)
+    if (!recordingManagement(command) && !['capture', 'diagnose'].includes(kind) && device.needsReview)
       throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
     if (request.timeoutMs && request.timeoutMs > limits.maximumTimeoutMs)
       throw new ServiceError(422, 'RUN_TIMEOUT_LIMIT');
-    const job = await this.prepare(request, principal, device.platform);
+    const job = await this.prepare(request, principal, device.platform, command);
     // The HTTP contract validates the shape. The service repeats the checks that can change during prepare.
     const { run: accepted, created } = data.transaction(() => this.enqueue(request, principal, job, idempotencyKey, checksum));
     if (created && (kind === 'replay' || (kind === 'step' && input.recordSkill === true)))
@@ -260,6 +286,7 @@ export class RunSubmission {
         deviceId: row.deviceId, kind: 'chat', preview: request.preview, timeoutMs: request.timeoutMs, onBusy: 'reject',
         input: { message: /\p{Script=Han}/u.test(state.request) ? '继续' : 'Continue', conversationId, conversationETag,
           modelProfile: job.modelProfile, useImages: request.input.useImages, record: request.input.record,
+          screenRecording: request.input.screenRecording,
           constraints: chatConstraints(request.input.constraints, state.constraints),
           maxModelCalls: remainingCalls, maxContinuations: remaining - 1 },
       };
@@ -284,6 +311,9 @@ export class RunSubmission {
     const prior = this.existingRequest(principal, idempotencyKey, checksum);
     if (prior) return { run: prior, created: false };
     if (!accepting()) throw new ServiceError(503, 'SERVICE_UNAVAILABLE');
+    if (input.screenRecording && this.options.recording(deviceId)) throw new ServiceError(409, 'RECORDING_BUSY');
+    if (this.options.recordingLease(deviceId) && !directRecording(job.recordingCommand))
+      throw new ServiceError(409, 'RECORDING_BUSY');
     if (this.options.touching(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
     if (input.livePreview !== undefined) {
       if (kind !== 'step') throw new ServiceError(422, 'INVALID_STEP');
@@ -295,7 +325,13 @@ export class RunSubmission {
     if (request.onBusy !== 'queue' && count > 0) throw new ServiceError(409, 'DEVICE_BUSY');
     if (request.onBusy === 'queue' && count > limits.queuePerDevice)
       throw new ServiceError(429, 'DEVICE_QUEUE_FULL');
-    if (!['capture', 'diagnose'].includes(kind) && hasPending(deviceId))
+    // A queued request cannot invalidate the earlier task's reservation
+    // between navigation and acquisition of the playback lease.
+    if (count > 0 && data.db.prepare(
+      `SELECT 1 FROM service_runs WHERE deviceId=? AND status IN ${active}
+        AND json_extract(request,'$.input.screenRecording') IS NOT NULL LIMIT 1`
+    ).get(deviceId)) throw new ServiceError(409, 'RECORDING_BUSY');
+    if (!recordingManagement(job.recordingCommand) && !['capture', 'diagnose'].includes(kind) && hasPending(deviceId))
       throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');
     const id = randomUUID();
     const message = kind === 'chat' ? String(input.message) : undefined;
@@ -309,7 +345,7 @@ export class RunSubmission {
         if (!previous || !localOperation(previous.request))
           throw new ServiceError(422, 'MODEL_PROFILE_UNAVAILABLE');
       }
-      if ((kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)
+      if (!directRecording(job.recordingCommand) && (kind === 'step' || input.record !== false) && job.conversation.remainingSteps === 0)
         throw new ServiceError(422, 'RECORDING_FULL');
     }
     const queued = request.onBusy === 'queue';

@@ -8,6 +8,7 @@ import type { RunData, RunRow, TerminalStatus } from '../../storage/run-store.js
 import type { RunRequest } from '../../shared/runs.js';
 export type { RunRequest };
 import type { NativeDriverOptions, ServiceDevice, ServiceDrivers } from '../devices/drivers.js';
+import type { RecordingCommand } from '../recording/commands.js';
 
 export type ServicePrincipal = { subject: string; tokenId?: string };
 export type GuideRef = Pick<ConversationGuide, 'id' | 'version'>;
@@ -42,6 +43,7 @@ export interface RunServiceOptions {
   profiles?: ModelProfile[];
   resources?: RunResources;
   authorized?(principal: ServicePrincipal, request: RunRequest): boolean | void;
+  authorizeRecording?(principal: ServicePrincipal, deviceId: string): void;
   limits?: Partial<{
     requestBytes: number; queuePerDevice: number; observationTtlMs: number;
     maximumTimeoutMs: number; defaultTimeoutMs: number;
@@ -54,6 +56,7 @@ export type RunLimits = Required<NonNullable<RunServiceOptions['limits']>>;
 // Persist the serializable plan only. A fresh driver and signal are supplied
 // after the scheduler claims a queued job and acquires all transport locks.
 export type Job = {
+  recordingCommand?: RecordingCommand;
   task?: unknown;
   modelProfile?: string;
   locatorProfile?: string;

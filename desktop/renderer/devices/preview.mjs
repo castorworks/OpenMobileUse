@@ -12,7 +12,7 @@ export function createPreview(ui, { renderFrame, render, status }) {
     const device = ui.devices.find(item => item.id === id);
     if (device) device.screenState = undefined;
     s.frame = frame;
-    if (frame?.blockedReason || frame?.observationId || frame?.gestureObservationId ||
+    if (frame?.blockedReason || frame?.visualFallback || frame?.observationId || frame?.gestureObservationId ||
         frame?.backObservationId || frame?.screenState?.lock === 'unlocked') {
       s.blockedReason = frame.blockedReason;
       s.diagnostic = { controllable: !s.blockedReason, visualFallback: frame.visualFallback === true };
@@ -94,11 +94,15 @@ export function createPreview(ui, { renderFrame, render, status }) {
   };
 
   async function refreshFrame(id) {
+    const s = state(id), version = s.connectionVersion;
+    const current = () => ui.states.get(id) === s && s.connectionVersion === version;
     try {
       const result = await api.refresh(id);
+      if (!current()) return;
       showRefresh(id, result);
       return result.frame;
     } catch (error) {
+      if (!current()) return;
       markFrame(id, null);
       // A moving image invalidates the preview without failing device diagnostics.
       if (error.message !== 'STALE_OBSERVATION') state(id).diagnostic = { controllable: false };
@@ -111,6 +115,7 @@ export function createPreview(ui, { renderFrame, render, status }) {
       const review = s.reviewAfterRun;
       s.reviewAfterRun = false;
       const frame = await refreshFrame(id);
+      if (!frame) return;
       if (review === 'review' && !s.notice && !s.pendingActions.length)
         message(id, () => t('outcomeRefreshed'), 'warning');
       else if (review === 'manual' && !s.notice && !s.pendingActions.length && !s.blockedReason &&

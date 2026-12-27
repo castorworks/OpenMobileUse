@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { once } from 'node:events';
 import { stat } from 'node:fs/promises';
-import { createConnection } from 'node:net';
+import { createConnection, type Socket } from 'node:net';
 import { basename, isAbsolute, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -17,18 +17,18 @@ const system = { exec: promisify(execFile), spawn };
 const maxPng = 16 * 1024 * 1024;
 type Server = { file: string; version: string };
 
-function findServer(): Server | undefined {
-  const file = process.env.OMU_SCRCPY_SERVER;
+export function findScrcpyServer(env: NodeJS.ProcessEnv = process.env): Server | undefined {
+  const file = env.OMU_SCRCPY_SERVER;
   if (!file) return { file: join(distRoot, 'scrcpy', 'scrcpy-server-v5.1'), version: '5.1' };
-  const version = process.env.OMU_SCRCPY_SERVER_VERSION ||
+  const version = env.OMU_SCRCPY_SERVER_VERSION ||
     /^scrcpy-server-v?([\d.]+?)(?:\.jar)?$/.exec(basename(file))?.[1];
   if (isAbsolute(file) && version && /^[2-5]\.\d{1,3}(?:\.\d{1,3})?$/.test(version)) return { file, version };
 }
 
-function bridge(target: Target, env: NodeJS.ProcessEnv, tools: typeof system) {
+export function androidBridge(target: Target, env: NodeJS.ProcessEnv, tools = system) {
   const adb = adbPath();
   const args = ['-s', target.id];
-  const options = { env, windowsHide: true };
+  const options = { env: androidToolEnvironment(env), windowsHide: true };
   return {
     async run(command: string[], signal?: AbortSignal, timeout = 5000) {
       return (await tools.exec(adb, [...args, ...command], {
@@ -64,7 +64,7 @@ function bridge(target: Target, env: NodeJS.ProcessEnv, tools: typeof system) {
   };
 }
 
-type Bridge = ReturnType<typeof bridge>;
+type Bridge = ReturnType<typeof androidBridge>;
 
 async function videoSocket(port: number, signal: AbortSignal) {
   // ADB accepts connections before the abstract socket exists. Only scrcpy
@@ -82,7 +82,12 @@ async function videoSocket(port: number, signal: AbortSignal) {
   }
 }
 
-async function* scrcpy(adb: Bridge, server: Server, signal: AbortSignal, touch?: ScrcpyTouch) {
+// Preview and recording use separate scrcpy instances. Both own the same
+// short-lived ADB resources and keep the process alive until the reader exits.
+export async function* scrcpyStream<T>(
+  adb: Bridge, server: Server, signal: AbortSignal, options: string[],
+  read: (socket: Socket, port: number, signal: AbortSignal) => AsyncIterable<T>,
+) {
   // ADB push also accepts directories recursively. Never accept a directory,
   // pipe or unbounded input as the optional server archive.
   const file = await stat(server.file);
@@ -106,27 +111,22 @@ async function* scrcpy(adb: Bridge, server: Server, signal: AbortSignal, touch?:
     port = assigned;
     const launcher = adb.start([
       'shell', 'CLASSPATH=' + path, 'app_process', '/', 'com.genymobile.scrcpy.Server', server.version,
-      'scid=' + id, 'tunnel_forward=true', 'audio=false', 'control=' + !!touch, 'cleanup=false', 'power_on=false',
-      ...(touch ? ['clipboard_autosync=false', 'show_touches=false', 'stay_awake=false', 'power_off_on_close=false'] : []),
-      'send_device_meta=false', Number(server.version[0]) >= 4 ? 'send_stream_meta=false' : 'send_codec_meta=false',
-      'video_codec=h264', 'max_size=1280', 'max_fps=30', 'video_bit_rate=4000000',
+      'scid=' + id, 'tunnel_forward=true', 'cleanup=false', 'power_on=false', 'send_device_meta=false',
+      'video_codec=h264', 'max_size=1280', 'max_fps=30', 'video_bit_rate=4000000', ...options,
     ], signal);
     launcher.output.resume();
     try {
       const socket = await videoSocket(port, launcher.signal);
       try {
-        if (touch) await touch.connect(port, socket, launcher.signal);
-        for await (const frame of videoFrames(scrcpyPackets(socket))) {
+        for await (const frame of read(socket, port, launcher.signal)) {
           signal.throwIfAborted();
           launcher.started();
-          // The first picture proves ADB finished forwarding every socket.
+          // The first packet proves ADB finished forwarding every socket.
           // Remove the listener and temporary JAR while the stream is live.
           if (!cleanup) void release();
-          touch?.enable();
           yield frame;
         }
       } finally {
-        touch?.close();
         socket.destroy();
       }
     } finally {
@@ -135,6 +135,25 @@ async function* scrcpy(adb: Bridge, server: Server, signal: AbortSignal, touch?:
   } finally {
     await release();
   }
+}
+
+function scrcpy(adb: Bridge, server: Server, signal: AbortSignal, touch?: ScrcpyTouch) {
+  return scrcpyStream(adb, server, signal, [
+    'audio=false', 'control=' + !!touch,
+    ...(touch ? ['clipboard_autosync=false', 'show_touches=false', 'stay_awake=false', 'power_off_on_close=false'] : []),
+    Number(server.version[0]) >= 4 ? 'send_stream_meta=false' : 'send_codec_meta=false',
+  ], async function* (socket, port, launcherSignal) {
+    try {
+      if (touch) await touch.connect(port, socket, launcherSignal);
+      for await (const frame of videoFrames(scrcpyPackets(socket))) {
+        signal.throwIfAborted();
+        touch?.enable();
+        yield frame;
+      }
+    } finally {
+      touch?.close();
+    }
+  });
 }
 
 async function* screenrecord(adb: Bridge, signal: AbortSignal) {
@@ -162,9 +181,8 @@ export async function* androidPreview(
   target: Target, signal: AbortSignal, stillOnly = false, tools = system, bind?: BindPreviewTouch,
 ): AsyncGenerator<PreviewFrame> {
   signal.throwIfAborted();
-  const env = androidToolEnvironment();
-  const adb = bridge(target, env, tools);
-  const server = stillOnly ? undefined : findServer();
+  const adb = androidBridge(target, process.env, tools);
+  const server = stillOnly ? undefined : findScrcpyServer();
   // Control is an opt-in feature of the pinned protocol. If accepting or
   // maintaining its socket fails, retry scrcpy once in video-only mode.
   if (bind) {

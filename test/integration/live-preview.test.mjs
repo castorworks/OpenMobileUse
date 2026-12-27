@@ -8,6 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { ApiClient } from '../../dist/api/client.js';
 import { previewHeader, previewMediaType, readPreview } from '../../dist/api/preview.js';
 import { createApiServer } from '../../dist/api/server.js';
+import { visualView } from '../../dist/perception/capture.js';
 import { ApiData } from '../../dist/storage/api-data.js';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
 
@@ -547,7 +548,7 @@ async function appiumPreview(t, platform = 'android') {
     assert.equal(completed.status, 'succeeded', completed.reason);
     return completed;
   }
-  return { ...env, run, events, bindings, owners };
+  return { ...env, run, events, bindings, owners, screenshot };
 }
 
 test('A gesture overtaken during driver startup is dropped and the next one uses the ready session', async t => {
@@ -636,6 +637,29 @@ test('A diagnostic releases the warm iPhone session before opening its own while
   assert.deepEqual(owners(), [[resumed.id, 'session-3']]);
   await stream.close();
   await until(() => owners().length === 0);
+});
+
+test('an idle close with a lost reply reconciles the original session without replaying its tap', async t => {
+  const { api, id, drivers, phone, connect, run, events, owners } = await appiumPreview(t);
+  const stream = await connect();
+  const first = await run(liveStep(id, await stream.next()));
+  const recovered = [], gate = Promise.withResolvers();
+  drivers.recover = async owned => { recovered.push(owned); await gate.promise; };
+  phone.beforeClose = () => { throw Error('APPIUM_TIMEOUT'); };
+  try {
+    await stream.close();
+    await until(() => recovered.length);
+    assert.deepEqual(owners(), [[first.id, 'session-1']]);
+    assert.deepEqual(recovered, [{ endpoint: 'http://127.0.0.1:4723', sessionId: 'session-1', ports: [8201] }]);
+    await assert.rejects(api.submitRun({ deviceId: id, kind: 'capture', input: {} }),
+      { code: 'DEVICE_SESSION_CLOSE_FAILED' });
+  } finally { gate.resolve(); }
+  await until(() => !owners().length);
+  phone.beforeClose = undefined;
+  await run({ deviceId: id, kind: 'capture', input: {} });
+  assert.deepEqual(phone.actions, ['tap']);
+  assert.deepEqual(events, ['open 1', 'close 1', 'open 2', 'close 2']);
+  assert.equal(recovered.length, 1);
 });
 
 test('A failed idle close keeps the recovery descriptor and prevents a second Appium session', async t => {
@@ -754,6 +778,72 @@ async function nativePreview(t, platform = 'android') {
   return { ...env, connect, post, touches };
 }
 
+test('Android video advancing on the same stream never expires direct touches or relaxes text checks', async t => {
+  const { api, connect, post, touches, send } = await clipboardPreview(t);
+  const stream = await connect(api, true, false, true);
+  const frame = stream.reference.frame;
+  for (let i = 0; i < 65; i++) await stream.next();
+  await post(stream.event('down', { frame }));
+  await post(stream.event('up', { frame }));
+  assert.deepEqual(touches.map(event => event.phase), ['down', 'up']);
+  await assert.rejects(send({ ...stream.clipboard('copy'), frame }), { code: 'STALE_OBSERVATION' });
+  await assert.rejects(post(stream.event('down', { frame: stream.reference.frame + 1 })),
+    { code: 'STALE_OBSERVATION' });
+  await stream.close();
+});
+
+test('Android direct control sends image-stream gestures and system Back once without Appium', async t => {
+  const { api, id, drivers, phone, connect, run } = await nativePreview(t);
+  const sent = [];
+  drivers.prepareLiveInput = async (target, step, signal, recording) => {
+    assert.equal(target.platform, 'android');
+    signal.throwIfAborted();
+    const view = step.kind === 'back' && !recording ? undefined : phone.view;
+    return { view, async send() { sent.push(step); } };
+  };
+  const stream = await connect(api, true, true);
+  const button = { action: 'tap', x: .055, y: .059 };
+  for (const step of [button, tap, swipe, { action: 'back' }]) {
+    const result = await run(liveStep(id, stream.reference, step));
+    assert.equal(result.result.directInput, true);
+    await stream.next(png);
+  }
+  const example = await run(liveStep(id, stream.reference, tap, { recordSkill: true }));
+  assert.equal(example.result.skillStep.inApp, phone.view.app);
+  assert.equal(example.result.skillStep.screen.width, phone.view.width);
+  assert.deepEqual(sent.map(step => step.kind), ['tap', 'tap', 'swipe', 'back', 'tap']);
+  assert.deepEqual(sent[0].point, { x: button.x, y: button.y });
+  assert.equal(phone.opened, 0);
+  await stream.close();
+});
+
+test('Android direct input requires an opted-in control grant and never retries an uncertain write', async t => {
+  const { api, id, data, client, drivers, phone, connect, run } = await nativePreview(t);
+  let writes = 0;
+  drivers.prepareLiveInput = async () => ({
+    view: phone.view,
+    async send() { writes++; throw Error('CONNECTION_LOST'); },
+  });
+  const limited = client(data.issueToken('limited', scopes, [id]).token);
+  const restricted = await connect(limited);
+  const pending = await limited.submitRun(liveStep(id, restricted.reference));
+  assert.equal((await limited.waitRun(pending.id, { intervalMs: 10 })).status, 'succeeded');
+  await restricted.close();
+  const checked = await connect(api, false);
+  await run(liveStep(id, checked.reference));
+  await checked.close();
+  assert.deepEqual(phone.actions, ['tap', 'tap']);
+  assert.equal(writes, 0);
+  const direct = await connect();
+  const request = await api.submitRun(liveStep(id, direct.reference, { action: 'back' }));
+  const receipt = await api.waitRun(request.id, { intervalMs: 10 });
+  assert.equal(receipt.reason, 'ACTION_OUTCOME_UNKNOWN');
+  assert.equal(writes, 1);
+  assert.deepEqual(phone.actions, ['tap', 'tap']);
+  assert.equal((await api.json('/api/devices/' + id)).needsReview, true);
+  await direct.close();
+});
+
 async function clipboardPreview(t) {
   const env = await nativePreview(t);
   const { phone, api, path } = env;
@@ -766,6 +856,58 @@ async function clipboardPreview(t) {
   };
   const send = (body, user = api) => user.json(path + '/clipboard', { method: 'POST', body });
   return { ...env, commands, send };
+}
+
+test('An incomplete Android screen read neither stops live touch nor clears a known screen block', async t => {
+  const { api, id, connect, drivers, post, send, run, touches } = await clipboardPreview(t);
+  const stream = await connect(api, true, false, true);
+  let error = 'OBSERVATION_INCOMPLETE: ANDROID_VISUAL_SCREENSHOT_BLANK';
+  drivers.open = async () => ({ device: { snapshot: async () => { throw Error(error); } }, async close() {} });
+  const diagnose = () => run({ deviceId: id, kind: 'diagnose', input: {} });
+  assert.equal((await diagnose()).result.controllable, false);
+  await post(stream.event('down'));
+  await post(stream.event('up'));
+  await assert.rejects(send(stream.clipboard('copy')), { code: 'CLIPBOARD_UNAVAILABLE' });
+  error = 'DEVICE_LOCKED';
+  await diagnose();
+  error = 'OBSERVATION_INCOMPLETE: ANDROID_VISUAL_SCREENSHOT_BLANK';
+  await diagnose();
+  await assert.rejects(post(stream.event('down')), { code: 'DEVICE_LOCKED' });
+  assert.deepEqual(touches.map(event => event.phase), ['down', 'up']);
+  await stream.close();
+});
+
+for (const kind of ['diagnose', 'capture']) {
+  test(`Android visual ${kind} allows live touches without enabling clipboard or keyboard`, async t => {
+    const { api, id, path, phone, screenshot, connect, run, post, touches, send, commands } = await clipboardPreview(t);
+    const stream = await connect(api, true, false, true);
+    const native = phone.view;
+    phone.view = visualView({ ...native }, 'first', screenshot);
+    const result = await run({ deviceId: id, kind, input: {} });
+    assert.equal(result.result.visualFallback, true);
+    phone.view = visualView({ ...native }, 'second', screenshot);
+    await post(stream.event('down'));
+    await stream.next();
+    await post(stream.event('up'));
+    assert.deepEqual(touches.map(event => event.phase), ['down', 'up']);
+    assert.deepEqual(phone.actions, []);
+    const unavailable = { code: 'CLIPBOARD_UNAVAILABLE' };
+    await assert.rejects(send(stream.clipboard('copy')), unavailable);
+    await assert.rejects(send(stream.clipboard('paste', 'text')), unavailable);
+    await assert.rejects(api.json(path + '/keyboard', {
+      method: 'POST', body: stream.clipboard('type', 'text'),
+    }), unavailable);
+    assert.deepEqual(commands, []);
+    phone.view = { ...native, controls: [{ secret: true }] };
+    const blocked = await run({ deviceId: id, kind: 'diagnose', input: {} });
+    assert.equal(blocked.result.controllable, false);
+    await assert.rejects(post(stream.event('down')), { code: 'SENSITIVE_OR_BLOCKED_SCREEN' });
+    assert.equal(touches.length, 2);
+    phone.view = native;
+    await run({ deviceId: id, kind, input: {} });
+    assert.deepEqual(await send(stream.clipboard('copy')), { text: phone.selection });
+    await stream.close();
+  });
 }
 
 test('Android clipboard requires both permissions and shares the open viewer and touch sequence', async t => {

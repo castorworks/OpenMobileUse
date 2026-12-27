@@ -2,6 +2,7 @@ import { adbPath, hdcToolchain, agentToolchain } from '../host/toolchain.js';
 import type { Target } from './types.js';
 import { Harmony } from './harmony/driver.js';
 import { WebDriver } from './appium/webdriver.js';
+import { AppiumError } from './appium/protocol.js';
 import { pending, withDevice, type Dispatch } from './session.js';
 import { isTransientObservation, reason } from '../execution/observation.js';
 import { checkDeviceLock, screenAvailable, observationId, type StepDevice } from '../execution/step-model.js';
@@ -24,8 +25,11 @@ export function diagnose(error: unknown) {
   if (['SENSITIVE_OR_BLOCKED_SCREEN', 'DEVICE_AUTH_REQUIRED', 'DEVICE_LOCKED', 'LOCK_STATE_UNAVAILABLE'].includes(code) ||
       isTransientObservation(code)) return code;
   if (/^APPIUM_[A-Z_]+$/.test(msg)) return msg;
+  if (error instanceof AppiumError && error.code === 'invalid session id') return 'APPIUM_SESSION_UNAVAILABLE';
   if (/DEVICE_BUSY/.test(msg)) return 'DEVICE_BUSY';
   if (/port #?\d+ is occupied|EADDRINUSE|address already in use/i.test(msg)) return 'PORT_IN_USE';
+  if (/\bdevice offline\b|no devices\/emulators found|\bdevice '[^'\r\n]+' not found/i.test(msg))
+    return 'DEVICE_OFFLINE';
   if (/unknown device or simulator UDID|device not found|device is not connected/i.test(msg))
     return 'DEVICE_UNAVAILABLE';
   if (/unauthorized|not authorized|untrusted|not trusted|not paired|pairing/i.test(msg))

@@ -1,7 +1,7 @@
 import { t, clock, describe } from '../i18n/index.mjs';
 import { renderButtons } from '../components/buttons.mjs';
 import { withDetail } from '../components/status.mjs';
-import { preparation, frameLifetime } from './access.mjs';
+import { deviceBadge, preparation, frameLifetime } from './access.mjs';
 
 export function createFrameView(ui) {
   const { $, state } = ui;
@@ -38,9 +38,10 @@ export function createFrameView(ui) {
     if (live.format) fit();
     $('no-frame').hidden = !!f || !!live.format;
     $('screen').hidden = !f;
+    const device = ui.devices.find(item => item.id === ui.selected);
     const empty = !ui.selected ? 'selectDeviceForFrame' :
       live.streaming ? live.connecting : s.busy ? 'readingScreen' : 'refreshForFrame';
-    $('empty-label').textContent = t(empty);
+    $('empty-label').textContent = device && !device.available ? deviceBadge(device, s)[1] : t(empty);
     if (f !== drawnFrame) {
       drawnFrame = f;
       ui.displayedFrame = null;
@@ -91,7 +92,6 @@ export function createFrameView(ui) {
     }
     let hint = '';
     if (live.streaming) {
-      const device = ui.devices.find(item => item.id === ui.selected);
       if (s.active || device?.busy) hint = t('liveRunning');
       else if (!live.format) hint = t(live.connecting);
       else if (live.focused === false) hint = t('liveInactive');

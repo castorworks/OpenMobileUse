@@ -66,21 +66,102 @@
   padding: 3px 5px;
   white-space: nowrap;
 }
-.canvas {
+.preview-stage {
+  --shortcuts-space: 52px;
   flex: 1;
   min-height: 0;
-  position: relative;
   display: grid;
-  place-items: center;
+  grid-template-columns: minmax(0, 1fr) var(--shortcuts-space);
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
-  padding: 12px;
   background-color: var(--canvas);
   background-image: radial-gradient(circle, var(--canvas-grid) 0.8px, transparent 1px);
   background-position: center;
   background-size: 16px 16px;
   border-block: 1px solid var(--line);
 }
+.preview-stage:has(#phone-shortcuts[hidden]) {
+  --shortcuts-space: 0px;
+}
+.canvas {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 12px;
+}
+/* Balance the toolbar's width when space permits. On wide phone images
+   the spacer shrinks first, keeping the controls outside the touch area. */
+.canvas::before {
+  content: '';
+  flex: 0 1 var(--shortcuts-space);
+}
+#phone-shortcuts {
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  width: 42px;
+  max-height: calc(100% - 24px);
+  margin-bottom: var(--space-3);
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: 0 2px 8px rgb(37 62 97 / 10%);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+#phone-shortcuts > span {
+  flex: 0 0 1px;
+  width: 24px;
+  background: var(--line);
+  margin: 2px 0;
+}
+#phone-shortcuts button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  flex: 0 1 36px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  outline-offset: -2px;
+}
+#phone-shortcuts svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#phone-shortcuts button:is(:hover, :focus-visible):enabled {
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+#phone-shortcuts button:active:enabled {
+  color: var(--primary-pressed);
+  background: var(--primary-container);
+}
+#phone-shortcuts button:disabled {
+  color: var(--disabled-text);
+  opacity: .42;
+}
+#phone-shortcuts button[aria-busy="true"] {
+  cursor: progress;
+  opacity: 1;
+  color: var(--primary);
+  background: var(--primary-soft);
+}
 .screen {
+  flex: none;
   position: relative;
   display: flex;
   align-items: center;

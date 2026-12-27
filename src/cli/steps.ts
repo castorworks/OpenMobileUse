@@ -12,6 +12,7 @@ omu swipe --device <platform:id> --from-x <x> --from-y <y> --to-x <x> --to-y <y>
 omu input --device <platform:id> [--id <id> | --label <label>] [--role <role>] (--text <text> | --stdin) [--replace]
 omu launch --device <platform:id> --app <settings|package-or-bundle-id> [--ability <name>] [--module <name>]
 omu goHome --device <platform:id>
+omu recentApps --device <platform:id>
 omu switchApp --device <platform:id> --app <package-or-bundle-id>
 omu dismissKeyboard --device <platform:id>
 omu back --device <platform:id> [--id <navigation-control> | --label <name>] [--role <role>]

@@ -12,6 +12,7 @@ const english = {
     'anti-idle': 'Read settings or set the global or per-device keep-awake policy.',
     devices: 'List devices known to the service.',
     guides: 'List chat guides or import a reviewed SKILL.md.',
+    video: 'Record the display to MP4. Use --no-audio for video only on Android, HarmonyOS or iPhone. Video mode accepts --video-count and --from-current. Timed and live modes accept --segment-seconds. Only live mode accepts --reconnect-attempts.',
     recording: 'Export a private, versioned conversation recording to a new JSON file.',
     replay: 'Run a reviewed recording on a compatible phone. Stops on the first mismatch.',
     doctor: 'Check whether the device can be controlled.',
@@ -20,6 +21,7 @@ const english = {
     act: 'Execute one step against an observation. Use tap or input with --ref.',
     chat: 'Control the device with optional guidance. Export a SKILL.md draft for review.',
     agent: 'Run an Agent task on the device.',
+    task: 'Delegate a natural-language goal. Wait for requested videos, then save the MP4 files locally.',
     tap: 'Tap a control or a point on the device screen.',
     longPress: 'Hold and release a point once.',
     doubleTap: 'Tap the same point twice in one gesture.',
@@ -30,6 +32,7 @@ const english = {
     input: 'Enter text in a device input field.',
     launch: 'Launch an app on the device.',
     goHome: 'Go to the phone’s home screen.',
+    recentApps: 'Request the system app switcher. Check the screen to confirm it opened.',
     prepare: 'Wake the device and dismiss a verified swipe-only lock screen.',
     switchApp: 'Bring an app to the foreground and verify it.',
     dismissKeyboard: 'Hide the on-screen keyboard and verify that it closed.',
@@ -70,6 +73,7 @@ const chinese: typeof english = {
     'anti-idle': '读取亮屏状态，或设置全局和单台设备的保持亮屏策略。',
     devices: '列出服务发现的设备。',
     guides: '列出对话技能，或导入已审阅的 SKILL.md。',
+    video: '将屏幕录成 MP4。Android 可选内录声音，鸿蒙和 iPhone 请加 --no-audio。video 模式可用 --video-count 和 --from-current。timed 和 live 模式可用 --segment-seconds。只有 live 模式支持 --reconnect-attempts。',
     recording: '将对话录制导出到新的 JSON 文件。录制可能包含私密内容。',
     replay: '在兼容的手机上执行已审阅的录制。遇到不匹配立即停止。',
     doctor: '检查设备能否被控制。',
@@ -78,6 +82,7 @@ const chinese: typeof english = {
     act: '对指定观察执行一个步骤。tap 和 input 支持 --ref。',
     chat: '通过自然语言控制设备，可引用技能，导出 SKILL.md 草稿。',
     agent: '在设备上执行 Agent 任务。',
+    task: '用自然语言委托手机任务。录屏任务会等待录制和裁剪结束，再保存到本机。',
     tap: '点击设备屏幕上的控件或坐标。',
     longPress: '长按指定位置后松开。',
     doubleTap: '在指定位置双击一次。',
@@ -88,6 +93,7 @@ const chinese: typeof english = {
     input: '在设备的输入框中输入文字。',
     launch: '在设备上启动应用。',
     goHome: '返回手机主屏幕。',
+    recentApps: '请求显示系统最近任务，请查看手机画面确认是否已打开。',
     prepare: '唤醒设备并在确认无需身份验证时上滑解锁。',
     switchApp: '切换应用并验证前台应用。',
     dismissKeyboard: '收起软键盘并确认已隐藏。',
@@ -156,11 +162,17 @@ const serveUsage = 'omu serve [--host <address>] [--port <port>] [--state-dir <d
 const authUsage = `omu auth token create --subject <id> [--permissions <csv>] [--devices <csv>] [--state-dir <dir>]
 omu auth token revoke <tokenId> [--state-dir <dir>]`;
 const deviceStepUsage = stepUsage.replaceAll('<platform:id>', '<deviceId>');
+const recordingUsage = '[--no-audio] [--record-mode timed|video|live] [--video-count <1..20>] [--same-author] [--from-current] [--auto-crop] [--segment-seconds <10..3600>] [--reconnect-attempts <0..5>]';
 const deviceUsage = `omu devices [--monitor] --json
 omu runs [--device <deviceId>] [--active] [--cursor <cursor>] --json
 omu runs --id <runId> [--wait|--cancel] --json
 omu anti-idle [--device <deviceId>] [--mode on|off|inherit] --json
 omu guides [--import SKILL.md] --json
+omu video start --device <deviceId> --duration-seconds <1..14400> ${recordingUsage} --json
+omu video list --device <deviceId> --json
+omu video status --id <recordingId> --json
+omu video stop --id <recordingId> --json
+omu video download --id <recordingId> [--part <1..2000>] --output <new.mp4> --json
 omu recording --conversation <uuid> [--through <turn>] --output <recording.json> --json
 omu replay --device <deviceId> --recording <recording.json> [--timeout-ms <ms>] --json
 omu prepare --device <deviceId> --json
@@ -170,8 +182,9 @@ omu observe --device <deviceId> [--format compact|json] [--json] [--icons]
 omu act <step> --device <deviceId> --observation <observationId> [step options] [--json]
 omu act tap --device <deviceId> --observation <observationId> --ref <ref>
 omu act input --device <deviceId> --observation <observationId> --ref <ref> --stdin
-omu chat --device <deviceId> --message <request> [--mode observe|read|operate] [--forbid-effects <csv>] [--max-model-calls <1..1000>] [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--output <SKILL.md>] --json
-omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--output <dir>] --json`;
+omu task --device <deviceId> --message <request> [--output <new.mp4>] [--record-seconds <1..14400> ${recordingUsage}] --json
+omu chat --device <deviceId> --message <request> [--mode observe|read|operate] [--forbid-effects <csv>] [--max-model-calls <1..1000>] [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--record-seconds <1..14400> ${recordingUsage}] [--output <SKILL.md>] --json
+omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--record-seconds <1..14400> ${recordingUsage}] [--output <dir>] --json`;
 
 export function cliHelp(messages: CliMessages) {
   return `${messages.environment}
@@ -198,6 +211,7 @@ export function cliCommandHelp(messages: CliMessages, command: string) {
 }
 
 const chineseErrors: Record<string, string> = {
+  INVALID_VIDEO_OPTIONS: '请运行 omu video --help 查看录屏用法。chat 和 agent 使用 --record-seconds 1..14400，可加 --no-audio',
   INVALID_CHAT_OPTIONS: '请检查 --mode、--forbid-effects 或 --max-model-calls',
   INVALID_RECORDING: '请使用有效的录制 JSON 文件',
   UNSAFE_REPLAY_STEP: '录制包含无法安全重放的步骤，请核对录制内容',
@@ -244,6 +258,38 @@ const chineseErrors: Record<string, string> = {
 };
 
 const apiErrors: Record<string, Record<CliLocale, string>> = {
+  RECORDING_FFMPEG_UNAVAILABLE: {
+    en: 'Automatic cropping needs FFmpeg with libx264 on the service host. Set OMU_FFMPEG_PATH or add it to PATH and restart the service.',
+    'zh-CN': '自动裁剪需要服务主机上的 FFmpeg 和 libx264。请设置 OMU_FFMPEG_PATH 或将其加入 PATH，然后重启服务。',
+  },
+  RECORDING_BUSY: {
+    en: 'Use omu video list to check the recording already running on this device.',
+    'zh-CN': '这台设备正在录屏。请用 omu video list 查看当前录像。',
+  },
+  RECORDING_UNSUPPORTED: {
+    en: 'Select a device and service that support screen recording.',
+    'zh-CN': '请选择支持录屏的设备和服务。',
+  },
+  RECORDING_AUDIO_UNAVAILABLE: {
+    en: 'Device audio requires Android 11 or newer. Use --no-audio for video only.',
+    'zh-CN': '内录声音需要 Android 11 或更高版本。仅录画面时加 --no-audio。',
+  },
+  RECORDING_NOT_READY: {
+    en: 'Check omu video status. Download a saved part with --part or wait for completion.',
+    'zh-CN': '请用 omu video status 查看状态，通过 --part 下载已保存的分段，也可等待录像完成。',
+  },
+  RECORDING_PART_REQUIRED: {
+    en: 'Use --part to select one of the parts listed by omu video status.',
+    'zh-CN': '请用 --part 指定 omu video status 列出的分段序号。',
+  },
+  RECORDING_PART_NOT_FOUND: {
+    en: 'Check the part index reported by omu video status.',
+    'zh-CN': '请核对 omu video status 列出的分段序号。',
+  },
+  VIDEO_DOWNLOAD_INTERRUPTED: {
+    en: 'The transfer was interrupted. Check the connection and retry the download.',
+    'zh-CN': '录像传输中断，请检查连接后重新下载。',
+  },
   GUIDE_NOT_FOUND: {
     en: 'Use omu guides to list the skills available to this account.',
     'zh-CN': '用 omu guides 查看当前账号可用的技能。',

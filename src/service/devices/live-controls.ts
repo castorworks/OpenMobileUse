@@ -30,6 +30,7 @@ type Viewer = {
   format?: PreviewFrame['format'];
   since: number;
   sent: number[];
+  directInput: boolean;
   touch?: TouchChannel;
   sequence: number;
 };
@@ -43,7 +44,10 @@ export class LiveControls {
     notify?: (ready: boolean, clipboard: boolean) => void) {
     signal.throwIfAborted();
     const id = randomUUID();
-    const viewer: Viewer = { deviceId, target, principal, signal, frame: 0, since: 0, sent: [], sequence: 0 };
+    // Only callers who opted into touch and have devices:control get a
+    // notifier. Keep their authorization separate from socket availability.
+    const viewer: Viewer = { deviceId, target, principal, signal, frame: 0, since: 0, sent: [], sequence: 0,
+      directInput: !!notify };
     this.viewers.set(id, viewer);
     let channel: AbortController | undefined;
     const bind: BindPreviewTouch = (send, clipboard) => {
@@ -117,15 +121,19 @@ export class LiveControls {
         viewer.principal.tokenId !== principal.tokenId) stalePreview('LIVE_STREAM_CHANGED');
     if (frame < 1 || frame > viewer.frame) stalePreview('LIVE_FRAME_UNAVAILABLE');
     if (frame < viewer.since) stalePreview('LIVE_FORMAT_CHANGED');
-    // Admission allows a little decoder/network lag. The last frame remains
-    // valid until superseded, even if no motion has occurred for minutes.
-    if (!createdAt && frame !== viewer.frame) {
+    // Direct Android gestures target the phone now. More video frames on
+    // the same stream must not invalidate a tap or strand a held contact.
+    // Text transfers and observation-based steps still require a recent frame.
+    const directInput = viewer.directInput && target.platform === 'android' &&
+      ('phase' in reference || request.input.step !== undefined);
+    if (!directInput && !createdAt && frame !== viewer.frame) {
       if (viewer.frame - frame >= 64) stalePreview('LIVE_FRAME_SUPERSEDED');
       if (performance.now() - viewer.sent[(frame + 1) % 64] > 1000) stalePreview('LIVE_FRAME_EXPIRED');
     }
     // Session startup can take time. Never replay a delayed gesture after it.
     if (createdAt && Date.now() - Date.parse(createdAt) > 10_000)
       stalePreview('LIVE_GESTURE_DEADLINE');
+    return directInput;
   }
 }
 

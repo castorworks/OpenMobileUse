@@ -67,7 +67,7 @@ export class Preferences {
     return connection;
   }
 
-  async load() {
+  async load({ localOnly = false } = {}) {
     let data = {};
     try {
       data = JSON.parse(await readFile(join(stateRoot(), filename), 'utf8')) || {};
@@ -76,12 +76,14 @@ export class Preferences {
     }
     // A flat file is an explicitly saved address from the previous desktop client.
     const custom = data.custom ?? (Object.hasOwn(data, 'endpoint') ? data : undefined);
+    this.savedMode = this.mode = modes.has(data.mode) ? data.mode : custom ? 'custom' : 'local';
+    if (localOnly && (this.environmentEndpoint !== undefined || this.mode !== 'local'))
+      throw Error('LOCAL_SERVICE_NOT_MANAGED');
     this.saved = { local: savedConnection(data.local), custom: savedConnection(custom) };
     const [local, remote] = await Promise.all([
-      this.readConnection(data.local, 'local'), this.readConnection(custom, 'custom'),
+      this.readConnection(data.local, 'local'), localOnly ? blank() : this.readConnection(custom, 'custom'),
     ]);
     this.connections = { local, custom: remote };
-    this.savedMode = this.mode = modes.has(data.mode) ? data.mode : custom ? 'custom' : 'local';
     this.languageOverride = isNativeLanguage(data.language) ? data.language : undefined;
     if (this.environmentEndpoint !== undefined) {
       this.mode = 'custom';

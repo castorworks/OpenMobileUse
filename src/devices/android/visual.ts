@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { observationFailure, observationSignal, reportObservationCheck } from '../../execution/observation.js';
+import { observationFailure, observationSignal, readObservation, reportObservationCheck } from '../../execution/observation.js';
 import { screenshotSize, verifiedAndroidVisualView } from '../../perception/capture.js';
 import { xmlControls } from '../../perception/layout/native.js';
 import { AppiumError, observed, request } from '../appium/protocol.js';
@@ -126,23 +126,23 @@ export class AndroidHierarchy {
   async read(adapter: AndroidAdapter, describe: () => Promise<View>, verify: (view: View, localIdentity?: string) => Promise<void>) {
     const { id, url } = adapter.session;
     const prior = this.failures.get(id);
-    const [view, probe] = await Promise.all([
+    const [initial, probe] = await Promise.all([
       readPhase(describe(), 'WINDOW'), prior && performance.now() < prior.retryAt ? visualWindowProbe(adapter) : undefined,
     ]);
-    const { app, window } = view;
+    const { app, window } = initial;
     const now = performance.now();
     const sameActivity = prior?.app === app && prior.window === window;
     // A slow /source can still block the session after an in-app transition.
     // Only the verified bridge can provide a fresh window identity here.
-    const bridge = prior?.confirmed && prior.cause === 'source-timeout' && adapter.usingBridge && !!view.windowIdentity;
+    const bridge = prior?.confirmed && prior.cause === 'source-timeout' && adapter.usingBridge && !!initial.windowIdentity;
     const reuse = prior?.app === app && now < prior.retryAt && (sameActivity || bridge || shareFailure(prior, window, now));
     let failure: Failure;
     if (!reuse) {
       clearTimeout(prior?.expiry);
       this.failures.delete(id);
-      const native = await nativeView(url, view);
+      const native = await nativeView(url, initial);
       if (typeof native === 'object') {
-        await readPhase(verify(view), 'VERIFY');
+        await readPhase(verify(initial), 'VERIFY');
         return native;
       }
       // Empty controls are weaker evidence than a missing root. Only share
@@ -171,24 +171,53 @@ export class AndroidHierarchy {
     }
     // The source request may have taken ten seconds. Discard any earlier
     // probe and verify the device again immediately before the screenshot.
-    const before = reuse && probe ? probe(app, window, view) : await checkVisualWindow(adapter, app, window, view);
+    let view = initial;
+    let before;
+    try {
+      before = reuse && probe ? probe(app, window, view) : await checkVisualWindow(adapter, app, window, view);
+    } catch (error) {
+      // A launch can settle on another activity during the root-node wait.
+      // Never retarget an existing window or a frame already captured.
+      if (reuse || initial.windowIdentity ||
+          !(error instanceof Error && error.message === 'STALE_OBSERVATION: ANDROID_VISUAL_FOCUS_CHANGED')) throw error;
+      if (failure.cause === 'missing-root') {
+        // The server returned its own timeout, so the session can describe
+        // the new window without another slow accessibility request.
+        view = await readPhase(describe(), 'WINDOW');
+        if (view.app !== app || view.window === window || view.rotation !== initial.rotation ||
+            view.width !== initial.width || view.height !== initial.height) throw error;
+      } else if (this.localFrame && failure.cause === 'source-timeout') {
+        // A timed-out HTTP request may still block the Appium command queue.
+        view = await readObservation(() => adapter.windowAfterTimeout(initial), observationSignal(), [100, 200],
+          code => code === 'FOREGROUND_WINDOW_AMBIGUOUS');
+      } else throw error;
+      before = await checkVisualWindow(adapter, app, view.window, view);
+      if (!before.editorInactive) throw error;
+      failure.sample = undefined;
+      failure.retryAt = Math.min(failure.retryAt, performance.now() + 30_000);
+    }
     if (view.windowIdentity && view.windowIdentity !== before.identity)
       throw Error('STALE_OBSERVATION: ANDROID_VISUAL_WINDOW_CHANGED');
     const local = this.localFrame && await this.localFrame(id, { ...view, windowIdentity: before.identity },
-      failure.cause === 'source-timeout').catch(() => undefined);
+      failure.cause === 'source-timeout').catch(error => {
+        if (view !== initial) throw error;
+        return undefined;
+      });
     observationSignal()?.throwIfAborted();
+    if (view !== initial && failure.cause === 'source-timeout' && !local) throw Error('SCREENSHOT_UNAVAILABLE');
     const image = local ?? await readPhase(adapter.session.screenshot(), 'SCREENSHOT');
     // A blank frame can arrive before the post-capture protection check.
     // Finish the probes together and give a confirmed block priority.
     const [safety, foreground, pixels] = await Promise.allSettled([
-      checkVisualWindow(adapter, app, window, view),
+      checkVisualWindow(adapter, app, view.window, view),
       readPhase(verify(view, local && failure.cause === 'source-timeout' ? before.identity : undefined), 'VERIFY'),
       sample(image, view),
     ]);
     if (safety.status === 'rejected') throw safety.reason;
     if (foreground.status === 'rejected') throw foreground.reason;
     const after = safety.value;
-    if (before.identity !== after.identity || before.statusBarHeight !== after.statusBarHeight)
+    if (before.identity !== after.identity || before.statusBarHeight !== after.statusBarHeight ||
+        (view !== initial && !after.editorInactive))
       throw Error('STALE_OBSERVATION: ANDROID_VISUAL_WINDOW_CHANGED_DURING_CAPTURE');
     if (pixels.status === 'rejected') {
       failure.sample = undefined;
@@ -204,7 +233,7 @@ export class AndroidHierarchy {
       visualEditorInactive: editorInactive };
     const priorSample = failure.sample;
     const stable = failure.sample = visualSample(verified, pixels.value, priorSample);
-    failure.window = window;
+    failure.window = view.window;
     failure.confirmed = true;
     if (stable.motion) {
       verified.visualMotion = stable.motion;

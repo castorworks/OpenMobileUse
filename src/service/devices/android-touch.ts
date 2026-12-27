@@ -4,14 +4,16 @@ import type { View } from '../../devices/types.js';
 import { ScrcpyClipboard } from './android-clipboard.js';
 import type { BindPreviewTouch, PreviewTouch } from './live-preview.js';
 
-export function androidTouchView(windows: string): View {
+export function androidTouchView(windows: string, displayOnly = false): View {
   // The encoder's virtual display may be listed first. Replay always uses
   // the focused device display, never the downscaled video dimensions.
   const display = windows.split(/(?=^[ \t]*Display: mDisplayId=)/m)
     .find(section => /^[ \t]*Display: mDisplayId=0\b/.test(section)) ?? '';
-  const app = /mCurrentFocus=Window\{[^}\n]*?\s([\w.]+)\//.exec(display)?.[1];
+  const app = /mCurrentFocus=Window\{[^}\n]*?\s([\w.]+)\//.exec(display)?.[1] ?? '';
   const size = /DisplayFrames\s+w=(\d+)\s+h=(\d+)\s+r=(?:ROTATION_)?(\d+)/.exec(display);
-  if (!app || !size) throw Error('TOUCH_RECORDING_UNAVAILABLE');
+  if (!size || !Number(size[1]) || !Number(size[2]))
+    throw Error(displayOnly ? 'DISPLAY_GEOMETRY_UNAVAILABLE' : 'TOUCH_RECORDING_UNAVAILABLE');
+  if (!displayOnly && !app) throw Error('TOUCH_RECORDING_UNAVAILABLE');
   const angle = Number(size[3]);
   return { app, window: app, width: Number(size[1]), height: Number(size[2]),
     rotation: angle < 4 ? angle * 90 : angle, controls: [], layout: undefined };

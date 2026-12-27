@@ -1,4 +1,5 @@
 import { terminalRunStatus } from '../../../dist/api/client.js';
+import { backgroundTarget, isHomeCommand } from '../../../dist/shared/home.js';
 import { listItems } from './requests.mjs';
 
 export const conversationPath = (id) => '/api/conversations/' + encodeURIComponent(id);
@@ -65,6 +66,8 @@ async function turnPage(api, signal, path, lastTurn, cursor) {
     const page = await api.json(path + '/turns?' + query, { signal });
     const turns = page.items.filter(item => item.turn <= lastTurn).reverse().map(item => ({
       ...item, status: item.status || 'unknown', started: item.startedAt, ended: item.finishedAt,
+      ...(item.status === 'failed' && item.reason === 'MODEL_STOPPED' && typeof item.user === 'string' &&
+        (isHomeCommand(item.user) || backgroundTarget(item.user)) && { resumeHome: true }),
     }));
     return { turns, nextCursor: page.nextCursor };
   } catch (error) {

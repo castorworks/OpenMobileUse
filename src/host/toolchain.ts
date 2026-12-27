@@ -69,8 +69,8 @@ export function adbPath() {
   return override || name;
 }
 // Keep service credentials and model configuration out of bridge processes.
-export function androidToolEnvironment() {
-  return Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+export function androidToolEnvironment(env: NodeJS.ProcessEnv = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) =>
     /^(?:PATH|PATHEXT|SystemRoot|WINDIR|COMSPEC|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMP|TEMP|TMPDIR|ANDROID_HOME|ANDROID_SDK_ROOT|ANDROID_USER_HOME|ANDROID_SDK_HOME|ANDROID_ADB_SERVER_(?:ADDRESS|PORT)|ADB_SERVER_SOCKET|ADB_VENDOR_KEYS)$/i.test(key)));
 }
 

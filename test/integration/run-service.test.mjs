@@ -47,7 +47,7 @@ async function fixture(t, options = {}) {
     async discover(platform) {
       state.scans?.push(platform);
       if (platform === 'android') await state.onScan?.();
-      return platform === 'android' ? [{
+      return platform === 'android' && !state.offline ? [{
         id: state.alias, hardwareKey: state.hardwareKey ?? 'same-phone', platform,
         available: true, model: 'Fixture Android', connection: state.connection,
       }] : [];
@@ -70,6 +70,7 @@ async function fixture(t, options = {}) {
         back: async () => dispatch('back', async () => {}),
         launch: async (step) => dispatch('launch', async () => {
           state.app = step.app;
+          state.onLaunch?.(step.app);
           return step.app;
         }).then(() => state.app),
         foregroundApp: async () => state.app,
@@ -97,7 +98,7 @@ async function fixture(t, options = {}) {
   await start();
   const [{ id }] = await service.listDevices();
   return {
-    get service() { return service; }, id, state, db,
+    get service() { return service; }, id, state, db, drivers,
     async restart() { await service.close(); return start(); },
   };
 }
@@ -669,6 +670,64 @@ test(`Android chat retries ${check} after tapping and records the failed check o
   assert.deepEqual(failures.map(event => event.data.status), ['OBSERVATION_INCOMPLETE']);
 });
 
+for (const lostReceipt of [false, true])
+test('Android chat disconnected ' + (lostReceipt ? 'during' : 'after') + ' launch never repeats the action', async t => {
+  const { service, state, id, db } = await fixture(t, {
+    profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
+    resources: { beginConversation: () => ({ id: randomUUID(), turn: 1 }), checkpoint() {} },
+  });
+  const launches = [];
+  let failedReads = 0, lateImages = 0;
+  state.onLaunch = app => {
+    launches.push(app);
+    if (lostReceipt) {
+      state.offline = true;
+      throw Error('transport closed before reply');
+    }
+  };
+  state.controls = () => {
+    if (!launches.length) return [];
+    state.offline = true;
+    failedReads++;
+    // No driver code or recognizable disconnect message. Only a fresh
+    // discovery can confirm that the USB endpoint disappeared.
+    throw Error('could not proxy command to remote server');
+  };
+  state.screenshot = () => {
+    if (state.offline) lateImages++;
+    return png;
+  };
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const request = JSON.parse(body);
+    const classification = intentReply(request);
+    if (classification) return Response.json(classification);
+    const { observationId } = JSON.parse(request.messages.at(-1).content);
+    return Response.json({ choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', tool_calls: [{
+      id: observationId, type: 'function', function: {
+        name: 'launch_app', arguments: chatArguments('launch_app', observationId, { app: 'example.reader' }),
+      },
+    }] } }] });
+  });
+  const submitted = await accept(service, id, 'chat', { message: '打开阅读器并查看首页标题', record: false },
+    randomUUID(), { preview: true });
+  const run = await waitForRun(service, submitted.id, undefined, 600);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.reason, lostReceipt ? 'ACTION_OUTCOME_UNKNOWN' : 'DEVICE_OFFLINE');
+  assert.deepEqual(launches, ['example.reader']);
+  assert.equal(service.listPendingActions(id).length, lostReceipt ? 1 : 0);
+  assert.equal(run.result.autoContinuable, undefined);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM service_runs').get().n, 1);
+  if (lostReceipt) return;
+  assert.match(run.result.answer, /断开.*重新连接.*核对/);
+  assert.equal(service.getDevice(id).state, 'offline');
+  assert.equal(failedReads, 1);
+  assert.equal(lateImages, 0);
+  assert.equal(run.result.captureError, undefined);
+  const events = service.events(run.id).items.filter(event => event.type === 'run.progress');
+  assert.deepEqual(events.filter(e => e.data.name === 'DEVICE_CONNECTION').map(e => e.data.status), ['DEVICE_OFFLINE']);
+  assert.ok(!events.some(e => e.data.name === 'PREVIEW_CAPTURE_FAILED'));
+});
+
 test('a previewed chat can sleep during inference and finish in the same run with only the requested action recorded', async t => {
   const recording = [], actions = [], checkpoints = [];
   const { service, id, state } = await fixture(t, {
@@ -1065,6 +1124,62 @@ test('restart preserves completed records and fails claimed work without repeati
   const service = await context.restart();
   assert.equal(service.getRun(accepted.id).reason, 'RUN_INTERRUPTED');
   assert.equal(state.taps, 1);
+});
+
+test('disconnection takes precedence over cleanup and diagnosis recovers the exact prior session', async t => {
+  const { service, id, state, db, drivers } = await fixture(t);
+  const run = async kind => waitForRun(service, (await accept(service, id, kind, {})).id);
+  const recovered = [];
+  let ready = false;
+  drivers.recover = async owned => {
+    recovered.push(owned.sessionId);
+    if (!ready) throw Error('APPIUM_UNREACHABLE');
+  };
+  state.onClose = async () => { throw Error('lost close reply'); };
+  const capture = await run('capture');
+  assert.equal(capture.cleanupError, 'DEVICE_SESSION_CLOSE_FAILED');
+  const owner = JSON.parse(db.prepare('SELECT descriptor FROM service_owned_sessions WHERE runId=?').get(capture.id).descriptor);
+  assert.equal(service.getDevice(id).state, 'driver_unavailable');
+  state.offline = true;
+  const [offline] = await service.listDevices(true);
+  assert.equal(offline.state, 'offline');
+  assert.equal(offline.errorCode, undefined);
+  assert.equal((await run('diagnose')).result.controllable, false);
+  state.offline = false;
+  assert.equal((await service.listDevices(true))[0].errorCode, 'DEVICE_SESSION_CLOSE_FAILED');
+  const blocked = await run('diagnose');
+  assert.equal(blocked.result.probes.at(-1).error, 'DEVICE_SESSION_CLOSE_FAILED');
+  assert.equal(state.opens, 1);
+  ready = true;
+  state.onClose = undefined;
+  assert.equal((await run('diagnose')).result.controllable, true);
+  assert.equal(service.getDevice(id).state, 'available');
+  assert.equal(state.opens, 2);
+  assert.ok(recovered.length >= 3 && recovered.every(session => session === owner.sessionId));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM service_owned_sessions').get().n, 0);
+  assert.equal(state.taps, 0);
+});
+
+test('Appium cleanup accepts a missing session but never treats generic errors as proof', async t => {
+  const { NativeServiceDrivers } = await import('../../dist/service/devices/drivers.js');
+  const drivers = new NativeServiceDrivers({ appiumMode: 'managed' });
+  const owned = { endpoint: 'http://127.0.0.1:4723', sessionId: 'owned', ports: [8200], managed: false };
+  let response = 'unknown error';
+  t.mock.method(globalThis, 'fetch', async (url, { method }) => {
+    assert.equal(url, owned.endpoint + '/session/owned');
+    assert.equal(method, 'DELETE');
+    if (response instanceof Error) throw response;
+    return Response.json({ value: { error: response } }, { status: 404 });
+  });
+  await assert.rejects(drivers.recover(owned), /unknown error/);
+  response = 'invalid session id';
+  await drivers.recover(owned);
+  response = new DOMException('expired', 'TimeoutError');
+  await assert.rejects(drivers.recover({ ...owned, managed: true }), /expired/);
+  response = new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } });
+  await assert.rejects(drivers.recover(owned), /fetch failed/);
+  await drivers.recover({ ...owned, managed: true });
+  await drivers.close();
 });
 
 test('external Appium receives separate local forwarding ports and only this service closes its sessions', async (t) => {

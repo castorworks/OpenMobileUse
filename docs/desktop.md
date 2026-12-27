@@ -8,6 +8,19 @@ On startup the workbench checks its managed local service. If the service is old
 
 For older services without an idle shutdown endpoint, the workbench verifies the local process, launch arguments and log. It then locks the task database and checks for unfinished tasks and active device sessions. If it cannot verify ownership or confirm that the service is idle, it leaves the process running. Manually started services, custom connections and known newer versions are also left running.
 
+## Reload the local service from source
+
+On Windows or macOS, run these commands from the repository root to load a new service build without bringing a window to the foreground. Use `npm.cmd` if PowerShell blocks `npm.ps1`.
+
+```text
+npm run build
+npm --prefix desktop start -- --reload-build
+```
+
+The command uses the saved local workbench credential and validates the service configuration before asking the managed loopback service to stop when idle. It leaves custom connections, manually started services and known newer builds alone. If a task or recording is active, wait for it to finish before retrying. The command does not issue a token or save new settings.
+
+The JSON result reports `status: "ready"` and the verified `buildId`. An open workbench checks the connection every five seconds and reconnects to the new port automatically. The command restarts only the service. Reopen the workbench to load desktop code changes or refresh its own build identifier.
+
 ## Automatic continuation
 
 When the service advertises continuation support, Desktop requests up to two additional runs after a safe timeout. Closing Desktop leaves accepted work running. Use Stop to cancel. Older servers require manual continuation.
@@ -42,7 +55,23 @@ On Windows and macOS, selecting an available device starts a live view in the ri
 
 On Android and HarmonyOS, the hint below the picture shows when you can click, hold and drag directly. Mouse down makes contact immediately. Dragging moves the phone's content while the button is held. Releasing lifts the finger. Press Escape to end the contact. Moving off the picture, switching devices or losing focus also releases it. Scroll vertically with a mouse wheel or trackpad. Right-click or Control-click to go back.
 
-Native touch requires the `devices:control` permission on a custom service. The managed local service already grants it. The service reserves the device for one contact at a time. Wait for an active task or review to finish. If native input is unavailable, **Live** and **Auto-refresh** still accept clicks and swipes through the checked step controls after release. On iPhone, use the app's back button.
+Direct control requires the `devices:control` permission on a custom service. The managed local service already grants it. The service reserves the device for one contact at a time. Wait for an active task or review to finish. On iPhone, use the app's back button.
+
+Android supports direct control in visual mode. You can tap a playing video or the buttons around it while the picture changes. If native touch is unavailable, the workbench sends the gesture over ADB on release. Right-click also sends Back over ADB. The phone applies input to its current screen, so check where the tap landed if the preview is delayed.
+
+### Phone shortcuts
+
+The vertical strip at the bottom right of the preview contains **Save screenshot**, **Hide keyboard**, **Recent apps**, **Home screen** and **Back**, from top to bottom. Hover to see each name. The strip works in live and paused views. System keys are disabled when the phone is busy, locked or awaiting action review.
+
+Save screenshot exports the displayed phone image as a PNG at the preview's original pixel dimensions, without the workbench frame or selection overlays. It does not add a recording step. The other buttons use the service's single-step actions and support both conversation recording and skill demonstrations. Home screen sends the foreground app to the background.
+
+On iPhone, pause the preview and check the app's navigation control before using Back. Recent apps uses a swipe up and hold from the bottom edge, which may be unavailable on models with a physical Home button. Check the result on the phone screen.
+
+### Restore the preview after a disconnect
+
+**Offline** means the service cannot reach the phone. If Windows detects the phone but `adb devices -l` does not list it, check the USB cable, USB debugging and the authorization prompt on the phone. Once the selected phone reconnects and is idle, the workbench refreshes the preview and keeps the conversation and draft. Check the last action on the phone before manually continuing the task.
+
+**Session cleanup pending** means the phone is online but the service has yet to confirm that the preceding automation session closed. The service retries cleanup automatically. Select **Connection diagnostics** to check immediately. Cleanup never replays phone actions.
 
 ### Android visual mode
 
@@ -96,7 +125,11 @@ With screenshots enabled, ask “Open the search box in my notes” or “Open t
 
 With screenshots enabled, the chat model (such as `deepseek-flash`) handles visual location by default. Hosts can also [configure a separate locator](cli.md#locating-graphical-buttons-by-description). Screenshot settings name potential image recipients.
 
-The chat model can choose to tap, swipe, go back, launch an app, enter text in an ordinary field or summarize what it sees. For example, it can use the Android Home action when you ask to return to the home screen. If the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run’s instructions on the phone.
+For a standalone “Go home” or “Return to the home screen” request, the service invokes the system Home action directly and checks twice that the launcher is in the foreground. You can leave live preview running while a video plays. Observe-only mode blocks this action.
+
+For “Close WeChat” or “Minimize WeChat”, the service first confirms WeChat is in the foreground, then returns to the home screen and verifies the launcher. It leaves the app signed in, preserves notification settings and does not force-stop the process. If it cannot confirm the foreground app, the screen stays unchanged. Recordings store the verified `goHome` step and its source app.
+
+For multi-step tasks, the chat model can choose to tap, swipe, go back, launch an app, enter text in an ordinary field or summarize what it sees. If the foreground window or target changes, the service checks the screen again before acting. If a sensitive screen or system dialog appears, follow the run’s instructions on the phone.
 
 For text entry, the service identifies an editable field and reads back its full value. A suggested search term can be a placeholder. A visible keyboard or text in a screenshot alone cannot identify the input target. If the only editor has no ID or label, is focused, and has a readable value, choose **Focused text field** in **Manual controls**.
 

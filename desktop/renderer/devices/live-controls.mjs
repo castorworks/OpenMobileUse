@@ -28,16 +28,16 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
 
   function nativeTouch() {
     const stream = current();
-    // A locked phone or a missing control tree needs a checked live action.
-    // Direct touch, keyboard and clipboard would skip the snapshot check.
-    const s = state();
-    return !!(stream?.nativeTouch && stream.format === 'h264' && !s.blockedReason && !s.diagnostic?.visualFallback &&
+    // Pointer input targets the live surface, including when Android has no control tree.
+    return !!(stream?.nativeTouch && stream.format === 'h264' && !state().blockedReason &&
       typeof api.liveTouch === 'function' &&
       ui.devices.some(item => item.id === stream.device && ['android', 'harmony'].includes(item.platform)));
   }
 
   function clipboard() {
-    return !!(current()?.clipboard && nativeTouch() && typeof api.liveClipboard === 'function');
+    const { diagnostic } = state();
+    return !!(current()?.clipboard && nativeTouch() && !diagnostic?.visualFallback && diagnostic?.controllable !== false &&
+      typeof api.liveClipboard === 'function');
   }
 
   function keyboard() {
@@ -53,7 +53,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
       ui.model?.connectionStatus === 'online' && !s.active && !s.busy && !s.watchError &&
       !s.reviewAfterRun && !s.pendingActions.length &&
       !(s.recordManual && s.loadingChat && s.libraryVersion !== s.liveLibraryVersion) &&
-      (s.diagnostic?.controllable !== false || s.blockedReason));
+      (device.platform === 'android' || s.diagnostic?.controllable !== false || s.blockedReason));
   }
 
   function review(id, s, reason) {
@@ -80,10 +80,14 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
       try {
         const send = (...args) => api.liveAction(id, stream.id, step, canvas.width, canvas.height,
           chat?.id, chat?.revision, stream.displayedFrame, ...args);
-        const { result, chatId } = await (ui.recorder?.recording(id) ? ui.recorder.capture(id, send) : send());
+        const { result, chatId } = await (ui.recorder?.recording(id)
+          ? ui.recorder.capture(id, send, step.action === 'tap' ? canvas : undefined) : send());
         if (result.status !== 'succeeded') throw Error(result.reason || 'LIVE_ACTION_FAILED');
-        s.blockedReason = undefined;
-        s.diagnostic = { controllable: true, visualFallback: result.visualFallback === true };
+        // A direct gesture provides no new information about the control tree.
+        if (!result.directInput) {
+          s.blockedReason = undefined;
+          s.diagnostic = { controllable: true, visualFallback: result.visualFallback === true };
+        }
         if (chat) {
           await refreshLibrary(id, chatId || chat.id);
         }
@@ -336,6 +340,7 @@ export function bindLiveControls(ui, { preview, renderFrame, message, refreshLib
   };
   return {
     cancel, nativeTouch, clipboard, keyboard,
+    get touching() { return !!press; },
     cancelTouch() { if (press?.gestureId) cancel(); },
     sync() {
       const enabled = ready(), shortcuts = clipboard();

@@ -107,7 +107,7 @@ async function discoveryRows(tab: Tabs, signal: AbortSignal, recognize: ScreenTe
   if (!video || !scan || scan.y - video.y < .04 || Math.abs(video.x - scan.x) > .035)
     throw Error('WECHAT_DISCOVERY_UNVERIFIED');
   const direct = label('搜一搜');
-  return direct && Math.abs(direct.x - scan.x) < .035 && direct.y > scan.y + .04 ? direct : undefined;
+  return { video, direct: direct && Math.abs(direct.x - scan.x) < .035 && direct.y > scan.y + .04 ? direct : undefined };
 }
 
 function samePoint(a: Point, b: Point) {
@@ -123,7 +123,7 @@ async function verifiedTabs(device: StepDevice, a: View, b: View, signal: AbortS
 }
 
 async function searchPoint(route: WechatRoute, view: View, tab: Tabs, signal: AbortSignal, recognize: ScreenTextRecognizer) {
-  const direct = await discoveryRows(tab, signal, recognize);
+  const { direct } = await discoveryRows(tab, signal, recognize);
   if (route === 'wechatSearch') {
     if (!direct) throw Error('WECHAT_SEARCH_ENTRY_UNAVAILABLE');
     return direct;
@@ -132,6 +132,33 @@ async function searchPoint(route: WechatRoute, view: View, tab: Tabs, signal: Ab
     (png, size, signal) => recognize(png, { ...size, singleLine: true }, signal));
   if (hit?.kind !== 'open') throw Error('WECHAT_GLOBAL_SEARCH_UNAVAILABLE');
   return hit;
+}
+
+// The right side of the Channels entry may animate. Verify the fixed label
+// and selected tab instead of requiring the entire Discovery page to freeze.
+export async function tapWechatChannels(device: StepDevice, identity: string, a: View, b: View,
+  read: () => Promise<View>, signal: AbortSignal, recognize: ScreenTextRecognizer) {
+  let pair = await verifiedTabs(device, a, b, signal, recognize);
+  if (pair[1].selected !== 2) {
+    a = (await runWechatRoute(device, identity, 'wechatDiscovery', a, b, false, read, signal, recognize)).view;
+    b = await read();
+    pair = await verifiedTabs(device, a, b, signal, recognize);
+  }
+  const [first, second] = await Promise.all(pair.map(tab => discoveryRows(tab, signal, recognize)));
+  if (!samePoint(first.video, second.video)) throw Error('STALE_OBSERVATION');
+  const reference = pair[1];
+  const strip = { left: 110, top: Math.round(second.video.y * reference.height) - 45, width: 250, height: 90 };
+  const pixels = await reference.image.clone().extract(strip).raw().toBuffer();
+  await new ActionExecutor(device, identity, signal).tapWhen(async fresh => {
+    if (!samePage(b, fresh, home) || !sameVerifiedVisualWindow(b, fresh)) throw Error('STALE_OBSERVATION');
+    const current = sharp(await observationImage(device, fresh)).resize({ width }).removeAlpha().toColourspace('srgb');
+    const [label, bottom] = await Promise.all([
+      current.clone().extract(strip).raw().toBuffer(),
+      current.clone().extract({ left: 0, top: reference.height - 135, width, height: 135 }).raw().toBuffer(),
+    ]);
+    if (!label.equals(pixels) || !bottom.equals(reference.bottom)) throw Error('STALE_OBSERVATION');
+    return second.video;
+  });
 }
 
 // Only the exact declared destination counts. Global search may immediately

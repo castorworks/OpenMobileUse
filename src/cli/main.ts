@@ -13,9 +13,11 @@ import { readStepArguments } from './steps.js';
 import { saveCapture, uuid } from './artifacts.js';
 import { agentMetrics, progressEvents, runAndWait } from './runs.js';
 import { compactObservation, observeArgs } from './observe.js';
+import { finishVideoTask, recordingFlags, recordingOptions, videoCommand } from './video.js';
+import { recordingCommand, recordingManagement } from '../service/recording/commands.js';
 import { object } from '../shared/validation.js';
 
-const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'back', 'waitFor', 'switchApp', 'dismissKeyboard',
+const stepCommands = ['tap', 'swipe', 'input', 'launch', 'goHome', 'recentApps', 'back', 'waitFor', 'switchApp', 'dismissKeyboard',
   'longPress', 'doubleTap', 'drag', 'placeCursor', 'editMenu'];
 const bluetoothTask = 'settings.bluetoothRoundTrip';
 const json = (value: unknown) => console.log(JSON.stringify(value, null, 2));
@@ -41,6 +43,8 @@ function commonArgs(args: string[]) {
       monitor: { type: 'boolean' },
       detach: { type: 'boolean' },
       'timeout-ms': { type: 'string' },
+      'record-seconds': { type: 'string' },
+      ...recordingFlags,
       conversation: { type: 'string' },
       import: { type: 'string' },
       task: { type: 'string' },
@@ -105,6 +109,12 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   }
   const baseURL = process.env.OMU_API_URL ?? (await discoverLocalConnection())?.url;
   const api = new ApiClient({ baseURL, token: process.env.OMU_API_TOKEN ?? '' });
+  if (command === 'video') {
+    const result = await videoCommand(api, args);
+    json(result);
+    if ('status' in result && result.status === 'failed') process.exitCode = 1;
+    return;
+  }
   if (command === 'recording') {
     const { values: { conversation, output, through } } = parseArgs({ args, options: {
       conversation: { type: 'string' }, output: { type: 'string' }, through: { type: 'string' }, json: { type: 'boolean' },
@@ -175,6 +185,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     json(settings);
     return;
   }
+  const task = command === 'task';
+  if (task) command = 'chat';
   const act = command === 'act';
   const action = act ? args.shift() : command;
   if (act && (!action || !stepCommands.includes(action))) throw Error('INVALID_STEP');
@@ -183,6 +195,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     ? await readStepArguments(action, args, () => streamText(process.stdin), act)
     : undefined;
   const values = single || observe ? { device: single?.device ?? observe?.device } : commonArgs(args);
+  const screenRecording = recordingOptions(values['record-seconds'], values);
+  if (screenRecording && command !== 'chat' && command !== 'agent') throw Error('INVALID_VIDEO_OPTIONS');
   const timeout = values['timeout-ms'];
   if (timeout !== undefined && (command !== 'chat' || !/^[1-9]\d{0,8}$/.test(timeout))) throw Error(messages.chatInvalidOptions);
   const limit = values['max-continuations'];
@@ -268,7 +282,8 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     if (!message || message.length > 2000) throw Error(messages.chatMessageRequired);
     if (values.task !== undefined) throw Error(messages.chatInvalidOptions);
     if (output) {
-      if (extname(output).toLowerCase() !== '.md') throw Error(messages.guideOutputRequired);
+      if (task && extname(output).toLowerCase() !== '.mp4') throw Error('INVALID_VIDEO_OPTIONS');
+      if (!task && extname(output).toLowerCase() !== '.md') throw Error(messages.guideOutputRequired);
       const existing = await lstat(output).catch((error) => {
         if (error.code !== 'ENOENT') throw error;
       });
@@ -286,7 +301,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     }
     request = { deviceId, kind: 'chat', timeoutMs: timeout ? Number(timeout) : undefined, input: { message, modelProfile, useImages: !!values.vision, guideRef,
       constraints: mode || forbiddenEffects ? { mode: mode as 'observe' | 'read' | 'operate' | undefined, forbiddenEffects } : undefined,
-      maxModelCalls: calls ? Number(calls) : undefined,
+      maxModelCalls: calls ? Number(calls) : undefined, screenRecording,
       conversationId, conversationETag, maxContinuations: limit === undefined ? undefined : Number(limit) } };
     if (values.detach) {
       json(await api.submitRun(request));
@@ -299,7 +314,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     const taskInput = /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(task) && !task.endsWith('.json')
       ? { taskId: task }
       : { task: JSON.parse(await readFile(task, 'utf8')) };
-    request = { deviceId, kind: 'agent', input: { ...taskInput, modelProfile, useImages: !!values.vision, repeat } };
+    request = { deviceId, kind: 'agent', input: { ...taskInput, modelProfile, useImages: !!values.vision, repeat, screenRecording } };
   } else {
     throw Error(cliHelp(messages));
   }
@@ -327,6 +342,20 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     cancelError,
   };
   let succeeded = run.status === 'succeeded';
+  if (task) {
+    if (succeeded && run.result?.screenRecording && !recordingManagement(recordingCommand(String(values.message)))) {
+      const final = await finishVideoTask(api, run.result.screenRecording, String(values.message), output);
+      json({ ...report, ...final });
+      process.exitCode = final.status === 'succeeded' ? 0 : 1;
+    } else if (succeeded && output) {
+      json({ ...report, status: 'failed', reason: 'RECORDING_NOT_STARTED' });
+      process.exitCode = 1;
+    } else {
+      json(report);
+      process.exitCode = succeeded ? 0 : 1;
+    }
+    return;
+  }
   if (!succeeded && !values.json && !args.includes('--json') && command !== 'doctor' && run.reason) {
     const hint = diagnosticHint(locale, run.reason);
     if (hint) console.error(hint);
@@ -406,7 +435,7 @@ export async function runCli() {
     const options = readCliLanguage(process.argv.slice(2), locale);
     locale = options.locale;
     jsonOutput = options.args.includes('--json');
-    agentCommand = ['observe', 'act', 'runs', 'anti-idle', 'recording', 'replay'].includes(options.args[0]);
+    agentCommand = ['observe', 'act', 'runs', 'anti-idle', 'recording', 'replay', 'video', 'task'].includes(options.args[0]);
     await main(options.args, locale);
   } catch (error) {
     if (error instanceof ApiError) {

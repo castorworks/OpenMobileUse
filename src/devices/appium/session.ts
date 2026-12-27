@@ -65,10 +65,10 @@ export class AppiumSession {
     return new AppiumSession(platform, id, sessionId, sessions + '/' + encodeURIComponent(sessionId), dispatch);
   }
 
-  static async closeSession(endpoint: string, sessionId: string) {
+  static async closeSession(endpoint: string, sessionId: string, timeoutMs?: number) {
     const url = appiumEndpoint(endpoint).href.replace(/\/$/, '') + '/session/' + encodeURIComponent(sessionId);
     try {
-      await request(url, 'DELETE');
+      await request(url, 'DELETE', undefined, timeoutMs);
     } catch (error) {
       if (!(error instanceof AppiumError && error.code === 'invalid session id')) throw error;
     }

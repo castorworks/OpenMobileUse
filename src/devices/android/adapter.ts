@@ -46,7 +46,25 @@ export function bridgeForeground(displays: string, activities: string, expected?
   return bridgeWindow(displays, activities, expected).app;
 }
 
-type BridgeGesture = { kind: 'back' } | Extract<Step, { kind: 'swipe' } | { kind: 'tap'; point: unknown }>;
+type BridgeGesture = { kind: 'back' } | Extract<Step, { kind: 'swipe' | 'recentApps' } | { kind: 'tap'; point: unknown }>;
+
+// Build the same bounded, display-relative arguments for live input and
+// verified automation. The caller owns authorization and dispatch.
+export function androidInputArgs(step: BridgeGesture | Extract<Step, { kind: 'longPress' }>, view?: View) {
+  if (step.kind === 'back') return ['keyevent', 'KEYCODE_BACK'];
+  if (step.kind === 'recentApps') return ['keyevent', 'KEYCODE_APP_SWITCH'];
+  if (!view) throw Error('DISPLAY_GEOMETRY_UNAVAILABLE');
+  const points = step.kind === 'swipe' ? [step.from, step.to] : [step.point];
+  if (points.some(p => ![p.x, p.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)))
+    throw Error('COORDINATE_OUT_OF_RANGE');
+  if (step.kind === 'tap') {
+    const { x, y } = pointInView(view, step.point);
+    return ['tap', String(x), String(y)];
+  }
+  if (!Number.isInteger(step.duration) || step.duration < 1 || step.duration > 10_000) throw Error('INVALID_SWIPE');
+  const { from, to = from } = step.kind === 'longPress' ? { from: pointInView(view, step.point) } : motionPoints(view, step);
+  return ['swipe', String(from.x), String(from.y), String(to.x), String(to.y), String(step.duration)];
+}
 
 export function androidCapabilities(options: WebDriverOptions, legacyIdleTimeoutMs?: number) {
   const caps: Record<string, unknown> = {
@@ -140,6 +158,15 @@ export class AndroidAdapter {
   get usingBridge() { return !!this.bridged; }
   clearBridge() { this.bridged = undefined; }
 
+  // The activity reported before a long /source may have been a splash
+  // screen. This is only a candidate for a new capture, never a gesture.
+  async windowAfterTimeout(previous: View) {
+    const [displays, activities] = await this.bridgeReports();
+    const current = bridgeWindow(displays, activities);
+    if (current.app !== previous.app) throw Error('STALE_OBSERVATION: ANDROID_VISUAL_FOCUS_CHANGED');
+    return { ...previous, ...current };
+  }
+
   async recheckBridgeWindow() {
     const last = this.bridged;
     if (!last) return;
@@ -177,21 +204,7 @@ export class AndroidAdapter {
       throw Error('STALE_OBSERVATION');
     screenAvailable(view);
     checkVisualTarget(view, step);
-    let args: string[];
-    if (step.kind === 'back') args = ['keyevent', 'KEYCODE_BACK'];
-    else {
-      const points = step.kind === 'tap' ? [step.point] : [step.from, step.to];
-      if (points.some(p => ![p.x, p.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)))
-        throw Error('COORDINATE_OUT_OF_RANGE');
-      if (step.kind === 'tap') {
-        const { x, y } = pointInView(view, step.point);
-        args = ['tap', String(x), String(y)];
-      } else {
-        if (!Number.isInteger(step.duration) || step.duration < 1 || step.duration > 10_000) throw Error('INVALID_SWIPE');
-        const { from, to } = motionPoints(view, step);
-        args = ['swipe', String(from.x), String(from.y), String(to.x), String(to.y), String(step.duration)];
-      }
-    }
+    const args = androidInputArgs(step, view);
     const [safety, [displays, activities]] = await Promise.all([
       checkVisualWindow(this, view.app, view.window, view), this.bridgeReports(),
     ]);

@@ -65,6 +65,34 @@ test('Desktop defaults to automatic local mode and remembers separate encrypted 
   assert.equal(JSON.parse(saved).mode, 'local');
 });
 
+test('local maintenance never decrypts custom credentials or changes the saved configuration', async t => {
+  const { directory, filename } = await settingsDir(t);
+  const stateDirectory = join(directory, 'api');
+  const local = { endpoint: autoAddress, stateDirectory,
+    cipher: (await tokenStore.encryptStringAsync(autoToken)).toString('base64') };
+  const custom = { endpoint: 'https://custom.example',
+    cipher: (await tokenStore.encryptStringAsync(manualToken)).toString('base64') };
+  const settings = JSON.stringify({ mode: 'local', local, custom });
+  await writeFile(filename, settings);
+  const seen = [];
+  const secure = {
+    async decryptStringAsync(value) {
+      seen.push(value.toString('base64'));
+      return tokenStore.decryptStringAsync(value);
+    },
+  };
+  const prefs = new Preferences(secure);
+  await prefs.load({ localOnly: true });
+  assert.deepEqual(prefs.clientConfig(), { baseURL: autoAddress, token: autoToken, stateDirectory });
+  assert.equal(await readFile(filename, 'utf8'), settings);
+  process.env.OMU_API_URL = autoAddress;
+  await assert.rejects(new Preferences(secure).load({ localOnly: true }), /LOCAL_SERVICE_NOT_MANAGED/);
+  delete process.env.OMU_API_URL;
+  await writeFile(filename, JSON.stringify({ mode: 'custom', local, custom }));
+  await assert.rejects(new Preferences(secure).load({ localOnly: true }), /LOCAL_SERVICE_NOT_MANAGED/);
+  assert.deepEqual(seen, [local.cipher]);
+});
+
 test('Desktop display language starts with the system locale and survives connection settings writes', async (t) => {
   const { filename } = await settingsDir(t);
   await writeFile(filename, JSON.stringify({ endpoint: 'https://old.example', model: 'legacy' }));

@@ -1,4 +1,6 @@
 import { intentReply } from '../helpers/intent.mjs';
+import { recordingPackets } from '../helpers/recording-packets.mjs';
+import { verifiedAndroidVisualView } from '../../dist/perception/capture.js';
 import assert from 'node:assert/strict';
 import { chatArguments } from '../helpers/chat-call.mjs';
 import { execFile } from 'node:child_process';
@@ -390,6 +392,28 @@ test('a timed-out like cannot be clicked a second time by a service continuation
   assert.equal(first.result.autoContinuable, undefined);
   assert.equal(first.result.continuedBy, undefined);
   assert.deepEqual(actions, ['tap']);
+});
+
+test('recentApps is a model-free step, never a live gesture or a verified foreground claim', async t => {
+  const { url, device, actions, submit, accepted, wait, model } = await setup(t, {});
+  const step = { action: 'recentApps' };
+  assert.equal((await submit('step', { step: { ...step, x: .5 } })).status, 400);
+  assert.equal((await submit('step', { step, livePreview: { id: randomUUID(), width: 100, height: 150, frame: 1 } })).status, 400);
+  assert.equal((await submit('step', { step, observationId: 'back-' + randomUUID() })).status, 409);
+  assert.deepEqual(actions, []);
+  const { stdout } = await promisify(execFile)(process.execPath,
+    ['dist/cli.js', 'recentApps', '--device', device.id, '--json'], {
+      env: { ...process.env, OMU_API_URL: url, OMU_API_TOKEN: secret }, timeout: 15000,
+    });
+  const result = JSON.parse(stdout);
+  assert.equal(result.status, 'succeeded', result.reason);
+  assert.equal(result.action, 'recentApps');
+  assert.equal(result.foregroundVerified, undefined);
+  const recorded = await wait((await accepted('step', { step, recordSkill: true })).id);
+  assert.equal(recorded.status, 'succeeded', recorded.reason);
+  assert.deepEqual(recorded.result.skillStep, { ...step, inApp: app });
+  assert.deepEqual(actions, ['recentApps', 'recentApps']);
+  assert.deepEqual(model.calls, []);
 });
 
 test('versioned CLI recording round trip and versionless HTTP replay are guarded, private and model-free', async t => {
@@ -823,6 +847,51 @@ test('an unlock reply resumes a numbered request without a separate planning rou
   assert.deepEqual(model.dialogue.at(-1), { user: message });
 });
 
+for (const message of ['返回桌面', '关闭微信']) test('workbench Home restores a read-mode checkpoint on a moving video for ' + message, async t => {
+  const { directory, accepted, wait, submit, get, drivers, device, model, image } = await setup(t, {});
+  const grant = { subject: 'local-admin', permissions: ['*'], devices: ['*'] };
+  const data = new ApiData(join(directory, 'api'));
+  const previous = mode => {
+    const runId = randomUUID();
+    const { id, turn } = data.beginConversation(grant, { kind: 'chat', input: { message } }, device, runId);
+    data.checkpoint(id, runId, { request: message, constraints: { mode }, review: false });
+    data.completeConversation({ id, runId, turn, status: 'failed', reason: 'MODEL_STOPPED' });
+    return { message: '继续', conversationId: id, conversationETag: data.getConversation(grant, id).etag };
+  };
+  const allowed = previous('read'), denied = previous('observe');
+  data.close();
+  let reads = 0, home = 0;
+  const open = drivers.open;
+  drivers.open = async (target, dispatch, ...args) => {
+    const session = await open(target, dispatch, ...args);
+    const base = { width: 100, height: 150, rotation: 0, controls: [] };
+    session.device.snapshot = async () => home ? { ...base, app: 'test.launcher', window: 'home' } :
+      verifiedAndroidVisualView({ ...base, app: 'com.tencent.mm', window: '.plugin.finder.ui.FinderHomeAffinityUI',
+        windowIdentity: 'video', visualEditorInactive: true }, 'frame-' + ++reads, image);
+    session.device.goHome = async () => {
+      await dispatch('goHome', async () => { home++; });
+      return 'test.launcher';
+    };
+    session.device.foregroundApp = async () => home ? 'test.launcher' : 'com.tencent.mm';
+    return session;
+  };
+  assert.equal((await submit('chat', { message, constraints: { mode: 'observe' } })).status, 422);
+  const blocked = await wait((await accepted('chat', denied)).id);
+  assert.equal(blocked.reason, 'ACTION_NOT_AUTHORIZED');
+  assert.equal(home, 0);
+  const run = await wait((await accepted('chat', allowed, randomUUID(), { preview: true })).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.answer, message === '返回桌面' ? '已返回手机桌面。' :
+    '已将微信退到后台，并确认已返回手机桌面。未强制停止应用。');
+  assert.equal(run.result.confirmedStepCount, 1);
+  assert.equal(run.result.modelCalls, 0);
+  assert.equal(run.result.frame.app, 'test.launcher');
+  assert.equal(home, 1);
+  assert.deepEqual(model.calls, []);
+  assert.deepEqual((await get('/api/conversations/' + allowed.conversationId + '/recording')).steps,
+    [{ action: 'goHome', inApp: 'com.tencent.mm' }]);
+});
+
 test('resuming an older ranked collection gives the model the saved findings without running its old route', async t => {
   const { directory, accepted, wait, model, actions, device } = await setup(t);
   const message = `在 ${app} 搜索书店，按顺序给我前 3 家的名称`;
@@ -984,6 +1053,49 @@ test('capture can request icons without requiring a configured SDK', async (t) =
   assert.ok(capture.result.observationId);
   assert.equal(capture.result.iconStatus, 'disabled');
   assert.deepEqual(capture.result.icons, []);
+});
+
+test('agent recording starts once after the last verified checkpoint and never after failure', async t => {
+  const { accepted, wait, drivers, request, actions, model } = await setup(t);
+  const starts = [];
+  drivers.recordScreen = async function* (_, signal, audio) {
+    starts.push({ audio, actions: actions.slice() });
+    yield* recordingPackets(audio);
+    await sleep(15000, undefined, { signal });
+  };
+  const task = {
+    schemaVersion: 1, id: 'test.record', goal: 'Open settings', apps: [app],
+    actions: [{ name: 'open', app, step: action }],
+    checkpoints: [{ name: 'done', app, target: { id: 'done' }, afterAction: 'open' }],
+  };
+  const input = { task, screenRecording: { durationSeconds: 7200, audio: false } };
+  const run = await wait((await accepted('agent', input)).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.screenRecording.status, 'recording');
+  assert.equal(run.result.screenRecording.durationSeconds, 7200);
+  assert.deepEqual(starts, [{ audio: false, actions: ['tap'] }]);
+  const stop = await request('/api/recordings/' + run.result.screenRecording.id + '/stop', { method: 'POST' });
+  assert.equal(checkJsonResponse(stop, 'POST', await stop.json()).status, 'completed');
+  model.choose = () => ['act', { action: 'unknown' }];
+  const failed = await wait((await accepted('agent', input)).id);
+  assert.equal(failed.status, 'failed');
+  assert.equal(starts.length, 1);
+});
+
+test('chat delegates only the navigation goal to the model and attaches a recording receipt', async t => {
+  const { accepted, wait, drivers, model } = await setup(t);
+  drivers.recordScreen = async function* (_, signal, audio) {
+    yield* recordingPackets(audio);
+    await sleep(15000, undefined, { signal });
+  };
+  const chat = await wait((await accepted('chat', { message: '打开设置，录屏 5 分钟' })).id);
+  assert.equal(chat.status, 'succeeded', chat.reason);
+  assert.equal(chat.result.screenRecording.durationSeconds, 300);
+  assert.ok(model.calls.length > 0);
+  assert.doesNotMatch(JSON.stringify(model.calls), /录屏/);
+  assert.match(chat.result.answer, /已开始录屏/);
+  const list = await wait((await accepted('chat', { message: '录屏列表' })).id);
+  assert.equal(list.result.screenRecordings[0].id, chat.result.screenRecording.id);
 });
 
 test('HTTP drives the shared device, conversation and agent services without Desktop', async (t) => {

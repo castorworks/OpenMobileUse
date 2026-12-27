@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { projectRoot as project } from '../../../dist/paths.js';
 import { promisify } from 'node:util';
 import { apiStateDirectory, discoverLocalConnection } from '../../../dist/service/local-connection.js';
+import { serviceVersionWarning } from '../../../dist/service/version.js';
 import { canRestartService, stopForUpgrade, stopManagedService } from './upgrade.mjs';
 
 const defaultEntry = join(project, 'dist', 'cli.js');
@@ -251,4 +252,43 @@ export function ensureLocalService(preferences, options = {}) {
 
 export function restartLocalService(preferences, options = {}) {
   return connect(preferences, options, restart);
+}
+
+// A service-only build reload never issues credentials or writes preferences.
+// The running workbench's connection monitor discovers the new port itself.
+export async function reloadLocalBuild(preferences, options = {}) {
+  const saved = preferences.config();
+  if (saved.mode !== 'local') throw Error('LOCAL_SERVICE_NOT_MANAGED');
+  if (saved.configError || saved.storageWarning) throw Error(saved.configError ?? saved.storageWarning);
+  const directory = options.stateDir === undefined ? apiStateDirectory() : resolve(options.stateDir);
+  const fetch = options.fetch ?? globalThis.fetch;
+  const signal = options.signal ?? AbortSignal.timeout(55000);
+  const previous = await discoverLocalConnection(directory, { fetch, signal });
+  if (!previous) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+  let stopped = false, info;
+  try {
+    const result = await restartLocalService(preferences, {
+      ...options, signal, instanceId: previous.instanceId, onRestart: () => { stopped = true; },
+    });
+    info = result.capabilities;
+  } catch (error) {
+    // A workbench monitoring the same directory can win the launch race.
+    // Only accept its replacement after the original confirmed an idle stop.
+    if (!stopped || !['LOCAL_SERVICE_INSTANCE_CHANGED', 'LOCAL_SERVICE_START_FAILED'].includes(error.message))
+      throw error;
+    const deadline = Date.now() + (options.timeoutMs ?? 25_000);
+    let next;
+    do {
+      next = await discoverLocalConnection(directory, { fetch, signal });
+      if (next || Date.now() >= deadline) break;
+      await sleep(150, undefined, { signal });
+    } while (!signal.aborted);
+    if (!next || next.instanceId === previous.instanceId) throw error;
+    info = await capabilities(next, preferences.clientConfig().token, fetch, signal);
+    if (!info) throw Error('LOCAL_SERVICE_AUTH_FAILED');
+  }
+  if (!canRestartService(info)) throw Error('LOCAL_SERVICE_NOT_MANAGED');
+  const warning = serviceVersionWarning(info);
+  if (warning) throw Error(warning);
+  return { status: 'ready', version: info.version, buildId: info.buildId, protocolVersion: info.protocolVersion };
 }

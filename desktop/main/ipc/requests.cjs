@@ -1,5 +1,19 @@
 const { clipboard, dialog, ipcMain, shell } = require('electron');
 const { writeFile, open } = require('node:fs/promises');
+const { extname, isAbsolute } = require('node:path');
+
+async function screenshotPng(bytes) {
+  if (!(bytes instanceof ArrayBuffer) || bytes.byteLength > 32 * 1024 * 1024) throw Error('INVALID_PNG');
+  const image = Buffer.from(bytes);
+  if (image.length < 45 || image.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452')
+    throw Error('INVALID_PNG');
+  // Decode and re-encode only the pixels. Never write opaque bytes, private
+  // metadata or a renderer-provided file name to the selected destination.
+  try {
+    const sharp = require('sharp');
+    return await sharp(image, { limitInputPixels: 16_777_216, failOn: 'error' }).png().toBuffer();
+  } catch { throw Error('INVALID_PNG'); }
+}
 
 function registerRequests({ window, pageURL, workbench, text, updateMenu, configureHost, chooseAndroidSdk, setupHosSdk, errorCode }) {
   const resources = {
@@ -40,6 +54,7 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     'importGuide',
     'exportGuide',
     'exportRecording',
+    'saveScreenshot',
     'reviewRecording',
     'confirmReplay',
     'discardReplay',
@@ -51,6 +66,7 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
   ];
   const trusted = event => window && !window.isDestroyed() && event.sender === window.webContents &&
     event.senderFrame === window.webContents.mainFrame && event.senderFrame?.url === pageURL;
+  let savingScreenshot = false;
   ipcMain.on('omu:live-preview-ack', (event, streamId) => {
     if (trusted(event)) workbench.live?.ack(streamId);
   });
@@ -58,6 +74,26 @@ function registerRequests({ window, pageURL, workbench, text, updateMenu, config
     if (!trusted(event) || !methods.includes(name))
       throw Error('Invalid workbench request');
     try {
+      if (name === 'saveScreenshot') {
+        if (savingScreenshot || args.length !== 1) throw Error('SCREENSHOT_UNAVAILABLE');
+        savingScreenshot = true;
+        try {
+          const image = await screenshotPng(args[0]);
+          if (!trusted(event)) throw Error('SCREENSHOT_UNAVAILABLE');
+          const file = await dialog.showSaveDialog(window, {
+            title: text('saveScreenshotTitle'),
+            defaultPath: text('screenshotName') + '-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png',
+            filters: [{ name: 'PNG', extensions: ['png'] }],
+          });
+          if (file.canceled) return { ok: true, value: false };
+          if (!trusted(event) || !file.filePath || !isAbsolute(file.filePath)) throw Error('SCREENSHOT_UNAVAILABLE');
+          const path = extname(file.filePath) ? file.filePath : file.filePath + '.png';
+          if (extname(path).toLowerCase() !== '.png') throw Error('SCREENSHOT_PNG_REQUIRED');
+          try { await writeFile(path, image, { flag: 'wx', mode: 0o600, flush: true }); }
+          catch (error) { throw Error(error.code === 'EEXIST' ? 'SCREENSHOT_EXISTS' : 'SCREENSHOT_SAVE_FAILED'); }
+          return { ok: true, value: true };
+        } finally { savingScreenshot = false; }
+      }
       if (name === 'liveKeyboard') {
         await workbench.liveKeyboard(args[0], args[1], args[2], {
           isFocused: () => trusted(event) && window.isFocused(),

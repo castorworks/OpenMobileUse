@@ -31,10 +31,13 @@ export function createStatus(ui) {
     const s = state();
     const count = ui.selected ? s.pendingActions.length : 0;
     const pending = count ? withDetail(counted('pendingActions', count), t('reviewHint')) : '';
-    const note = ui.selected ? describe(s.watchError) || resolveText(s.notice) || pending : '';
+    const device = ui.devices.find(item => item.id === ui.selected);
+    const issue = device?.state === 'offline' ? 'DEVICE_OFFLINE' :
+      device?.state === 'driver_unavailable' ? device.errorCode : undefined;
+    const note = ui.selected ? describe(issue || s.watchError) || resolveText(s.notice) || pending : '';
     if (note && ($('notice').hidden || $('notice').textContent !== note)) $('phone-tools').scrollTop = 0;
     $('notice').hidden = !note;
-    feedback('notice', note, (s.watchError ? 'warning' : s.notice ? s.noticeTone : count ? 'warning' : 'info') || 'info');
+    feedback('notice', note, (issue || s.watchError ? 'warning' : s.notice ? s.noticeTone : count ? 'warning' : 'info') || 'info');
   }
 
   function translateStatus() {

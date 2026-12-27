@@ -8,7 +8,7 @@ import { prepareReplay, replayRecording } from '../../automation/recording/repla
 import { executeRound, type Progress } from '../../automation/runner.js';
 import { compileStep } from '../../execution/steps.js';
 import { impacts } from '../../execution/intent.js';
-import { isRetiredInvocation, localOperation } from '../../ai/conversation/local.js';
+import { isRetiredInvocation, localOperation, permitsLocal } from '../../ai/conversation/local.js';
 import { object } from '../../shared/validation.js';
 import { mergeTokenUsage, type TokenUsage } from '../../shared/usage.js';
 import type { parseTask } from '../../automation/tasks/task.js';
@@ -136,7 +136,8 @@ export class RunExecution {
     const dialogue = chatLink?.dialogue ?? (chatLink && this.resources.conversationDialogue?.(
       json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn, model?.contextBytes,
     )) ?? [];
-    const message = String(request.input.message ?? '');
+    const message = job.recordingCommand?.action === 'start' && job.recordingCommand.goal
+      ? job.recordingCommand.goal : String(request.input.message ?? '');
     const previous = chatLink && continuing(message, dialogue.at(-1)?.reason)
       ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn)
       : undefined;
@@ -146,14 +147,14 @@ export class RunExecution {
     if (chatLink && isRetiredInvocation(command)) throw Error('UNSUPPORTED_COMMAND');
     const direct = chatLink ? localOperation(command) : undefined;
     let constraints = chatConstraints(request.input.constraints, previous?.constraints);
-    if (direct && constraints?.mode && constraints.mode !== 'operate') throw Error('ACTION_NOT_AUTHORIZED');
+    if (direct && !permitsLocal(direct, constraints?.mode)) throw Error('ACTION_NOT_AUTHORIZED');
     // Discover only from this turn's user message. Do not carry a previous
     // guide or its body across continuation checkpoints.
     const guide = chatLink && (request.input.guideRef !== undefined || (!previous && model))
       ? resolveChatGuide(this.resources, json<ServicePrincipal>(row.principal), platform, command,
           request.input.guideRef, direct) : undefined;
     const guideRef = guide && { id: guide.id, version: guide.version };
-    const popup = direct?.kind === 'handoffText' ? undefined : direct?.kind;
+    const popup = direct?.kind === 'dismissPopup' || direct?.kind === 'skipAd' ? direct.kind : undefined;
     // The source value is transient. Do not persist it as a preview image.
     const handoff = direct?.kind === 'handoffText';
     // A locked screen can interrupt a continuation before the first observation.
@@ -347,10 +348,14 @@ export class RunExecution {
       );
       // Only reuse an immediately preceding read as the pre-screenshot sample.
       // captureView still takes a new PNG and validates it against a second read.
-      const initialView = chat.reason !== 'TIME_BUDGET' &&
+      // Preserve the original failure and receipts. A second request to a
+      // dead session cannot supply a reliable end-of-turn picture.
+      const canRead = !['TIME_BUDGET', 'DEVICE_OFFLINE', 'DEVICE_UNAVAILABLE', 'AUTHORIZATION_REQUIRED',
+        'DEVICE_IDENTITY_CONFLICT', 'APPIUM_SESSION_UNAVAILABLE', 'APPIUM_UNREACHABLE'].includes(chat.reason ?? '');
+      const initialView = canRead &&
         performance.now() - lastViewAt < 500 ? lastView : undefined;
       if (initialView && !signal.aborted) check();
-      const showPreview = preview && !signal.aborted && chat.reason !== 'TIME_BUDGET';
+      const showPreview = preview && !signal.aborted && canRead;
       return {
         completedBeforePreview: showPreview ? completedBeforePreview(run, deadline) : undefined,
         status: chat.status === 'succeeded' ? 'succeeded' : 'failed',

@@ -89,7 +89,7 @@ test('moving capture credentials permit only system Back at submission and again
   for (const step of [
     { action: 'tap', x: 0.2, y: 0.4 }, { action: 'tap', id: 'review' },
     { action: 'swipe', fromX: 0.5, fromY: 0.7, toX: 0.5, toY: 0.5 },
-    { action: 'input', id: 'field', text: '米线' }, { action: 'goHome' },
+    { action: 'input', id: 'field', text: '米线' }, { action: 'goHome' }, { action: 'recentApps' },
   ]) {
     await assert.rejects(prepare(request(step)), stale);
     await assert.rejects(dispatch(request(step)), stale);

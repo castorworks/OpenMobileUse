@@ -24,7 +24,7 @@ import type { CollectedItem } from './item-collection.js';
 import { nativeDispatcher, type PendingInput, type PendingLaunch, type SingleSwipe } from './dispatch.js';
 import { ActionReceipts } from './action-receipts.js';
 import { searchRowKey } from './input-evidence.js';
-import { executeLocal, isRetiredInvocation, localOperation } from './local.js';
+import { executeLocal, foregroundMatches, isRetiredInvocation, localOperation, permitsLocal, requestsHome } from './local.js';
 import { assessTap, classifyIntent, constrainIntent, permitsTool, type ActionIntent } from './intent.js';
 import { activeTaskDevice, checkTaskLock } from '../../skills/readiness.js';
 import { continuing, type Continuation } from './continuation.js';
@@ -131,6 +131,7 @@ export async function runConversation(
   if (isRetiredInvocation(request))
     return { status: 'failed', reason: 'UNSUPPORTED_COMMAND', modelCalls: 0 };
   const direct = localOperation(request);
+  const homeRequested = !direct && requestsHome(request);
   // Local-only arguments and older commands stay out of the provider history.
   for (let i = context.length - 2; i >= 0; i--)
     if (isRetiredInvocation(context[i].user) || localOperation(context[i].user)) context.splice(i, 1);
@@ -152,7 +153,7 @@ export async function runConversation(
   const intent = constrainIntent(options?.intent ?? (direct
     ? { observeOnly: false, requested: [] }
     : await classifyIntent(request, loop)), previous?.constraints);
-  if (direct && intent.readOnly)
+  if (direct && !permitsLocal(direct, intent.observeOnly ? 'observe' : intent.readOnly ? 'read' : 'operate'))
     return { status: 'failed', reason: 'ACTION_NOT_AUTHORIZED', answer: localizedText('actionUnauthorized'), modelCalls: 0 };
   if (platform === 'android') device = withObservationChecks(device, { signal: bounded });
   if (!intent.observeOnly) device = activeTaskDevice(device, platform, bounded, fresh => {
@@ -415,11 +416,15 @@ export async function runConversation(
       receipts.observeForeground(view.app);
       if (direct) {
         const { kind, ...args } = direct;
-        const step = recordStep(view, { action: kind, ...args });
+        const appName = direct.kind === 'goHome' ? direct.appName : undefined;
+        if (appName && !await foregroundMatches(view, appName, device, platform, bounded))
+          return { status: 'failed', reason: 'APP_NOT_FOREGROUND', modelCalls: 0,
+            answer: localizedText('backgroundTargetMissing', { app: appName }) };
+        const step = recordStep(view, kind === 'goHome' ? { action: kind } : { action: kind, ...args });
         checkpoint(true);
-        await executeLocal(direct, view, device, platform, bounded);
+        await executeLocal(direct, view, device, platform, bounded, identity, available);
         await record(step);
-        const answer = localizedText(kind);
+        const answer = appName ? localizedText('backgroundApp', { app: appName }) : localizedText(kind);
         progress(answer, 'observed');
         return { status: 'succeeded', answer, modelCalls: 0 };
       }
@@ -599,8 +604,10 @@ export async function runConversation(
       // A planner can reject images while a separate locator still accepts
       // them. Keep the checked frame available for a read-only lookup.
       const noEvidence = visualFallback && !frame && !captured.readable && !matched.size && !tabRef;
+      const systemHome = homeRequested && capabilities.home && permitsTool(intent, 'home') &&
+        captured.ocrView && sameVerifiedVisualWindow(view, captured.ocrView);
       const lookupOnly = !captured.dynamicRead && noEvidence && canLocate && !locate && !!captured.ocrImage;
-      if (noEvidence && !lookupOnly && (!locationStatus || !sendImage))
+      if (noEvidence && !systemHome && !lookupOnly && (!locationStatus || !sendImage))
         return partial('SCREEN_TEXT_UNAVAILABLE', localizedText('noVisualEvidence'), true);
       if (!captured.dynamicRead && !noEvidence && (captured.ocrImage || frame)) {
         const iconStart = performance.now();
@@ -702,6 +709,7 @@ export async function runConversation(
         if (!permitsTool(intent, name)) return false;
         if ((onlyTitle || findingsOnly) && name === 'save_item') return false;
         if (name === 'swipe' && limitedPair && trace.counts.swipe >= 2) return false;
+        if (name === 'home' && systemHome && !wrapUp) return true;
         if (captured.dynamicRead && !(tabRef && name === 'tap') && !(name === 'swipe' && captured.stableForSwipe) &&
             !['save_finding', 'save_item', 'wait', 'stop_task', 'finish'].includes(name))
           return false;
@@ -1357,6 +1365,10 @@ export async function runConversation(
       return { status: 'failed', reason: code, answer: localizedText('fieldClearUnconfirmed'), modelCalls: loop.modelCalls };
     if (code === 'DEVICE_LOCKED' || code === 'DEVICE_AUTH_REQUIRED') return partial(code, localizedText('locked'), true);
     if (code === 'LOCK_STATE_UNAVAILABLE') return partial(code, localizedText('lockUnavailable'), true);
+    if (code === 'DEVICE_OFFLINE' || code === 'DEVICE_UNAVAILABLE')
+      return partial(code, localizedText('disconnected'), true);
+    if (code === 'APPIUM_SESSION_UNAVAILABLE' || code === 'APPIUM_UNREACHABLE')
+      return partial(code, localizedText('sessionLost'), true);
     if (isTransientObservation(code))
       return partial(code, localizedText('unstableScreen'), true);
     return {

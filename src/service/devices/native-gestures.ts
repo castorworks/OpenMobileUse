@@ -41,7 +41,7 @@ type Contact = {
 export class NativeGestures {
   private readonly active = new Map<string, Contact>();
   private readonly transfers = new Map<string, { id: string; done: Promise<string | undefined> }>();
-  private readonly blocked = new Map<string, string>();
+  private readonly restrictions = new Map<string, 'visual' | { blocked: string }>();
   private readonly sampling = new Set<string>();
 
   constructor(private readonly devices: DeviceRegistry, private readonly sessions: RunSessions,
@@ -49,12 +49,17 @@ export class NativeGestures {
 
   owner(deviceId: string) { return this.active.get(deviceId)?.id ?? this.transfers.get(deviceId)?.id; }
   get busy() { return this.active.size > 0 || this.transfers.size > 0; }
+  isBlocked(deviceId: string) {
+    const restriction = this.restrictions.get(deviceId);
+    return !!restriction && restriction !== 'visual';
+  }
 
-  screen(deviceId: string, blocked?: string) {
+  screen(deviceId: string, blocked?: string, visualFallback = false) {
     if (blocked) {
-      this.blocked.set(deviceId, blocked);
+      this.restrictions.set(deviceId, { blocked });
       this.active.get(deviceId)?.cancel();
-    } else this.blocked.delete(deviceId);
+    } else if (visualFallback) this.restrictions.set(deviceId, 'visual');
+    else this.restrictions.delete(deviceId);
   }
 
   async close() {
@@ -63,10 +68,13 @@ export class NativeGestures {
     await Promise.allSettled([...contacts, ...this.transfers.values()].map(c => c.done));
   }
 
-  private available(deviceId: string) {
+  private available(deviceId: string, input: 'touch' | 'text') {
     if (this.owner(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
-    const blocked = this.blocked.get(deviceId);
-    if (blocked) throw new ServiceError(409, blocked);
+    const restriction = this.restrictions.get(deviceId);
+    if (restriction === 'visual') {
+      // A verified visual screen can receive pointers but cannot identify a text field.
+      if (input === 'text') throw new ServiceError(409, 'CLIPBOARD_UNAVAILABLE');
+    } else if (restriction) throw new ServiceError(409, restriction.blocked);
     const device = this.devices.getDevice(deviceId);
     if (device.state !== 'available') throw new ServiceError(409, 'DEVICE_UNAVAILABLE');
     if (device.busy) throw new ServiceError(409, 'DEVICE_BUSY');
@@ -74,7 +82,7 @@ export class NativeGestures {
   }
 
   async clipboard(deviceId: string, target: Target, channel: TouchChannel, input: ClipboardCommand) {
-    this.available(deviceId);
+    this.available(deviceId, 'text');
     const send = channel.clipboard;
     if (!send) throw new ServiceError(409, 'CLIPBOARD_UNAVAILABLE');
     if (input.action === 'paste' && Buffer.byteLength(input.text) > maxPasteBytes)
@@ -114,7 +122,7 @@ export class NativeGestures {
     Promise<Recording | { skillContext?: SkillContext; recordingError?: string } | undefined> {
     const active = this.active.get(deviceId);
     if (input.phase === 'down') {
-      this.available(deviceId);
+      this.available(deviceId, 'touch');
       await this.down(deviceId, target, channel, input);
       return;
     }

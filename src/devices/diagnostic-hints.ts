@@ -59,6 +59,14 @@ const hints: Record<string, { en: string; 'zh-CN': string }> = {
     en: 'Start the Appium service at the configured loopback URL.',
     'zh-CN': '请在已配置的本地回环地址上启动 Appium 服务。',
   },
+  APPIUM_SESSION_UNAVAILABLE: {
+    en: 'The device session ended. Capture the current screen before continuing.',
+    'zh-CN': '设备会话已结束，请重新采集画面并核对操作结果。',
+  },
+  DEVICE_SESSION_CLOSE_FAILED: {
+    en: 'The service is retrying cleanup. Run device diagnostics to check the session again.',
+    'zh-CN': '服务会自动重试清理，可运行设备诊断重新核对会话。',
+  },
   TOOL_NOT_FOUND: {
     en: 'Install the platform tool or correct its configured path.',
     'zh-CN': '请安装该平台所需工具，或修正工具路径。',

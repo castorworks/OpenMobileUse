@@ -1,5 +1,6 @@
 import { t, nice, describe } from '../i18n/index.mjs';
 import { element } from '../components/dom.mjs';
+import { renderShortcuts } from '../components/buttons.mjs';
 import { runActive, displayRun } from '../state.mjs';
 import { label, deviceBadge } from './access.mjs';
 import { bindAntiIdle } from './anti-idle.mjs';
@@ -7,7 +8,7 @@ import { bindAntiIdle } from './anti-idle.mjs';
 export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, status, showPlatformTools }) {
   const { $, api, state } = ui;
   const { message, feedback, setStatus } = status;
-  let scanPending, androidScanTimer;
+  let scanPending, androidScanTimer, refreshAfterReconnect;
   let pollInterval = 1000, supportsAntiIdle;
   const antiIdle = bindAntiIdle(ui);
 
@@ -67,8 +68,13 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
     ui.devices = devices;
     for (const item of devices) {
       // Never reuse an old gesture or review token across a disconnect.
-      if (old.get(item.id)?.available !== item.available && state(item.id).frame)
-        markFrame(item.id, null);
+      const prior = old.get(item.id);
+      if (prior?.available === item.available) continue;
+      const s = state(item.id);
+      s.connectionVersion++;
+      if (!item.available) s.diagnostic = null;
+      if (s.frame) markFrame(item.id, null);
+      if (item.id === ui.selected && prior) refreshAfterReconnect = item.available ? item.id : undefined;
     }
     if (ui.selected && !ui.devices.some((t) => t.id === ui.selected) && !state().active) ui.selected = '';
     const androidDevices = ui.devices.filter((t) => t.platform === 'android');
@@ -97,6 +103,21 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
     }
   }
 
+  function refreshReconnectedDevice() {
+    if (!refreshAfterReconnect) return;
+    const id = refreshAfterReconnect, device = ui.devices.find(item => item.id === id);
+    const s = state(id);
+    // A previous capture or a running task may still be finishing. A fresh
+    // frame from that task already provides the new connection's diagnostics.
+    if (id !== ui.selected || !device?.available || s.frame) {
+      refreshAfterReconnect = undefined;
+      return;
+    }
+    if (device.busy || s.busy || s.active || ui.model?.connectionStatus !== 'online') return;
+    refreshAfterReconnect = undefined;
+    void refresh(id);
+  }
+
   function applyMonitor(devices, diagnostics) {
     const previous = ui.devices;
     // A capture or operation completed during the request takes priority
@@ -105,13 +126,15 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
       const s = state(device.id);
       if (device.available && diagnostics.has(device.id) && (s.busy || s.diagnostic !== diagnostics.get(device.id))) {
         const old = previous.find(item => item.id === device.id);
+        if (!old.available) continue;
         device.screenState = old.screenState;
         device.needsReview = old.needsReview;
         device.busy = old.busy;
       }
     }
     const changed = devices.length !== previous.length || devices.some((item, i) =>
-      ['id', 'model', 'platform', 'connection', 'state', 'busy', 'needsReview'].some(key => item[key] !== previous[i][key]));
+      ['id', 'model', 'platform', 'connection', 'state', 'available', 'errorCode', 'busy', 'needsReview']
+        .some(key => item[key] !== previous[i][key]));
     if (changed) {
       replaceDevices(devices);
       if (devices.length !== previous.length) antiIdle.connect(supportsAntiIdle);
@@ -120,7 +143,9 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
       screen?.lock !== previous[i].screenState?.lock || screen?.power !== previous[i].screenState?.power)) {
       ui.devices = devices;
       renderDevices();
+      renderShortcuts(ui);
     }
+    refreshReconnectedDevice();
   }
 
   function watch(page) {
@@ -172,6 +197,7 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
       antiIdle.connect(r.supportsAntiIdle);
       updateAndroidSetupButton();
       render();
+      refreshReconnectedDevice();
       const online = ui.devices.filter((t) => t.available);
       if (!ui.selected && online.length === 1 &&
           (online[0].platform !== 'android' || !ui.androidSetup?.missing.length))
@@ -224,6 +250,7 @@ export function createDevices(ui, { refresh, markFrame, refreshLibrary, render, 
   }
 
   async function selectDevice(t) {
+    refreshAfterReconnect = undefined;
     ui.selected = t.id;
     ui.gesture = null;
     ui.mode = 'select';

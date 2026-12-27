@@ -45,6 +45,7 @@
     "appium": "3.9.1",
     "appium-uiautomator2-driver": "8.7.3",
     "appium-xcuitest-driver": "12.22.8",
+    "mediabunny": "1.66.8",
     "sharp": "0.35.5",
     "tesseract.js": "7.0.0",
     "yaml": "2.9.1"

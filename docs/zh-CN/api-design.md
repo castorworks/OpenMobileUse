@@ -224,6 +224,48 @@ stateDiagram-v2
 4. **恢复。** 重启可继续派发未被领取、仍在有效期内的排队运行。已领取的运行以 `failed` 和 `RUN_INTERRUPTED` 结算。发现待确认动作时使用 `ACTION_OUTCOME_UNKNOWN` 并保留记录。运行中的 Agent 任务、聊天和单步动作不会自动续跑。确认接口要求核对同一设备的新观测，将处理人和结果写入审计。需要操作时由调用方发起新的运行。
 5. **关闭。** 服务先停止受理，协作取消已开始运行，等待设备会话关闭后回收自管 Appium 和转发。超出关闭期限的会话标记为待恢复。重启先清理服务能够确认拥有的遗留会话，再允许设备进入可运行状态。 [现有动作流水](../../src/devices/session.ts)
 
+如果 Android 读取失败且重新扫描确认原连接已断开，运行会报告 `DEVICE_OFFLINE`。已派发但结果不明的动作仍按 `ACTION_OUTCOME_UNKNOWN` 处理。会话关闭失败后，服务仅针对自己持有的会话重试清理，重试间隔逐步延长至 60 秒。手机离线时设备状态为 `offline`。重新上线后若清理仍未完成，状态为 `driver_unavailable`，错误码为 `DEVICE_SESSION_CLOSE_FAILED`。提交 `diagnose` 可立即重试。确认会话已关闭后自动解除该项限制，历史回执保持不变。
+
+### 屏幕录制
+
+只录制已获授权的内容。录屏会包含通知、评论和浮层。请保持亮屏、方向不变，并将播放器留在前台。先试录一小段检查画面和声音。受保护的区域可能出现黑屏或静音，即使 MP4 文件可正常播放。
+
+| 接口 | 行为 |
+| --- | --- |
+| `POST /api/recordings` | 从当前屏幕开始录制。携带 `Idempotency-Key` 和请求体，例如 `{"deviceId":"<uuid>","mode":"live","durationSeconds":7200,"segmentSeconds":600,"reconnectAttempts":3}`。相同键和参数的重试返回原录屏 ID。 |
+| `GET /api/recordings?deviceId=<uuid>` | 按时间倒序列出最多 100 条可见记录。 |
+| `GET /api/recordings/{id}` | 查询 `status`、停止条件 `stopReason`、可用文件和失败原因 `reason`。 |
+| `POST /api/recordings/{id}/stop` | 提前停止。重复停止已结束的录屏会返回原记录。 |
+| `GET /api/recordings/{id}/file` | 下载已完成的单个 MP4。多文件录屏按 `parts` 中的序号逐个下载，从 `?part=1` 开始。已过期返回 `410`。 |
+
+如需先导航，在 `chat` 或 `agent` 的 `input.screenRecording` 中传入相同参数，省略 `deviceId`。服务仅在最后一轮任务核验成功后启动一次录屏。任务成功只表示已启动，需用 `result.screenRecording.id` 单独查询最终结果。关闭 CLI 或工作台后仍能继续录制。`durationSeconds` 为 1–14400 秒，限制整次录制的总时长，包含换片和重连等待。
+
+如需一条命令完成导航、录制、裁剪和本地保存，请指定一个新的输出文件。
+
+```text
+omu task --device <uuid> --message "打开微信视频号，静音录制第一条视频，自动裁剪并保存" --output <new.mp4> --json
+```
+
+CLI 向 `POST /api/runs` 提交 `chat` 运行，等待录屏完成后下载成片。Android 本地导航会先核验微信页面、「发现」入口和「推荐」标签，再录制第一条视频。手机需已登录简体中文微信，令牌还需 `conversations:write` 权限。省略 `--output` 时，文件保存在运行 CLI 的电脑上，Windows 默认目录为 `~/Videos/OpenMobileUse/`，macOS 为 `~/Movies/OpenMobileUse/`。
+
+结构化参数可用 `{"mode":"video","durationSeconds":1800,"audio":false,"autoCrop":true}` 请求静音录制和自动裁剪。仅视频模式支持 `autoCrop`，对应 CLI 的 `--record-mode video --auto-crop`。状态为 `processing` 时继续查询。完成后，`parts[].crop` 的 `width`、`height` 为成片宽高（像素），`startMs`、`endMs` 为保留片段在原录像中的起止时间（毫秒）。服务需能从 `PATH` 或绝对路径 `OMU_FFMPEG_PATH` 找到带 `libx264` 的 FFmpeg。工作台托管的本机服务空闲时，可用 `npm --prefix desktop start -- --reload-build` [加载最新构建](desktop.md#从源码重载本机服务)。
+
+| 模式 | 参数和停止条件 |
+| --- | --- |
+| `timed`（默认） | 到时或手动停止，视频播完不会提前停止。可用 `segmentSeconds`（10–3600 秒）在达到指定时长后的下一个视频关键帧处切分。 |
+| `video` | 每条视频单独保存。`count` 为 1–20，默认 1。`fromStart` 默认开启，可能拖动播放进度或重播，设为 `false` 则从当前位置开始。服务根据播放时间、循环回到开头或结束提示判断是否播完，核实换片后才录下一条。对话 `observe` 模式要求 `fromStart: false` 且 `count: 1`。 |
+| `live` | 检查直播状态，多次确认下播提示后停止。`segmentSeconds` 默认 600 秒（10–3600 秒），`reconnectAttempts` 默认 3 次（0–5 次）。断线后须核实应用和直播身份一致才能继续。若 `reconnects` 大于零，录制可能有缺口。 |
+
+对话可直接使用「静音录屏 30 秒」「连续录制 3 条视频」「录制当前直播直到主播下播」，并用「录屏状态」「录屏列表」「停止录屏」管理录像。这些指令无需模型。未指定时长的短视频指令按每条 30 分钟计算总上限，整批最多 4 小时。未指定时长的直播指令上限为 4 小时。播放器可用控件和文字识别效果会影响核验。批量录制按当前播放列表换片。可用 `sameAuthor: true` 要求下一条作品的原生作者名与首条一致，缺失或不匹配时会停止。作者同名或推荐流改变排序时，仍需核对账号和发布时间。
+
+请核对 `completedVideos` 是否达到所需条数，并检查 `stopReason` 是 `videoEnded`、`liveEnded`、`manual` 还是 `duration`。自动监测模式达到时限仍未核实播完或下播时，返回 `failed` 和 `RECORDING_END_UNVERIFIED`。已保存的分段可通过 `parts[].downloadUrl` 下载，录制中或失败后也可用。服务重启会中断录制并清理未完成的文件。各分段保留独立的时长和大小，按 `screenshotRetentionMs` 过期，默认保留 24 小时。
+
+Android 在 Windows 和 macOS 上使用内置 scrcpy，默认要求设备内部声音，需 Android 11 及以上。录音转发期间手机外放暂停。较旧的 Android 请设置 `audio: false`。鸿蒙和 iPhone 仅支持画面，API 默认关闭声音。鸿蒙优先使用 HOScrcpy 的 H.264 视频，不可用时可回退至 HDC 截图。iPhone 需在 macOS 宿主上使用 WebDriverAgent。图像流编码需要带 `libx264` 的 FFmpeg，请放入服务的 `PATH` 或设置 `OMU_FFMPEG_PATH` 为可执行文件的绝对路径。
+
+微信视频号在部分 Android 手机上只显示倒计时，不提供原生播放控件。在竖屏推荐页，服务可以通过多帧画面的进度条和标题区域核验当前视频。只有进度前移、标题和进度条位置一致时，才会尝试拖回开头。倒计时、静止画面或单独一次进度归零都不足以证明播完。屏幕录制可能包含拖动过程和识别循环所需的少量重播画面。
+
+接口需目标设备的 `devices:read`、`runs:submit`、`runs:read` 和 `artifacts:read` 权限。仅创建主体或管理员能访问录像。同设备只允许一条活跃录屏。自动监测模式和所有 iPhone 录屏会占用设备操作会话。参见 [CLI 录屏示例](cli.md#屏幕录像mp4)。
+
 ### 事件和实时画面
 
 预览需要目标设备的 `devices:read`、`runs:submit`、`runs:read` 和 `artifacts:read` 权限。服务在传输期间持续核对令牌和设备通路。非管理员无法观看其他主体正在执行的任务。每台设备最多同时支持四个观看者。后续观看者使用独立图片，避免重复占用手机的视频编码器。
@@ -240,13 +282,15 @@ stateDiagram-v2
 
 原生通道允许用户直接操作手机，只应向可信操作者授权。服务检查权限、连接、设备锁、待核对操作和已知的受限状态，省去每次触摸前的控件树采集。按下至抬起共用一把设备锁，断开或超过 30 秒会结束触摸。接口成功表示控制通道已接受事件，实际效果请查看画面，结果不明时请勿自动重发。有 `conversations:write` 权限时可在 `down` 中附上 `conversationId` 和当前 `conversationETag`，抬起时会返回录制版本或录制错误。
 
-回退到单步核对流程或执行系统返回时，使用同一设备和令牌单独提交 `step` 运行。将 `input.livePreview` 设为 `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}`，填入实际显示帧的序号和解码宽高。只计画面帧，序号从 1 起算。使用归一化坐标，省略 `observationId`，保持 `preview` 关闭并使用 `onBusy: "reject"`。文字输入可单独提交，由服务核对当前聚焦的原生输入框。
+原生触摸通道不可用或执行系统返回时，使用同一设备和令牌单独提交 `step` 运行。将 `input.livePreview` 设为 `{"id":"<X-OMU-Preview>","frame":12,"width":540,"height":960}`，填入实际显示帧的序号和解码宽高。只计画面帧，序号从 1 起算。使用归一化坐标，省略 `observationId`，保持 `preview` 关闭并使用 `onBusy: "reject"`。文字输入可单独提交，由服务核对当前聚焦的原生输入框。
 
 要将手动提交的 `step` 运行加入示范，请将 `input.recordSkill` 设为 `true`，不传对话字段，使用 `onBusy: "reject"`。此模式也支持在实时预览上长按。除提交运行的权限外，令牌还需具备预览权限 `devices:read`、`runs:read` 和 `artifacts:read`。
 
 成功后在 60 秒内从 `GET /api/runs/{id}` 读取 `result.skillStep`。可选的 `skillLaunch` 提供直接启动应用的建议，`skillList` 用于判断是否在同一列表中操作。可用这些线索整理供模型学习的示范。服务重启会清除临时回执。运行状态、幂等摘要及显式请求的截图按原规则保留。回执缺失时先核对手机，避免重复执行。
 
-服务检查连接、帧时效和设备通路。静止画面的最后一帧在新帧到达前持续有效。取得设备锁后，服务会核对屏幕尺寸比例、锁屏状态和当前操作目标，过期手势直接取消。采集或实时操作后，同一预览可复用 Appium 连接，最多保留 45 秒空闲时间。每次操作都会单独获取设备锁并校验权限。确认的步骤沿用现有录制格式。
+在启用 `X-OMU-Touch: 1` 且具有 `devices:control` 权限的 Android 预览中，内置驱动可直接通过 ADB 派发实时手势和系统返回，包括 `images=true` 的预览。服务按手机主屏尺寸换算坐标，跳过控件树和截图比对。`result.directInput: true` 表示已直接派发，实际效果以手机画面为准。视觉模式仍停用键盘和剪贴板直传。
+
+服务检查连接、设备通路和权限，每次操作都会单独获取设备锁。未启用直控时，服务还会核对帧时效、屏幕尺寸比例、锁屏状态和当前操作目标。静止画面的最后一帧在新帧到达前持续有效。使用 Appium 的采集或操作可在同一预览内复用连接，最多保留 45 秒空闲时间。确认的步骤沿用现有录制格式。
 
 每个运行有持久、递增的事件序号。事件至少包括 `run.status`、`run.progress`、`step.result`、`message.completed`、`artifact.available`。状态及关联事件在同一事务提交。SSE 事件 `id` 为该序号，`GET` 运行详情返回 `lastEventId`。客户端可以从该游标接续，并以序号去重。
 

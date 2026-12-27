@@ -27,6 +27,59 @@ Use `chat --mode observe` for the current screen and `--mode read` for navigatio
 
 Monitoring samples device status once. The service persists Android and HarmonyOS screen policies. A device override takes precedence until reset to `inherit`. Omit the device only to set a global default with all-device access. Keeping a display awake does not unlock the device.
 
+## Screen recording (MP4)
+
+Record only authorized content. Keep the intended player in front, the display awake and its orientation fixed. Notifications and overlays are visible in the recording. Check a short sample for protected video or silent audio.
+
+### Record and save the first WeChat Channels video
+
+For a looping Channels post with a verified progress bar, automatic cropping waits for two resets of the same video and keeps the complete cycle between them. Allow up to two playback cycles plus encoding time. The service identifies the moving picture inside a letterboxed display. Controls overlaid on portrait videos may remain visible.
+
+When the workbench restarts a service without the terminal environment, set the executable in `~/.openmobileuse/ffmpeg.json` on the service host, for example `{"executable":"/opt/homebrew/bin/ffmpeg"}`. Use the same filename under `OMU_STATE_DIR` for a custom state directory. The service checks `OMU_FFMPEG_PATH` first, then this file, then `PATH`.
+
+On a signed-in Android phone with WeChat in Simplified Chinese, this single request opens Channels, records the first recommendation without sound, crops it and saves an MP4. Replace the device UUID and choose a new output path.
+
+```text
+omu task --device <uuid> --message "打开微信视频号，静音录制第一条视频，自动裁剪并保存" --output <new.mp4> --json
+```
+
+`task` submits a `chat` run, waits for recording and processing, then downloads the file to the CLI host. The token also needs `conversations:write`. Omit `--output` to use `~/Videos/OpenMobileUse/` on Windows or `~/Movies/OpenMobileUse/` on macOS. The local Android route verifies the WeChat screen, the Channels entry in Discover and the Recommended tab. It stops if it cannot verify the route or playback. Check `files[].output` for the saved path and `screenRecording.parts[].crop` for output dimensions and the retained time range.
+
+Automatic cropping requires FFmpeg with `libx264` on the **service host**. Add it to that process’s `PATH` or set `OMU_FFMPEG_PATH` to its absolute executable path before starting the service. For a desktop-managed service, [reload the build](desktop.md#reload-the-local-service-from-source) from the repository root with `npm --prefix desktop start -- --reload-build` when idle. The workbench reconnects automatically. When specifying options explicitly, use `--auto-crop` only with `--record-mode video`.
+
+### Start a background recording
+
+Choose one example. The first two use the current display without a model. The third asks the agent to open and verify a WeChat Channels live room before recording until the broadcast ends or two hours elapse. The fourth starts after a saved task succeeds.
+
+```text
+omu video start --device <uuid> --duration-seconds 60 --no-audio --json
+omu video start --device <uuid> --record-mode video --video-count 3 --duration-seconds 1800 --json
+omu chat --device <uuid> --message "Open <host>'s WeChat Channels live room and verify the host and live status" --record-mode live --record-seconds 7200 --segment-seconds 600 --reconnect-attempts 3 --json
+omu agent --device <uuid> --task playback.json --record-mode video --record-seconds 600 --from-current --no-audio --json
+```
+
+Set the total limit to 1–14,400 seconds with `--duration-seconds` for `video start` or `--record-seconds` for `chat` and `agent`. The same limit covers every video, transition and reconnect.
+
+- `--record-mode timed` is the default. It runs until the timer or a manual stop. Add `--segment-seconds` (10–3600) to split at key frames.
+- `--record-mode video` records 1–20 consecutive works with `--video-count` (default 1), one file per item. The service tries to verify the beginning of each video. Add `--from-current` to skip replay or seeking. Automatic advance requires identifiable, distinct works. Add `--same-author` to require the same visible author label on every item. Verify feed order separately.
+- `--record-mode live` checks for repeated end markers. It splits at key frames every 600 seconds by default and retries a lost connection up to 3 times. Override with `--segment-seconds` (10–3600) and `--reconnect-attempts` (0–5). A reconnect requires the same app and identifiable stream. Gaps are possible.
+
+Read `id` from `video start`, `screenRecording.id` from the `chat` or `agent` report or `result.screenRecording.id` from run details. These commands confirm recording startup. If submission is uncertain, check `list` before retrying.
+
+```text
+omu video list --device <uuid> --json
+omu video status --id <recordingId> --json
+omu video stop --id <recordingId> --json
+omu video download --id <recordingId> --output clip.mp4 --json
+omu video download --id <recordingId> --part 1 --output clip-001.mp4 --json
+```
+
+Stop only when needed. Omit `--part` for a completed single file. For multiple files, download each published `parts[].index` starting at 1, even during recording or after a failure. Check `stopReason`, `completedVideos`, `reconnects` and any failure `reason`. If the service cannot verify an end before the limit in video or live mode, it reports `RECORDING_END_UNVERIFIED`. A restart interrupts capture and removes unfinished files.
+
+The CLI requests device audio by default. This needs Android 11+ and silences phone playback. Use `--no-audio` for older Android devices, HarmonyOS and iPhone. HarmonyOS prefers HOScrcpy video and can fall back to HDC screenshots. iPhone requires a macOS host with WebDriverAgent. Both image streams require FFmpeg with `libx264` in the service's `PATH` or an absolute executable path in `OMU_FFMPEG_PATH`.
+
+The token needs `devices:read`, `runs:read`, `runs:submit` and `artifacts:read` for the device. Only the owner and administrators can access recordings. Download to new private MP4 files before `expiresAt`. Retention follows `screenshotRetentionMs` (24 hours by default).
+
 ## Recording and replay
 
 ```text
@@ -120,11 +173,14 @@ Run `prepare` to wake a supported Android or HarmonyOS phone and dismiss a verif
 ```sh
 node dist/cli.js prepare --device "$DEVICE" --json
 node dist/cli.js goHome --device "$DEVICE" --json
+node dist/cli.js recentApps --device "$DEVICE" --json
 node dist/cli.js switchApp --device "$DEVICE" --app com.android.settings --json
 node dist/cli.js dismissKeyboard --device "$DEVICE" --json
 ```
 
 Use the installed package or bundle ID with `switchApp`. The example uses Android. The service skips launching an app that is already in the foreground and verifies the result. If keyboard dismissal is unavailable or unconfirmed, check the phone before continuing.
+
+`recentApps` sends the system app-switch key on Android and HarmonyOS. On iPhone it swipes up and holds at the bottom of the screen. A successful receipt confirms dispatch. Check the screen to verify the app switcher opened.
 
 ### Launch an App
 

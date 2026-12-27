@@ -9,7 +9,8 @@ import { apiDocument, header, matchOperation, operationBody, operationIds, opera
 import { ApiData, ApiError, requirePermission, type Grant, type Principal } from '../storage/api-data.js';
 import { localConnectionFile, localInstanceHeader, publishLocalConnection } from '../service/local-connection.js';
 import { RunService, type RunServiceOptions } from '../service/runs/service.js';
-import { authorizeRun } from './access.js';
+import { authorizeRecording, authorizeRun } from './access.js';
+import { recordingRoutes } from './routes/recording.js';
 import type { Delivery, Handler } from './routes/types.js';
 import { deviceRoutes } from './routes/device.js';
 import { DevicePreviews } from './routes/preview.js';
@@ -130,6 +131,9 @@ export async function createApiServer(options: ApiServerOptions) {
         return data.completeConversation(change);
       },
     },
+    authorizeRecording(principal, deviceId) {
+      authorizeRecording(grantFor(principal), deviceId);
+    },
     authorized(principal, request) {
       try {
         authorizeRun(grantFor(principal), request);
@@ -166,6 +170,7 @@ export async function createApiServer(options: ApiServerOptions) {
     },
     ...deviceRoutes(runs),
     ...runRoutes(data, runs, () => draining),
+    ...recordingRoutes(data, runs),
     ...guideRoutes(guides, options.profiles ?? []),
     ...conversationRoutes(data, runs),
   };

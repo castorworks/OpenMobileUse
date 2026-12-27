@@ -25,6 +25,7 @@ export function createSession(api, $) {
         chatAction: false,
         draft: '',
         libraryVersion: 0,
+        connectionVersion: 0,
         historyVersion: 0,
         runVersion: 0,
         completedRuns: new Set(),

@@ -13,6 +13,7 @@ import { createPreview } from '../../desktop/renderer/devices/preview.mjs';
 import { bindManualControls } from '../../desktop/renderer/devices/manual.mjs';
 import { ApiError } from '../../dist/api/client.js';
 import { Workbench } from '../../desktop/main/workbench/workbench.mjs';
+import { readConversation } from '../../desktop/main/workbench/history.mjs';
 import { formatFrame } from '../../desktop/main/workbench/preview.mjs';
 
 const record = { id: 'run', mode: 'agent', started: '2026-01-01', status: 'running', lastEventId: 2 };
@@ -56,6 +57,44 @@ test('scan notices name affected Android devices while another phone is running'
   await list.scan();
   assert.equal(note.textContent, '');
   assert.equal(ui.selected, selected.id);
+});
+
+test('Rescanning after session cleanup refreshes the selected phone once and preserves its conversation', async t => {
+  const page = { documentElement: {}, querySelectorAll: () => [] };
+  t.after(() => translatePage('en', page));
+  translatePage('zh-CN', page);
+  const phone = { id: 'phone', platform: 'android', available: true, state: 'available' };
+  const cleanup = { ...phone, available: false, state: 'driver_unavailable', errorCode: 'DEVICE_SESSION_CLOSE_FAILED' };
+  let device = cleanup;
+  const nodes = new Map();
+  const ui = createSession({
+    async devices() { return { devices: [{ ...device }] }; },
+    refresh: t.mock.fn(async () => ({ frame: { observationId: 'fresh' }, unconfirmed: [] })),
+  }, id => {
+    if (!nodes.has(id)) nodes.set(id, { dataset: {}, setAttribute() {} });
+    return nodes.get(id);
+  });
+  ui.model = { connectionStatus: 'online' };
+  ui.selected = phone.id;
+  const s = ui.state(), status = createStatus(ui), render = status.renderNotice;
+  s.diagnostic = { controllable: false };
+  s.chat = { id: 'chat', revision: 'etag', turns: [] };
+  s.watchError = 'DEVICE_SESSION_CLOSE_FAILED';
+  const preview = createPreview(ui, { status, render, renderFrame() {} });
+  const list = createDevices(ui, { ...preview, status, render });
+  await list.scan();
+  assert.deepEqual(deviceBadge(ui.devices[0], s), ['warning', '等待清理会话']);
+  assert.match(ui.$('notice').textContent, /自动重试清理.*连接诊断/);
+  assert.equal(ui.api.refresh.mock.callCount(), 0);
+  device = phone;
+  await list.scan();
+  await list.scan();
+  assert.equal(ui.api.refresh.mock.callCount(), 1);
+  assert.equal(s.frame.observationId, 'fresh');
+  assert.equal(s.diagnostic.controllable, true);
+  assert.equal(s.watchError, undefined);
+  assert.equal(s.chat.revision, 'etag');
+  assert.equal(ui.$('notice').hidden, true);
 });
 
 test('device polling serializes reads, drops stale results and stops while hidden', async t => {
@@ -133,6 +172,7 @@ function desktop(history, runDetails, action, api = {}) {
   bindEvents(ui, { preview, status, render, refreshLibrary, delay() {} });
   return {
     emit, button: getElementById, state: ui.state, render, canAct: () => canAct(ui),
+    live(value) { ui.live = value; render(); },
     configure(config) { ui.model = config; render(); },
     setDevice(config) { Object.assign(ui.devices[0], config); render(); },
     select: () => selectDevice(ui.devices[0]),
@@ -144,6 +184,79 @@ function desktop(history, runDetails, action, api = {}) {
     load: (chat, turn) => loadTurnDetails(ui.selected, chat, turn),
   };
 }
+
+test('the phone toolbar issues one fresh system step from live video, without reusing a gesture observation', async () => {
+  const calls = [], pending = Promise.withResolvers();
+  const ui = desktop(undefined, undefined, async (...args) => {
+    calls.push(args);
+    await pending.promise;
+    return { result: { status: 'succeeded', action: args[1].action } };
+  });
+  ui.configure({ connectionStatus: 'online' });
+  ui.setDevice({ platform: 'android' });
+  ui.show({ stable: false, visualFallback: true, controls: [] });
+  ui.live({ streaming: true, displayedStream: 'playing' });
+  const s = ui.state();
+  s.recordManual = true;
+  s.chat = { id: 'history', revision: 'etag' };
+  ui.render();
+  const home = ui.button('quick-home');
+  assert.equal(ui.button('back').disabled, true);
+  assert.equal(ui.button('quick-back').disabled, false);
+  const sent = home.onclick();
+  assert.equal(home.disabled, true);
+  await ui.button('quick-back').onclick();
+  pending.resolve();
+  await sent;
+  assert.deepEqual(calls, [['phone', { action: 'goHome' }, undefined, 'history', 'etag']]);
+  s.recordManual = false;
+  for (const [button, action] of [['quick-keyboard', 'dismissKeyboard'], ['quick-recents', 'recentApps'], ['quick-back', 'back']]) {
+    await ui.button(button).onclick();
+    assert.deepEqual(calls.at(-1), ['phone', { action }, undefined, undefined, undefined]);
+  }
+  assert.equal(calls.length, 4);
+  assert.equal(ui.canAct(), false);
+});
+
+test('quick keys recheck reviews, locks, device activity and stream identity on every click', async () => {
+  const history = [];
+  const ui = desktop(undefined, undefined, async (...args) => {
+    history.push(args);
+    return { result: { status: 'succeeded', action: 'back' } };
+  });
+  ui.configure({ connectionStatus: 'online' });
+  ui.live({ streaming: true, displayedStream: 'first' });
+  const back = ui.button('quick-back');
+  for (const [key, value] of Object.entries({
+    busy: true, active: {}, pendingActions: [{}], reviewAfterRun: 'review', watchError: 'API_UNREACHABLE',
+    blockedReason: 'DEVICE_AUTH_REQUIRED', diagnostic: { controllable: false },
+  })) {
+    const old = ui.state()[key];
+    ui.state()[key] = value;
+    await back.onclick();
+    ui.render();
+    assert.equal(back.disabled, true, key);
+    ui.state()[key] = old;
+    ui.render();
+  }
+  ui.live({ streaming: true });
+  await back.onclick();
+  ui.live({ streaming: true, displayedStream: 'second', touching: true });
+  await back.onclick();
+  ui.live({ streaming: true, displayedStream: 'second' });
+  ui.setDevice({ busy: true });
+  await back.onclick();
+  ui.setDevice({ busy: false, needsReview: true });
+  await back.onclick();
+  ui.setDevice({ needsReview: false, screenState: { lock: 'swipe', power: 'awake' } });
+  await back.onclick();
+  ui.setDevice({ screenState: undefined, platform: 'ios' });
+  assert.equal(back.disabled, true);
+  await back.onclick();
+  ui.setDevice({ available: false });
+  assert.equal(ui.button('phone-shortcuts').hidden, true);
+  assert.deepEqual(history, []);
+});
 
 test('a stale video refresh clears manual targets without reporting a failed device diagnostic', async () => {
   const ui = desktop(undefined, undefined, undefined, {
@@ -381,6 +494,34 @@ test('a paused chat can continue without a preview while manual controls still r
     assert.deepEqual(calls, [['phone', 'chat', { message: 'Continue', chatId: 'saved', revision: 'current' }]]);
     assert.equal(s.draft, 'Test');
   }
+});
+
+test('a legacy Home failure can resume on a moving preview without enabling manual gestures', async () => {
+  const calls = [];
+  const ui = desktop(undefined, undefined, undefined, { async start(...args) { calls.push(args); } });
+  const s = ui.state();
+  const chat = user => readConversation({
+    request: async () => Response.json({ id: 'saved', deviceId: 'phone', lastTurn: 1 }, { headers: { ETag: 'current' } }),
+    json: async () => ({ items: [{ user, status: 'failed', reason: 'MODEL_STOPPED', turn: 1 }] }),
+  }, undefined, 'phone', 'saved');
+  s.chat = await chat('关闭微信');
+  ui.show({ stable: false, visualFallback: true });
+  ui.render();
+  const resume = ui.button('chat-resume');
+  assert.equal(resume.disabled, false);
+  assert.equal(ui.button('tap').disabled, true);
+  assert.equal(ui.button('back').disabled, true);
+  s.pendingActions = [{ id: 'pending', action: 'tap' }];
+  await resume.onclick();
+  assert.deepEqual(calls, []);
+  s.pendingActions = [];
+  s.chat = await chat('打开视频号');
+  ui.render();
+  assert.equal(resume.disabled, true);
+  s.chat = await chat('返回桌面');
+  ui.render();
+  await resume.onclick();
+  assert.deepEqual(calls, [['phone', 'chat', { message: 'Continue', chatId: 'saved', revision: 'current' }]]);
 });
 
 test('continuing a collection checks pending actions, connection, authentication and the latest turn again on click', async () => {

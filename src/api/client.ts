@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { previewMediaType } from './preview.js';
+import type { RecordingOptions, ScreenRecording } from '../service/recording/types.js';
 import type { RunKind, RunRequest } from '../shared/runs.js';
+export type { RecordingOptions, RecordingPart, ScreenRecording } from '../service/recording/types.js';
 export type { ActionConstraints, RunKind, RunRequest } from '../shared/runs.js';
 
 export const defaultApiURL = 'http://127.0.0.1:18765';
@@ -29,7 +31,7 @@ export type Artifact = {
   observationId?: string;
 };
 export type Run = RunSummary & {
-  result?: { kind: RunKind } & Record<string, unknown>;
+  result?: { kind: RunKind; screenRecording?: ScreenRecording; screenRecordings?: ScreenRecording[] } & Record<string, unknown>;
   reason?: string;
   cleanupError?: string;
   artifacts: Artifact[];
@@ -166,6 +168,60 @@ export class ApiClient {
 
   setAntiIdle(mode: 'on' | 'off' | 'inherit', deviceId?: string, signal?: AbortSignal) {
     return this.json<AntiIdleSettings>('/api/anti-idle', { method: 'PUT', body: { mode, deviceId }, signal });
+  }
+
+  startRecording(input: RecordingOptions & { deviceId: string }, options: { idempotencyKey?: string; signal?: AbortSignal } = {}) {
+    return this.json<ScreenRecording>('/api/recordings', {
+      method: 'POST', body: input, signal: options.signal,
+      headers: { 'Idempotency-Key': options.idempotencyKey ?? randomUUID() },
+    });
+  }
+
+  listRecordings(deviceId: string, signal?: AbortSignal) {
+    return this.json<{ items: ScreenRecording[] }>('/api/recordings?deviceId=' + encodeURIComponent(deviceId), { signal });
+  }
+
+  getRecording(id: string, signal?: AbortSignal) {
+    return this.json<ScreenRecording>('/api/recordings/' + encodeURIComponent(id), { signal });
+  }
+
+  async waitRecording(id: string, options: { signal?: AbortSignal; intervalMs?: number } = {}) {
+    const signal = options.signal ?? AbortSignal.timeout(5 * 60 * 60 * 1000);
+    let retries = 0;
+    for (;;) {
+      signal.throwIfAborted();
+      try {
+        const item = await this.getRecording(id, signal);
+        if (item.id !== id) throw new ApiError('API_INVALID_RESPONSE', 200);
+        if (item.status === 'completed' || item.status === 'failed') return item;
+        retries = 0;
+      } catch (error) {
+        if (!isTransientApiError(error) || ++retries > 3) throw error;
+      }
+      await sleep(options.intervalMs ?? 1000, undefined, { signal });
+    }
+  }
+
+  stopRecording(id: string, signal?: AbortSignal) {
+    return this.json<ScreenRecording>('/api/recordings/' + encodeURIComponent(id) + '/stop', { method: 'POST', signal });
+  }
+
+  // Return the response so callers can stream multi-gigabyte recordings directly to disk.
+  async downloadRecording(id: string, options: { part?: number; signal?: AbortSignal; timeoutMs?: number } = {}) {
+    const { part } = options;
+    if (part !== undefined && (!Number.isInteger(part) || part < 1 || part > 2000))
+      throw new ApiError('INVALID_PARAMETER', 400);
+    const path = '/api/recordings/' + encodeURIComponent(id) + '/file';
+    const response = await this.request(part === undefined ? path : path + '?part=' + part, {
+      headers: { Accept: 'video/mp4' }, signal: options.signal, timeoutMs: options.timeoutMs ?? 4 * 60 * 60 * 1000,
+    });
+    const size = Number(response.headers.get('Content-Length'));
+    if (response.status !== 200 || !response.body || !Number.isSafeInteger(size) || size <= 0 ||
+        response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'video/mp4') {
+      await response.body?.cancel().catch(() => {});
+      throw new ApiError('API_INVALID_RESPONSE', response.status);
+    }
+    return response;
   }
 
   submitRun(input: RunRequest, options: { idempotencyKey?: string; signal?: AbortSignal } = {}) {

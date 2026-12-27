@@ -32,6 +32,25 @@ For a current-screen question use `chat --mode observe`. Use `--mode read` for r
 
 Only export a conversation recording on request, to a private new file with `omu recording --conversation <uuid> --output <file.json> --json`. It can contain user data. For an explicitly requested replay, review all steps and the target device before using `omu replay --device <uuid> --recording <file.json> --json`. Never substitute coordinates for rejected steps. Check the goal after replay, especially if there is no final state check.
 
+## Record a screen to MP4
+
+For requested recordings, verify the authorized device, intended content and total time limit (1–14,400 seconds). Keep the player visible. The whole display, including notifications, can be captured. Use a token with `devices:read`, `runs:read`, `runs:submit` and `artifacts:read`.
+
+For an explicit request to save the first WeChat Channels recommendation silently and automatically crop it, use one command on a signed-in Android phone with WeChat in Simplified Chinese. The local route checks the Discover entry and Recommended tab. Use the user's actual goal for other requests.
+
+```text
+omu task --device <uuid> --message "打开微信视频号，静音录制第一条视频，自动裁剪并保存" --output <new.mp4> --json
+```
+
+`task` submits a `chat` run (also requires `conversations:write`), waits through recording and `processing`, then downloads the MP4 to the CLI host. Choose a new file, or omit `--output` for `~/Videos/OpenMobileUse/` on Windows or `~/Movies/OpenMobileUse/` on macOS. Verify `files[].output`, completion and `screenRecording.parts[].crop` before reporting success. When passing flags use `--auto-crop` only with `--record-mode video`. Cropping requires FFmpeg with `libx264` in the service's `PATH` or at the absolute `OMU_FFMPEG_PATH`. If a local build reload is requested, use `npm --prefix desktop start -- --reload-build` from the source root while the desktop-managed service is idle. The workbench reconnects automatically.
+
+- For the current display use `omu video start --device <uuid> --duration-seconds <seconds> --json`. For navigation first, add `--record-seconds <seconds>` to `chat` or `agent` and specify how to verify the target. For example, ask chat to verify the host and live status in a WeChat Channels room and add `--record-mode live --record-seconds 7200`.
+- The default `timed` mode records until the limit or manual stop. For consecutive videos use `--record-mode video --video-count 3` (1–20). Each video has its own file. The service may seek, replay and advance the feed. Use `--from-current` to skip seeking. For a creator-specific batch use `--same-author` to check matching visible labels. Verify the account and order separately.
+- Live mode stops on confirmed end markers. It defaults to 600-second segments and 3 reconnect attempts. Adjust with `--segment-seconds` (10–3600, also for timed mode) and `--reconnect-attempts` (0–5, live only). A reconnect requires a matching stream identity and can leave gaps.
+- Audio redirects phone playback and requires Android 11+. Pass `--no-audio` for silent capture, older Android devices, HarmonyOS and iPhone. HarmonyOS uses HOScrcpy or HDC screenshots. iPhone needs WebDriverAgent on macOS. Image streams need FFmpeg with `libx264` in the service's `PATH` or at the absolute `OMU_FFMPEG_PATH`.
+- Read `id` from start or `screenRecording.id` from the task report. If submission is uncertain, check `omu video list --device <uuid> --json`. Check `omu video status --id <recordingId> --json` and use `omu video stop --id <recordingId> --json` for an early stop.
+- Download a completed single file with `omu video download --id <recordingId> --output <new.mp4> --json`. For multiple files pass `--part 1`, then each remaining published index in `parts`, using new private paths before `expiresAt`. Published parts can survive failure or interruption. Report actual duration, `completedVideos`, `stopReason`, `reconnects` and any failure `reason`. A time limit or a saved MP4 alone cannot prove playback ended or that the content was visible and audible.
+
 ## Observe, act, verify
 
 For unlabeled icons, add `--icons` to `omu observe` on an IconLens-enabled service. Use `icons` only when `iconStatus` is `ok`. Names are guesses and confidence measures detection. Verify against the current screen and prefer native references. Icon names cannot prove success.
