@@ -1,4 +1,4 @@
-import { verifyForeground } from '../../execution/executor.js';
+import { isDecisionGesture, verifyForeground } from '../../execution/executor.js';
 import { observationSignal } from '../../execution/observation.js';
 import { checkVisualTarget, isAppIdentifier, pointInView, screenAvailable, type LaunchStep, type Step, type View } from '../../execution/step-model.js';
 import { bluetoothDefinition } from '../../features/bluetooth/task.js';
@@ -203,7 +203,9 @@ export class AndroidAdapter {
     if (!view.visualFallback || !view.windowIdentity || this.bridged?.windowIdentity !== view.windowIdentity)
       throw Error('STALE_OBSERVATION');
     screenAvailable(view);
-    checkVisualTarget(view, step);
+    // A live decision has already checked the display bounds. Only its
+    // exact frame and gesture may target a playing video in this call.
+    if (!isDecisionGesture(view, step)) checkVisualTarget(view, step);
     const args = androidInputArgs(step, view);
     const [safety, [displays, activities]] = await Promise.all([
       checkVisualWindow(this, view.app, view.window, view), this.bridgeReports(),

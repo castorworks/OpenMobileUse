@@ -166,6 +166,8 @@ export class RunSubmission {
     if (kind === 'capture' || kind === 'diagnose') return {};
     if (kind === 'chat') {
       const constraints = chatConstraints(input.constraints);
+      if (command?.action === 'assess' && constraints?.mode && constraints.mode !== 'operate')
+        throw new ServiceError(422, 'ACTION_NOT_AUTHORIZED');
       if (input.maxModelCalls !== undefined && (typeof input.maxModelCalls !== 'number' ||
           !Number.isSafeInteger(input.maxModelCalls) || input.maxModelCalls < 1 || input.maxModelCalls > 1000))
         throw new ServiceError(422, 'INVALID_MODEL_CALL_LIMIT');
@@ -219,8 +221,10 @@ export class RunSubmission {
     const checksum = digest(request);
     const replay = this.existingRequest(principal, idempotencyKey, checksum);
     if (replay) return replay;
-    const command = request.kind === 'chat' && typeof request.input.message === 'string'
+    let command = request.kind === 'chat' && typeof request.input.message === 'string'
       ? recordingCommand(request.input.message) : undefined;
+    // Explicit API settings already specify the caller's recording contract.
+    if (command?.action === 'assess' && request.input.screenRecording !== undefined) command = undefined;
     if (command?.action === 'start' && command.route && devices.deviceRow(request.deviceId).platform !== 'android')
       delete command.route;
     if (request.kind === 'chat' && command) {
@@ -311,7 +315,8 @@ export class RunSubmission {
     const prior = this.existingRequest(principal, idempotencyKey, checksum);
     if (prior) return { run: prior, created: false };
     if (!accepting()) throw new ServiceError(503, 'SERVICE_UNAVAILABLE');
-    if (input.screenRecording && this.options.recording(deviceId)) throw new ServiceError(409, 'RECORDING_BUSY');
+    if ((input.screenRecording || job.recordingCommand?.action === 'assess') && this.options.recording(deviceId))
+      throw new ServiceError(409, 'RECORDING_BUSY');
     if (this.options.recordingLease(deviceId) && !directRecording(job.recordingCommand))
       throw new ServiceError(409, 'RECORDING_BUSY');
     if (this.options.touching(deviceId)) throw new ServiceError(409, 'DEVICE_BUSY');
@@ -329,7 +334,8 @@ export class RunSubmission {
     // between navigation and acquisition of the playback lease.
     if (count > 0 && data.db.prepare(
       `SELECT 1 FROM service_runs WHERE deviceId=? AND status IN ${active}
-        AND json_extract(request,'$.input.screenRecording') IS NOT NULL LIMIT 1`
+        AND (json_extract(request,'$.input.screenRecording') IS NOT NULL
+          OR json_extract(job,'$.recordingCommand.action')='assess') LIMIT 1`
     ).get(deviceId)) throw new ServiceError(409, 'RECORDING_BUSY');
     if (!recordingManagement(job.recordingCommand) && !['capture', 'diagnose'].includes(kind) && hasPending(deviceId))
       throw new ServiceError(409, 'PENDING_ACTION_REVIEW_REQUIRED');

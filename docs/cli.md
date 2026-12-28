@@ -47,6 +47,12 @@ omu task --device <uuid> --message "打开微信视频号，静音录制第一�
 
 Automatic cropping requires FFmpeg with `libx264` on the **service host**. Add it to that process’s `PATH` or set `OMU_FFMPEG_PATH` to its absolute executable path before starting the service. For a desktop-managed service, [reload the build](desktop.md#reload-the-local-service-from-source) from the repository root with `npm --prefix desktop start -- --reload-build` when idle. The workbench reconnects automatically. When specifying options explicitly, use `--auto-crop` only with `--record-mode video`.
 
+### Record a specific search result
+
+For example, ask “Open Channels, search DeepSeek and record the first video”. This requires a configured model. The service checks the current request and recording permissions. During intent classification, the model extracts the recording mode and quotes the target. The host validates the selection, count, audio and duration, then gives the planner the navigation goal. The recorder starts once the planner reaches the selected player. Use `omu task` to wait for and download the finished video.
+
+This form captures one video from the beginning, for up to 30 minutes. Use “silently record the first video” for video only. An unclear scope, incomplete navigation or evidence of the foreground app alone cannot start a recording. Automatic continuation preserves the validated options. Manually replying “continue” or “unlocked” does not renew permission to record. Check existing recordings before restating the target and scope.
+
 ### Start a background recording
 
 Choose one example. The first two use the current display without a model. The third asks the agent to open and verify a WeChat Channels live room before recording until the broadcast ends or two hours elapse. The fourth starts after a saved task succeeds.
@@ -253,7 +259,7 @@ On iOS, use `back` with the page's navigation or cancel button. On HarmonyOS and
 
 For a foreground `chat` that continues automatically, `segments` lists individual runs. The CLI reports total `stepCount`, `confirmedStepCount`, and `modelCalls` for this request. It omits a total if an individual count is missing. `durationMs` spans the first start through final completion. The answer and `runId` come from the final run. If the request recorded steps, `--output` uses the conversation recording through that final turn, including earlier turns when you reuse a conversation.
 
-`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and locally recognized text. If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. `--output` accepts only a new Markdown file ending in `.md`.
+`chat` uses the same conversation engine as the workbench to process a single natural-language request. Configure the model on the service host. The default inputs are native controls and [locally recognized text](setup.md#local-text-and-icon-recognition). If the service allows screenshots, add `--vision` to let the model receive screenshots on demand. `--output` accepts only a new Markdown file ending in `.md`.
 
 If a turn returns `DEVICE_LOCKED`, unlock the phone and rerun the command. Chat can look up installed apps by display name. If names are unavailable or ambiguous, include the package or bundle ID in the request. Single-step `launch --app` uses an identifier or `settings`.
 

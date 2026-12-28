@@ -729,7 +729,7 @@ test('Android chat disconnected ' + (lostReceipt ? 'during' : 'after') + ' launc
 });
 
 test('a previewed chat can sleep during inference and finish in the same run with only the requested action recorded', async t => {
-  const recording = [], actions = [], checkpoints = [];
+  const recording = [], actions = [], checkpoints = [], titles = [];
   const { service, id, state } = await fixture(t, {
     profiles: [{ id: 'mock', config: { model: 'mock', baseURL: 'https://example.invalid' } }],
     resources: {
@@ -744,16 +744,22 @@ test('a previewed chat can sleep during inference and finish in the same run wit
     wakeScreen: async () => { actions.push('wake'); power = 'awake'; },
     dismissLockScreen: async () => { actions.push('dismiss'); lock = 'unlocked'; },
   };
-  state.controls = () => [{
-    id: 'heading', labels: [state.taps ? 'Details' : 'Article'], role: 'Text',
-    bounds: { x: 10, y: 10, width: 60, height: 20 }, enabled: true, editable: false, secret: false,
-  }];
+  state.controls = () => {
+    // A sleeping device cannot supply a readable page. The normal observation
+    // following dispatch must recover before the model can see the result.
+    if (power === 'asleep' || lock !== 'unlocked') throw Error('DEVICE_LOCKED');
+    return [{
+      id: 'heading', labels: [state.taps ? 'Details' : 'Article'], role: 'Text',
+      bounds: { x: 10, y: 10, width: 60, height: 20 }, enabled: true, editable: false, secret: false,
+    }];
+  };
   state.action = async () => actions.push('tap');
   let calls = 0;
   t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
     const classification = intentReply(JSON.parse(body));
     if (classification) return Response.json(classification);
     const { observationId, controls } = JSON.parse(JSON.parse(body).messages.at(-1).content);
+    titles.push(controls[0].label);
     const first = !calls++;
     if (first) { power = 'asleep'; lock = 'swipe'; }
     const args = first ? { target: controls[0].ref } : { completion: 'complete', evidence: controls[0].ref, message: 'Details' };
@@ -768,7 +774,9 @@ test('a previewed chat can sleep during inference and finish in the same run wit
   assert.equal(run.status, 'succeeded', run.reason);
   assert.equal(run.result.replyRequested, false);
   assert.equal(run.result.modelCalls, 3);
-  assert.deepEqual(actions, ['wake', 'dismiss', 'tap']);
+  assert.deepEqual(actions, ['tap', 'wake', 'dismiss']);
+  assert.deepEqual(titles, ['Article', 'Details']);
+  assert.equal(state.taps, 1);
   assert.deepEqual(recording, ['tap', 'check']);
   assert.equal(checkpoints.at(-1), false);
 });

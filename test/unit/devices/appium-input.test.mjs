@@ -117,7 +117,7 @@ async function editor(t, platform, hint = '搜索商家', dispatch = async (_, a
         if (platform === 'android')
           assert.equal(body.capabilities.alwaysMatch['appium:settings[includeA11yActionsInPageSource]'], true);
         return result({ sessionId: 'test' });
-      case '/source': return result(layout());
+      case '/source': return result(state.layout ?? layout());
       case '/rotation': return result({ z: 0 });
       case '/window/rect': return result({ width: 320, height: 640 });
       case 'mobile: activeAppInfo': return result({ bundleId: state.app });
@@ -172,6 +172,19 @@ test('iOS does not clear a verified empty field when replacing a placeholder', a
   await replace(phone);
   assert.deepEqual(state.commands, ['/element/query/value']);
   assert.deepEqual(state.writes, ['羊肉粉']);
+});
+
+test('iOS only reports a single visible full-width system status bar to recognition', async t => {
+  const { phone, state } = await editor(t, 'ios');
+  const bar = '<XCUIElementTypeStatusBar type="XCUIElementTypeStatusBar" visible="true" x="0" y="0" width="320" height="20"/>';
+  const height = async nodes => {
+    state.layout = '<root>' + nodes + ios('placeholderValue="Search"') + '</root>';
+    return (await phone.snapshot()).recognitionStatusBarHeight;
+  };
+  assert.equal(await height(bar), 20);
+  for (const invalid of ['', bar + bar, bar.replace('true', 'false'), bar.replace('320', '319'),
+    bar.replace('y="0"', 'y="1"'), bar.replaceAll('StatusBar', 'NavigationBar')])
+    assert.equal(await height(invalid), undefined);
 });
 
 test('iOS reacquires the same named editor after clear and uses its new handle once', async t => {

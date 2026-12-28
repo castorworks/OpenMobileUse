@@ -32,7 +32,7 @@ export async function describeTap(device: StepDevice, identity: string, view: Vi
   if (native) return native;
   try {
     const png = await imageFrame(device, identity, view, signal);
-    const { targets } = await readScreenText(device, identity, view, signal, png, undefined, true);
+    const { targets } = await readScreenText(device, identity, view, signal, png, undefined, { allowUnavailable: true });
     return recordStep(view, await visualTapTarget(png, point, targets));
   } catch (error) {
     signal.throwIfAborted();

@@ -62,6 +62,15 @@ test('only matching system status bar and display insets identify an excluded st
   const read = async (proof, geometry = display) =>
     (await check(proof + '\r\n' + windows, editor, awake, activity, geometry)).statusBarHeight;
   assert.equal(await read(evidence), 102);
+  const overlay = windows.replace('LAYOUT_STABLE', 'LAYOUT_STABLE LAYOUT_FULLSCREEN') +
+    '\n  Window #12 Window{5cc3f05 u0 StatusBar}:\n    isOnScreen=true\n    isVisible=true';
+  const mask = async report => {
+    const view = await check(evidence + '\n' + report, editor, awake, activity, display);
+    return view.recognitionStatusBarHeight ?? view.statusBarHeight;
+  };
+  assert.equal(await mask(overlay), 102);
+  assert.equal(await mask(overlay.replace('isOnScreen=true', 'isOnScreen=false')), 0);
+  assert.equal(await mask(overlay.replace('LAYOUT_STABLE', 'FULLSCREEN')), 0);
   const withKeyboard = evidence.replace('mContent=[0,102][1080,2310]', 'mContent=[0,102][1080,1326]');
   assert.equal(await read(withKeyboard), 102);
   assert.equal(await read(withKeyboard.replace('1326', '2400')), undefined);
@@ -74,6 +83,33 @@ test('only matching system status bar and display insets identify an excluded st
     assert.equal(await read(invalid), undefined);
   for (const geometry of [{ width: 720 }, { height: 2240 }, { rotation: 90 }])
     assert.equal(await read(evidence, { ...display, ...geometry }), undefined);
+});
+
+test('recognition accepts only visible primary-display status bar sources on an upright app', async () => {
+  const display = { width: 1080, height: 2310, rotation: 0 };
+  const source = '    InsetsSource id=6 type=statusBars frame=[0,0][1080,77] visible=true flags= sideHint=TOP';
+  const proof = '  Display: mDisplayId=0\r\n  DisplayFrames w=1080 h=2310 r=ROTATION_0\r\n  InsetsState:\r\n' + source;
+  const read = (evidence, window = windows, geometry = display) =>
+    check(evidence + '\r\n' + window, editor, awake, activity, geometry);
+  const verified = await read(proof);
+  assert.equal(verified.recognitionStatusBarHeight, 77);
+  assert.equal(verified.statusBarHeight, undefined);
+  assert.equal((await read(proof.replace('statusBars', 'ITYPE_STATUS_BAR'))).recognitionStatusBarHeight, 77);
+  for (const invalid of [proof.replace('visible=true', 'visible=false'), proof.replace('visible=true', ''),
+    proof.replace('1080,77', '720,77'), proof.replace('1080,77', '1080,300'), proof.replace('TOP', 'RIGHT'),
+    proof.replace('mDisplayId=0', 'mDisplayId=1'), proof.replace('w=1080', 'w=720'), proof.replace('ROTATION_0', '1'),
+    proof + ' visible=false', proof + ' frame=[0,0][1080,90]', proof + '\nmStatusBar=null',
+    proof + '\n' + source, proof + '\n' + proof])
+    assert.equal((await read(invalid)).recognitionStatusBarHeight, 0);
+  for (const flag of ['FULLSCREEN', 'FLAG_FULLSCREEN', '0x400'])
+    assert.equal((await read(proof, windows.replace('LAYOUT_IN_SCREEN SPLIT_TOUCH HARDWARE_ACCELERATED', flag)))
+      .recognitionStatusBarHeight, 0);
+  assert.equal((await read(proof, windows, { ...display, rotation: 180 })).recognitionStatusBarHeight, 0);
+  const legacy = '\nmStable=[0,102][1080,2310]\nmContent=[0,102][1080,2310]\n' +
+    'mStatusBar=Window{5cc3f05 u0 StatusBar} isStatusBarKeyguard=false';
+  const conflict = await read(proof + legacy);
+  assert.equal(conflict.recognitionStatusBarHeight, 0);
+  assert.equal(conflict.statusBarHeight, 102);
 });
 
 test('the bottom app edge needs matching current and stable frames on the same display', async () => {

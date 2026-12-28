@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import sharp from 'sharp';
 import { createPlayback } from '../../../dist/features/video/recording-playback.js';
-import { finderTrack, rewindFinder, sameTrack, verifiedRestart } from '../../../dist/features/video/finder-progress.js';
+import { finderPlayer, finderTrack, rewindFinder, sameTrack, verifiedRestart } from '../../../dist/features/video/finder-progress.js';
 import { verifiedAndroidVisualView } from '../../../dist/perception/capture.js';
 
 const page = {
@@ -31,6 +31,31 @@ async function png(fraction, y = 1767, line = true) {
   return sharp(pixels, { raw: { width, height, channels: 3 } }).png().toBuffer();
 }
 const frame = (image, fields = {}) => verifiedAndroidVisualView({ ...page, ...fields }, 'verified', image);
+
+test('a translucent rail above a black toolbar is measured without a package or activity allowlist', async () => {
+  const { width, height } = page;
+  const image = async (fraction, shade) => {
+    const raw = Buffer.alloc(width * height, 0);
+    const y = Math.round(height * .9);
+    for (let row = 0; row < y + 3; row++)
+      for (let x = 0; x < width; x++) {
+        const background = shade + Math.round(12 * x / width);
+        const amount = x < 48 + 984 * fraction ? .37 : .1;
+        raw[row * width + x] = row >= y - 2 && x >= 48 && x < width - 48
+          ? Math.round(background + (255 - background) * amount) : background;
+      }
+    for (let row = y - 74; row < y - 51; row++)
+      for (let x = 57; x < 600; x += 33) raw.fill(220, row * width + x, row * width + x + 22);
+    return sharp(raw, { raw: { width, height, channels: 1 } }).png().toBuffer();
+  };
+  const a = await image(.19, 1), b = await image(.62, 39);
+  const view = frame(a, { app: 'sample.player', window: '.AnyVideo' });
+  assert.ok(finderPlayer(view));
+  const before = await finderTrack(a, view), after = await finderTrack(b, view);
+  assert.ok(Math.abs(before.percent - 19) < .15);
+  assert.ok(Math.abs(after.percent - 62) < .15);
+  assert.ok(sameTrack(before, after));
+});
 
 test('Channels measures the rail and rechecks its location before a single rewind', async () => {
   const a = await png(.42, 1837), b = await png(.43, 1837);

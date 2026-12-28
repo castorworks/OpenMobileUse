@@ -43,7 +43,8 @@ async function run(d, plan, { platform = 'harmony', user = 'Go back', recognize 
   };
   const result = await runConversation(d, 'test', platform, [{ user }], decide, d.controller.signal,
     async step => records.push(step.action), (name, code) => events.push(code), () => true,
-    undefined, false, undefined, recognize, undefined, { save: value => states.push(structuredClone(value)) });
+    undefined, false, undefined, recognize, { intent: { observeOnly: false, readOnly: true, requested: [] } },
+    { save: value => states.push(structuredClone(value)) });
   return { result, records, events, decisions, states };
 }
 

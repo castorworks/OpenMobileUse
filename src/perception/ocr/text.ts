@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs';
 import sharp from 'sharp';
 import { visionHelper as helper } from '../../paths.js';
 import { ScreenTextPool } from './pool.js';
-import { observationImage, sameVerifiedTextSurface, sameVerifiedVisualWindow, screenshotSize } from '../capture.js';
+import { recognizeRapidText } from './rapidocr.js';
+import { isVerifiedAndroidFrame, observationImage, sameVerifiedTextSurface, sameVerifiedVisualWindow, screenshotSize } from '../capture.js';
+import { recognitionImage, statusBarFraction } from '../image/status-bar.js';
 import { executeStep } from '../../execution/executor.js';
 import { checkVisualTarget, guardObservation, screenAvailable, type Control, type Point, type StepDevice, type View } from '../../execution/step-model.js';
 
@@ -20,7 +22,7 @@ const key = (text: string) =>
     .replace(/\s+/gu, ' ')
     .replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, '');
 
-function recognizeAppleText(image: Buffer, signal: AbortSignal): Promise<ScreenTextLine[]> {
+const recognizeAppleText: ScreenTextRecognizer = (image, _size, signal) => {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const child = execFile(helper, [], { timeout: 8000, signal, maxBuffer: 1024 * 1024 }, (err, out) => {
@@ -34,20 +36,33 @@ function recognizeAppleText(image: Buffer, signal: AbortSignal): Promise<ScreenT
     child.stdin!.on('error', () => reject(Error('SCREEN_TEXT_UNAVAILABLE')));
     child.stdin!.end(image);
   });
-}
+};
 
 export const recognizePortableText = new ScreenTextPool().recognize;
 
-export const recognizeScreenText: ScreenTextRecognizer = async (image, size, signal) => {
-  if (process.platform === 'darwin' && existsSync(helper)) {
+// Only an unavailable engine can fall back. A successful empty or uncertain
+// reading must not get a second chance to turn into a tap on another engine.
+export function withTextFallback(primary: ScreenTextRecognizer, fallback: ScreenTextRecognizer): ScreenTextRecognizer {
+  let retryAfter = 0;
+  return async (image, size, signal) => {
+    signal.throwIfAborted();
+    if (performance.now() < retryAfter) return fallback(image, size, signal);
     try {
-      return await recognizeAppleText(image, signal);
-    } catch {
+      return await primary(image, size, signal);
+    } catch (err) {
       signal.throwIfAborted();
+      if (!(err instanceof Error && err.message === 'SCREEN_TEXT_UNAVAILABLE')) throw err;
+      // Avoid repeatedly starting a broken native runtime on every observation.
+      retryAfter = performance.now() + 30_000;
+      return fallback(image, size, signal);
     }
-  }
-  return recognizePortableText(image, size, signal);
-};
+  };
+}
+
+const portable = process.env.OMU_DISABLE_RAPIDOCR === '1' ? recognizePortableText
+  : withTextFallback(recognizeRapidText, recognizePortableText);
+export const recognizeScreenText: ScreenTextRecognizer = process.platform === 'darwin' && existsSync(helper)
+  ? withTextFallback(recognizeAppleText, portable) : portable;
 
 // The visitor header uses white lettering inside an orange pill. Whole-page
 // OCR often merges it with a moving suggestion. Recover only the actual
@@ -126,33 +141,40 @@ export async function readScreenText(
   signal: AbortSignal,
   captured?: Buffer,
   recognize: ScreenTextRecognizer = recognizeScreenText,
-  allowUnavailable = false,
-  allowDynamicRead = false,
-  verifyRows = false,
+  { allowUnavailable, allowDynamicRead, verifyRows, includeStatusBar, singleFrame }: {
+    allowUnavailable?: boolean; allowDynamicRead?: boolean; verifyRows?: boolean; includeStatusBar?: boolean;
+    singleFrame?: boolean;
+  } = {},
 ) {
   screenAvailable(before);
   signal.throwIfAborted();
+  if (singleFrame && !isVerifiedAndroidFrame(before)) throw Error('STALE_OBSERVATION');
   const image = before.visualFallback ? await observationImage(device, before) : captured ?? await device.screenshot();
-  screenshotSize(image, before);
-  if (before.visualFallback && allowDynamicRead && verifyRows) {
+  const size = screenshotSize(image, before);
+  const recognition = await recognitionImage(before, image, includeStatusBar);
+  signal.throwIfAborted();
+  const confirm = async (view: View) => {
+    const next = await observationImage(device, view);
+    return screenLines(view, await recognitionImage(view, next, includeStatusBar), signal, recognize);
+  };
+  if (!singleFrame && before.visualFallback && allowDynamicRead && verifyRows) {
     // Both frames are independently authenticated before use. Overlap the
     // first OCR pass with reading the second frame, without changing the
     // post-decision check or offering any actionable OCR targets.
     const [initial, followup] = await Promise.allSettled([
-      screenLines(before, image, signal, recognize),
+      screenLines(before, recognition, signal, recognize),
       (async () => {
         const view = await device.snapshot();
         signal.throwIfAborted();
         screenAvailable(view);
         if (!sameVerifiedTextSurface(before, view)) throw Error('STALE_OBSERVATION');
-        const next = await observationImage(device, view);
-        return { view, confirmation: await screenLines(view, next, signal, recognize) };
+        return { view, confirmation: await confirm(view) };
       })(),
     ]);
     signal.throwIfAborted();
     if (followup.status === 'rejected') throw followup.reason;
     if (initial.status === 'rejected') throw initial.reason;
-    return { targets: [], image, view: followup.value.view, unavailable: false,
+    return { targets: [], image, recognition, view: followup.value.view, unavailable: false,
       changing: { lines: initial.value, confirmation: followup.value.confirmation } };
   }
   // The conversation can still use this frame for local icon matching or
@@ -160,30 +182,39 @@ export async function readScreenText(
   let unavailable = false;
   let lines: ScreenTextLine[];
   try {
-    lines = await screenLines(before, image, signal, recognize);
+    lines = singleFrame ? await recognize(recognition, size, signal) : await screenLines(before, recognition, signal, recognize);
   } catch (error) {
     signal.throwIfAborted();
     if (!allowUnavailable || !(error instanceof Error && error.message === 'SCREEN_TEXT_UNAVAILABLE')) throw error;
     lines = [];
     unavailable = true;
   }
+  const top = includeStatusBar ? 0 : statusBarFraction(before);
+  if (singleFrame) {
+    // Keep repeated text for layout context without offering ambiguous tap refs.
+    signal.throwIfAborted();
+    return { targets: uniqueTextTargets(lines, top), observedLines: lines, view: before, image, recognition, unavailable };
+  }
   const fresh = await device.snapshot();
   signal.throwIfAborted();
   if (allowDynamicRead && !unavailable &&
       before.visualFallback?.fingerprint !== fresh.visualFallback?.fingerprint && sameVerifiedVisualWindow(before, fresh)) {
     screenAvailable(fresh);
-    const second = await observationImage(device, fresh);
-    const confirmation = await screenLines(fresh, second, signal, recognize);
+    const confirmation = await confirm(fresh);
     signal.throwIfAborted();
     // These are candidate readings only. Never give a caller actionable
     // targets from a changing image, even when the text matches.
-    return { targets: [], view: fresh, image, unavailable, changing: { lines, confirmation } };
+    return { targets: [], view: fresh, image, recognition, unavailable, changing: { lines, confirmation } };
   }
   guardObservation(identity, before, { kind: 'check' }, screenAvailable)(fresh);
-  return { targets: uniqueTextTargets(lines), view: fresh, image, unavailable };
+  const targets = uniqueTextTargets(lines, top);
+  const excluded = top ? lines.filter(line => line.y < top) : [];
+  return { targets, excluded, view: fresh, image, recognition, unavailable };
 }
 
-export function uniqueTextTargets(lines: ScreenTextLine[]) {
+export function uniqueTextTargets(lines: ScreenTextLine[], top = 0) {
+  // Ignore detections in the blank strip before counting duplicate labels.
+  if (top) lines = lines.filter(line => line.y >= top);
   // Count every occurrence, including low-confidence ones, before offering unique text as a target.
   const counts = new Map<string, number>();
   for (const line of lines) counts.set(key(line.text), (counts.get(key(line.text)) || 0) + 1);
@@ -208,15 +239,25 @@ export async function executeTextTarget(
   action: 'tap' | 'check',
   signal: AbortSignal,
   recognize?: ScreenTextRecognizer,
-  observedPoint?: Point,
+  observedPoint?: Point & { statusBar?: true },
+  includeStatusBar = false,
 ) {
-  const { view, targets } = await readScreenText(device, identity, before, signal, undefined, recognize);
+  const { view, targets } = await readScreenText(device, identity, before, signal, undefined, recognize, { includeStatusBar });
   const hit = targets.find((line) => key(line.text) === key(text));
   if (!hit) throw Error('SCREEN_TEXT_NOT_UNIQUE_OR_MISSING');
   // Live OCR refs are rounded to 0.01. A different row with the same
   // wording cannot inherit the prior action or serve as its finish proof.
   if (observedPoint && (Math.abs(observedPoint.x - hit.x) > .01 || Math.abs(observedPoint.y - hit.y) > .01))
     throw Error('STALE_OBSERVATION');
+  // An explicit status query can cite independently re-read text. It can
+  // never turn a system indication into a tappable application control.
+  const top = statusBarFraction(before), freshTop = statusBarFraction(view);
+  if (observedPoint?.statusBar && hit.y >= top) throw Error('STALE_OBSERVATION');
+  if (hit.y < top || hit.y < freshTop) {
+    if (action === 'check' && includeStatusBar && observedPoint?.statusBar && top === freshTop &&
+        !view.visualMotion) return;
+    throw Error('VISUAL_TARGET_UNCLEAR');
+  }
   if (action === 'check') checkVisualTarget(view, { kind: 'visualTap', point: hit });
   if (action === 'tap') {
     const step = { kind: 'tap' as const, point: { x: hit.x, y: hit.y } };

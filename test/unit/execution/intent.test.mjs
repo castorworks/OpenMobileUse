@@ -62,6 +62,16 @@ test('caller restrictions can only narrow the classified permissions', () => {
   assert.equal(permitsTool(passive, 'finish'), true);
 });
 
+test('reading system indicators is a display preference and grants no extra actions', async () => {
+  const intent = await assessment('Is the phone charging?', [
+    { observationId: 'intent', mode: 'observe', effects: [], statusBar: 'read' },
+  ]);
+  assert.equal(intent.readStatusBar, true);
+  assert.equal(permitsTool(intent, 'tap'), false);
+  assert.equal((await assessment('Type "battery level"', [{ ...send, effects: [], statusBar: 'ignore' }])).readStatusBar, false);
+  await assert.rejects(assessment('test', [{ ...send, statusBar: 'tap' }]), /INVALID_ACTION_INTENT/);
+});
+
 test('invalid assessment responses are rejected', async () => {
   for (const replies of [[], [send, send], [{}], [{ ...send, effects: ['unknown'] }],
     [{ ...send, effects: ['send', 'send'] }], [{ ...send, admin: true }],

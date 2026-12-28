@@ -36,11 +36,14 @@ export interface View {
   app: string;
   window: string;
   windowIdentity?: string;
-  // An Android screenshot with no native hierarchy. Its pixels are checked
-  // again before coordinates from this observation can authorize a gesture.
+  // An Android screenshot with no native hierarchy. Ordinary conversation
+  // gestures use this frame directly. Replay and API steps still check pixels.
   visualFallback?: { fingerprint: string };
   // Display pixels reserved by Android, verified on both sides of the PNG.
   visualStatusBarHeight?: number;
+  // Recognition only, in action coordinates. Zero vetoes an ambiguous inset.
+  // This hint never authorizes a gesture or changes the visual fingerprint.
+  recognitionStatusBarHeight?: number;
   // Android confirmed a hidden keyboard and no active editor around this frame.
   visualEditorInactive?: boolean;
   // Normalized bounds of an autoplay preview excluded from the stable pixels.

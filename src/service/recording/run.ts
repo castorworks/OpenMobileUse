@@ -11,6 +11,8 @@ export async function executeWithRecording(recordings: ScreenRecordings, row: Ru
   job: Job, principal: ServicePrincipal, signal: AbortSignal, navigation: ExecutionResult): Promise<ExecutionResult> {
   const command = job.recordingCommand;
   const options = request.kind === 'chat' || request.kind === 'agent' ? request.input.screenRecording : undefined;
+  if (command?.action === 'assess') return navigation.status === 'succeeded'
+    ? { ...navigation, status: 'failed', reason: 'RECORDING_INTENT_UNVERIFIED' } : navigation;
   if (!command && !options) return navigation;
   const chinese = /\p{Script=Han}/u.test(String(request.input.message));
   const outcome: RunResult = directRecording(command) ? {

@@ -77,7 +77,8 @@ async function run(device, user, choices, options = {}) {
   };
   const result = await runConversation(device, 'test', options.platform ?? 'harmony', [{ user }], decide,
     AbortSignal.timeout(8000), async step => recorded.push(step), (_, status) => outcomes.push(status),
-    () => true, options.activity, options.images ?? false, undefined, options.ocr, options.vision,
+    () => true, options.activity, options.images ?? false, undefined, options.ocr,
+    { ...options.vision, ...(options.intent && { intent: options.intent }) },
     { previous: options.previous, save: s => { state = structuredClone(s); } }, options.deadline);
   return { result, recorded, state, outcomes, seen };
 }
@@ -158,12 +159,12 @@ test('a login gate after saving an item prevents further decisions and returns p
   assert.deepEqual(device.actions, ['tap']);
 });
 
-test('an exploratory stale tap does not force another navigation before a supported answer', async () => {
+test('an exploratory stale tap in a read-only task does not force navigation before a supported answer', async () => {
   const device = mock();
   const { result, seen, outcomes } = await run(device, task, [
     ref => { device.view.window = 'changed'; return tap(title[0])(ref); },
     ref => ['finish', { evidence: ref(title[0]), message: '当前列表可见' + title[0] }],
-  ]);
+  ], { intent: { observeOnly: false, readOnly: true, requested: [] } });
   assert.equal(seen[1].lastBlocker.outcome, 'STALE_OBSERVATION');
   assert.ok(outcomes.includes('STALE_OBSERVATION'));
   assert.equal(result.answer, '当前列表可见' + title[0]);

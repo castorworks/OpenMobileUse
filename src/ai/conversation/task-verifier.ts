@@ -59,6 +59,7 @@ const reviewInstructions = [
 
 type Review = {
   request: string; answer: string; current: FinalProof; evidence: SavedEvidence[]; observationId: string;
+  recordingNavigation?: boolean;
   trace?: ExecutionTrace;
 };
 
@@ -161,7 +162,12 @@ export async function verifyGoal(loop: AgentTurn, input: Review,
   const { evidence } = input;
   const needsFresh = needsFreshContent(input.request);
   const needsDistance = requiresFullScreen(input.request);
-  if (assessment === 'complete' && !evidence.length && !needsFresh && !needsDistance)
+  if (input.recordingNavigation && input.current.source === 'foreground')
+    return { state: 'unverified', method: 'direct', missing: /\p{Script=Han}/u.test(input.request)
+      ? '仅核实了前台应用，尚未核实要录制的内容。' : 'Only the foreground app was verified. The recording target is unconfirmed.' };
+  // The recording service owns playback detection and file completion.
+  // There is no second model decision between navigation and recording.
+  if (input.recordingNavigation || (assessment === 'complete' && !evidence.length && !needsFresh && !needsDistance))
     return { state: 'complete', method: 'direct' };
   const verdict = await reviewEvidence(loop, input, minimum, onRetry);
   if (!verdict) return { state: 'unverified', method: 'review' };

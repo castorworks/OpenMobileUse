@@ -5,6 +5,7 @@ import { executeStep } from '../../execution/executor.js';
 import { readObservation } from '../../execution/observation.js';
 import { containsPoint, guardObservation, screenAvailable, uniqueSelector } from '../../execution/step-model.js';
 import { observationImage, sameVerifiedTextSurface, screenshotSize } from '../../perception/capture.js';
+import { recognitionImage, statusBarFraction } from '../../perception/image/status-bar.js';
 import { recognizeScreenText, type ScreenTextRecognizer } from '../../perception/ocr/text.js';
 import { finderPlayer, finderTrack, rewindFinder, sameTrack, verifiedRestart, type FinderTrack } from './finder-progress.js';
 
@@ -186,9 +187,10 @@ export function createPlayback(device: StepDevice, identity: string, mode: Mode,
             clock: { elapsed: b.percent, total: 100, percent: true as const } };
         }
       }
-      const lines = await recognize(png, size, signal);
+      const lines = await recognize(await recognitionImage(view, png), size, signal);
+      const top = statusBarFraction(view);
       signal.throwIfAborted();
-      sample = inspect(view, mode, [...markers, ...lines.filter(l => l.confidence >= .85 && l.confidence <= 1)
+      sample = inspect(view, mode, [...markers, ...lines.filter(l => l.y >= top && l.confidence >= .85 && l.confidence <= 1)
         .map(l => ({ text: clean(l.text), x: l.x, y: l.y }))]);
     }
     if (first && !sample.ended && !samePage(first.view, view)) throw Error('RECORDING_PAGE_CHANGED');

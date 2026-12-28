@@ -24,8 +24,17 @@ function setup(idleMs, timeoutMs) {
   }, idleMs, timeoutMs);
   const run = (text, signal = new AbortController().signal) =>
     pool.recognize(Buffer.from(text), { width: 100, height: 200 }, signal);
-  return { run, workers };
+  return { run, workers, pool };
 }
+
+test('stopping the pool rejects queued work without launching another process', async () => {
+  const { run, workers, pool } = setup();
+  const jobs = ['a', 'b', 'c'].map(name => assert.rejects(run(name), /SCREEN_TEXT_UNAVAILABLE/));
+  pool.stop();
+  await Promise.all(jobs);
+  assert.equal(workers.length, 2);
+  assert.ok(workers.every(worker => worker.stopped));
+});
 
 test('portable OCR is lazy, uses at most two engines, and hands off queued reads in order', async () => {
   const { workers, run } = setup();

@@ -1,4 +1,5 @@
 import { imageFrame, matchNavigation, modelImage, type NavigationAnchor } from '../../perception/image/matching.js';
+import { recognitionImage, statusBarFraction } from '../../perception/image/status-bar.js';
 import sharp from 'sharp';
 import { readScreenText, recognizeScreenText, screenLines, uniqueTextTargets, type ScreenTextRecognizer, type ScreenTextLine } from '../../perception/ocr/text.js';
 import { observationImage, sameVerifiedTextSurface, sameVerifiedVisualWindow, screenshotSize } from '../../perception/capture.js';
@@ -126,18 +127,23 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
   return { targets, controls, newLabelRefs, tappable, fields, navigation, icons };
 }
 
-type Reading = Point & { text: string; appearance?: 'orangeHeader' };
+type Reading = Point & { text: string; appearance?: 'orangeHeader'; statusBar?: true };
 
-function dynamicLabels(view: View, lines: ScreenTextLine[]) {
+function checkReadings(view: View, lines: ScreenTextLine[]) {
   if (lines.some(line => {
     const text = line.text.normalize('NFKC');
     return sensitiveText.test(text) || sensitiveText.test(text.replace(/\s+/gu, ''));
   }) ||
       accessGate(view, new Map(lines.map((line, i) => [String(i), line]))))
     throw Error('SENSITIVE_OR_BLOCKED_SCREEN');
+}
+
+function dynamicLabels(view: View, lines: ScreenTextLine[], includeStatusBar = false) {
+  checkReadings(view, lines);
   const motion = view.visualMotion;
-  return uniqueTextTargets(lines).filter(line =>
-    line.confidence >= .8 && line.confidence <= 1 && line.y * view.height > (view.visualStatusBarHeight ?? 0) &&
+  const top = statusBarFraction(view);
+  return uniqueTextTargets(lines, includeStatusBar ? 0 : top).filter(line =>
+    line.confidence >= .8 && line.confidence <= 1 &&
     !/^(?:\d[ -]?){4,}$|(?:\d[ -]?){10,}/u.test(line.text.trim()) &&
     !(motion && line.x >= motion.left && line.x <= motion.right && line.y >= motion.top && line.y <= motion.bottom))
     .map(({ text, x, y, appearance }) => ({ text, ...normalizedCenter({ x, y }), ...(appearance && { appearance }) }));
@@ -180,7 +186,7 @@ function accountReader(view: View, recognize: ScreenTextRecognizer = recognizeSc
       l.x > .275 && l.x < .49 && l.y > .24 && l.y < .96);
     if (width < 360 || height < width * 1.65 || !types.length) return lines;
     // Never replace a blocking prompt or sensitive reading with crop output.
-    dynamicLabels(view, lines);
+    checkReadings(view, lines);
     const result = [...lines];
     for (const type of types.slice(0, 3)) {
       const prior = lines.filter(l => sameTitleRow(l, type, height / width));
@@ -236,8 +242,8 @@ function cardReader(view: View, recognize: ScreenTextRecognizer = recognizeScree
     }));
     // Check all raw recognitions before removing cross-column duplicates.
     // A page gate may appear only in a whole line or only in a crop.
-    dynamicLabels(view, lines);
-    dynamicLabels(view, halves.flat());
+    checkReadings(view, lines);
+    checkReadings(view, halves.flat());
     return separateCardReadings(lines, halves, divided);
   };
 }
@@ -281,9 +287,10 @@ export async function verifyDynamicText(
   if (!captured.ocrImage) throw Error('STALE_OBSERVATION');
   const size = screenshotSize(image, fresh);
   const reader = captured.splitCards ? cardReader(fresh, recognize) : captured.verifyRows ? accountReader(fresh, recognize) : recognize;
-  const lines = await screenLines(fresh, image, signal, reader);
+  const recognition = await recognitionImage(fresh, image, captured.includeStatusBar);
+  const lines = await screenLines(fresh, recognition, signal, reader);
   signal.throwIfAborted();
-  const targets = dynamicLabels(fresh, lines);
+  const targets = dynamicLabels(fresh, lines, captured.includeStatusBar);
   const matches = readingMatch(captured.ocrImage, image, size, captured.verifyRows);
   const checked = new Map<string, Reading>();
   for (const ref of refs) {
@@ -298,7 +305,10 @@ export async function verifyDynamicText(
 
 export async function inspectFrame(
   device: StepDevice, identity: string, view: View, signal: AbortSignal,
-  { inspectScreen, sendImage, preferText, navigation, insertedText, visualPoint, captureIssue, imageIssue, recognizeText, allowDynamicRead, beforeSingleSwipe, afterFinalSwipe }: {
+  { inspectScreen, sendImage, preferText, navigation, insertedText, visualPoint, captureIssue, imageIssue, recognizeText,
+    allowDynamicRead, beforeSingleSwipe, afterFinalSwipe, includeStatusBar = false, singleFrame: requestedSingleFrame }: {
+    includeStatusBar?: boolean;
+    singleFrame?: boolean;
     beforeSingleSwipe?: boolean;
     afterFinalSwipe?: boolean;
     allowDynamicRead?: boolean;
@@ -307,30 +317,41 @@ export async function inspectFrame(
   },
 ) {
   const screenText = new Map<string, Reading>();
+  let repeatedText: Reading[] | undefined;
   const matched = new Map<string, Point & { label: string; anchor?: NavigationAnchor['anchor']; located?: boolean; iconLens?: boolean }>();
   let textStatus = captureIssue ?? imageIssue;
   let frame: Buffer | undefined;
   let modelFrame: Awaited<ReturnType<typeof modelImage>> | undefined;
   let ocrImage: Buffer | undefined;
+  let recognition: Buffer | undefined;
+  const bar = statusBarFraction(view);
   let ocrView: View | undefined;
   let readable = false;
   let dynamicRead = false;
-  const verifyRows = !!(beforeSingleSwipe || afterFinalSwipe) && !!view.visualFallback && wechatSearchWindow(view);
+  const singleFrame = !!(requestedSingleFrame && inspectScreen && captureIssue === undefined && view.visualFallback);
+  const verifyRows = !singleFrame && !!(beforeSingleSwipe || afterFinalSwipe) && !!view.visualFallback && wechatSearchWindow(view);
   const splitCards = verifyRows && !!afterFinalSwipe;
   if (inspectScreen && captureIssue === undefined) {
     try {
       // Without a tree, check local text for sign-in or verification prompts
       // before exposing the same frame to an authorized image model.
-      if (view.visualFallback || !sendImage || visualPoint || preferText) {
+      if (view.visualFallback || !sendImage || visualPoint || preferText || includeStatusBar) {
         const reader = splitCards ? cardReader(view, recognizeText) : verifyRows ? accountReader(view, recognizeText) : recognizeText;
-        const scan = await readScreenText(device, identity, view, signal, undefined,
-          reader, true, allowDynamicRead, verifyRows);
+        const scan = await readScreenText(device, identity, view, signal, undefined, reader,
+          { allowUnavailable: true, allowDynamicRead, verifyRows, includeStatusBar, singleFrame });
         ocrImage = scan.image;
+        recognition = scan.recognition;
         ocrView = scan.view;
+        if (scan.observedLines) {
+          const targets = new Set(scan.targets);
+          const context = scan.observedLines.filter(l => !targets.has(l) && l.y >= bar && l.confidence >= .8 && l.confidence <= 1)
+            .slice(0, 32).map(l => ({ text: l.text.slice(0, 80), ...normalizedCenter(l) }));
+          if (context.length) repeatedText = context;
+        } else if (scan.excluded?.length) checkReadings(view, scan.excluded);
         if (scan.changing) {
           dynamicRead = true;
-          const initial = dynamicLabels(view, scan.changing.lines);
-          const latest = dynamicLabels(scan.view, scan.changing.confirmation);
+          const initial = dynamicLabels(view, scan.changing.lines, includeStatusBar);
+          const latest = dynamicLabels(scan.view, scan.changing.confirmation, includeStatusBar);
           const matches = readingMatch(scan.image, await observationImage(device, scan.view), screenshotSize(scan.image, view), verifyRows);
           for (const line of initial.slice(0, observationItemLimit)) {
             const hit = latest.find(hit => hit.text === line.text);
@@ -341,9 +362,11 @@ export async function inspectFrame(
         for (const { text, x, y, appearance } of scan.targets.slice(0, observationItemLimit)) {
           screenText.set('v' + (screenText.size + 1), {
             text,
+            ...(y < bar && { statusBar: true as const }),
             ...(appearance && { appearance }),
-            x: Math.round(x * 100) / 100,
-            y: Math.round(y * 100) / 100,
+            // Direct dispatch uses this centre without re-running OCR.
+            x: singleFrame ? Number(x.toFixed(4)) : Math.round(x * 100) / 100,
+            y: singleFrame || (bar && Math.abs(y - bar) < .01) ? Number(y.toFixed(4)) : Math.round(y * 100) / 100,
           });
         }
         if (scan.unavailable) textStatus = 'SCREEN_TEXT_UNAVAILABLE';
@@ -356,12 +379,12 @@ export async function inspectFrame(
     }
     if (!dynamicRead && ocrImage && navigation?.length) {
       for (const icon of await matchNavigation(ocrImage, navigation))
-        matched.set('h' + (matched.size + 1), icon);
+        if (icon.y >= bar) matched.set('h' + (matched.size + 1), icon);
     }
-    // If OCR produced no usable content, reuse its validated PNG. Decorative
-    // punctuation, keyboard letters and the status bar aren't enough to act.
+    // Fall back to the old readability heuristic only without a known bar.
+    // A toolbar immediately below a short bar is still legitimate content.
     readable = [...screenText.values()].some(({ text, y }) =>
-      y > 0.05 && /\p{Script=Han}|[\p{L}\p{N}]{2}/u.test(text));
+      (includeStatusBar || bar > 0 || y > 0.05) && /\p{Script=Han}|[\p{L}\p{N}]{2}/u.test(text));
     // A cursor advance cannot prove what an IME actually committed. When
     // possible, show the existing frame if local text misses the expected echo.
     const compact = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
@@ -369,7 +392,8 @@ export async function inspectFrame(
       compact(line.text).includes(compact(insertedText)));
     if (!dynamicRead && sendImage && (!preferText || missingEcho || (!readable && !matched.size))) {
       frame = ocrImage ?? await imageFrame(device, identity, view, signal);
-      modelFrame = await modelImage(frame);
+      recognition ??= await recognitionImage(view, frame, includeStatusBar);
+      modelFrame = await modelImage(recognition);
     }
   }
   // A read-only row proof never grants a gesture. Only offer the already
@@ -385,19 +409,20 @@ export async function inspectFrame(
       if (title && !extra) cardHints.set(title[0], type.text.replace(/\s+/gu, ''));
     }
   }
-  return { frame, modelFrame, ocrImage, ocrView, textStatus, screenText, matched, readable, cardHints,
-    dynamicRead, verifyRows, splitCards, stableForSwipe };
+  return { frame, modelFrame, ocrImage, recognition, bar, includeStatusBar, ocrView, textStatus, screenText, matched, readable, cardHints,
+    singleFrame, repeatedText, dynamicRead, verifyRows, splitCards, stableForSwipe };
 }
 
 export async function addIconHints(
   captured: Awaited<ReturnType<typeof inspectFrame>>, signal: AbortSignal, detect = scanIcons,
 ) {
-  const image = captured.ocrImage ?? captured.frame;
+  const image = captured.recognition ?? captured.ocrImage ?? captured.frame;
   if (!image || captured.dynamicRead) return;
   const { icons, iconStatus } = await detect(image, signal);
   let count = 0;
   for (const { name, confidence, x, y } of icons) {
     if (confidence < 0.7 || count >= 24) break;
+    if (y < captured.bar) continue;
     if ([...captured.matched.values()].some(p => Math.hypot(p.x - x, p.y - y) < 0.01)) continue;
     captured.matched.set('i' + ++count, { label: name, ...normalizedCenter({ x, y }), iconLens: true });
   }

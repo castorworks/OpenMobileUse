@@ -5,7 +5,8 @@ import { deviceSkills } from '../skills/registry.js';
 import { editMenuTarget } from './edit-menu.js';
 import { isTransientObservation, observationFailure, reason } from './observation.js';
 import {
-  checkVisualTarget, containsPoint, matchingControls, observationId, pointInView, resolveControl, visibleCenter,
+  checkVisualBounds, checkVisualTarget, containsPoint, matchingControls, observationId, pointInView, resolveControl,
+  visibleCenter,
   type CommandStep, type Point, type StepDevice, type View, type WaitStep,
 } from './step-model.js';
 
@@ -42,6 +43,7 @@ export async function verifyForeground(
 
 type Expected = string | ((view: View) => void);
 type Hooks = {
+  decisionFrame?: View;
   inspectFrame?: () => Promise<void>;
   launch?: (targetApp: string) => void;
   commentClosed?: (proof: CommentCloseProof) => void;
@@ -49,6 +51,58 @@ type Hooks = {
   verifyAfterDispatchError?: () => Promise<boolean>;
 };
 type Guard = ((view: View) => void) | Hooks;
+
+// A conversation gesture is bound to the exact frame used for planning.
+// Native drivers may return the same view on a subsequent observation.
+const decisions = new WeakMap<View, CommandStep | null>();
+
+export function isDecisionGesture(view: View, step: CommandStep) {
+  return decisions.get(view) === step;
+}
+
+type DecisionStep = Extract<CommandStep, { kind: 'swipe' | 'tap' | 'back' | 'dismissKeyboard' }>;
+
+async function performDecision(
+  device: StepDevice, view: View, step: DecisionStep, signal: AbortSignal,
+  beforeDispatch?: (view: View) => void, hooks?: Hooks,
+) {
+  signal.throwIfAborted();
+  if (decisions.has(view)) throw observationFailure('STALE_OBSERVATION', 'DECISION_FRAME_USED');
+  const points = step.kind === 'swipe' ? [step.from, step.to] : 'point' in step ? [step.point] : [];
+  for (const point of points) {
+    if (![point.x, point.y].every(n => Number.isFinite(n) && n >= 0 && n <= 1))
+      throw Error('COORDINATE_OUT_OF_RANGE');
+  }
+  checkVisualBounds(view, step);
+  const node = 'selector' in step && step.selector ? resolveControl(view, step.selector, false) : undefined;
+  if (node) visibleCenter(view, node.bounds);
+  if (step.kind === 'back' && node && !node.navigation) throw Error('NAVIGATION_BUTTON_REQUIRED');
+  decisions.set(view, step);
+  try {
+    beforeDispatch?.(view);
+    signal.throwIfAborted();
+    if (step.kind === 'back') {
+      if (!step.selector) return await device.back(signal);
+      await device.perform({ kind: 'tap', selector: step.selector }, view, node, signal);
+      return;
+    }
+    if (step.kind === 'dismissKeyboard') {
+      if (!device.dismissKeyboard) throw Error('KEYBOARD_UNAVAILABLE');
+      return await device.dismissKeyboard(signal);
+    }
+    if (step.kind === 'swipe') hooks?.beforeSwipe?.(view);
+    signal.throwIfAborted();
+    const verified = await device.perform(step, view, node, signal, hooks?.verifyAfterDispatchError);
+    if (verified) hooks?.commentClosed?.(verified);
+  } finally {
+    if (view.visualFallback) decisions.set(view, null);
+    else decisions.delete(view);
+  }
+}
+
+export function executeDecisionTap(device: StepDevice, view: View, { x, y }: Point, signal: AbortSignal) {
+  return performDecision(device, view, { kind: 'tap', point: { x, y } }, signal);
+}
 
 // Run local, read-only image analysis while obtaining the independent
 // pre-dispatch observation. Never dispatch with a queued or stale read.
@@ -108,6 +162,14 @@ export class ActionExecutor {
 
   async execute(step: CommandStep, expected?: Expected, guard?: Guard) {
     const { device, signal } = this;
+    if (typeof guard === 'object' && guard.decisionFrame) {
+      if (!signal || typeof expected !== 'function' ||
+          (step.kind !== 'tap' && step.kind !== 'swipe' && step.kind !== 'back' && step.kind !== 'dismissKeyboard'))
+        throw Error('INVALID_STEP');
+      const view = guard.decisionFrame;
+      await performDecision(device, view, step, signal, expected, guard);
+      return { action: step.kind, status: 'succeeded', observationId: observationId(this.identity, view) };
+    }
     if (step.kind === 'waitFor') return this.waitFor(step, expected, guard);
     const skills = deviceSkills(device);
     const view = typeof guard === 'object' && guard.inspectFrame

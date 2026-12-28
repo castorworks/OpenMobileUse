@@ -374,23 +374,34 @@ test('later intent classification cannot widen an inferred observation-only task
   assert.deepEqual(actions, []);
 });
 
-test('a timed-out like cannot be clicked a second time by a service continuation', async t => {
+test('a timed-out like resumes from a visible receipt without review or another tap', async t => {
   const { drivers, actions, wait, accepted, model } = await setup(t);
   const open = drivers.open;
   drivers.open = async (...args) => {
     const session = await open(...args);
     const initial = await session.device.snapshot();
+    const resumed = actions.length > 0;
     session.device.snapshot = async () => {
-      if (actions.length) throw Error('TIME_BUDGET');
-      return { ...initial, controls: [{ ...initial.controls[0], id: 'like', labels: ['点赞'] }] };
+      if (!resumed && actions.length) throw Error('TIME_BUDGET');
+      return { ...initial, controls: [{ ...initial.controls[0], id: 'like', labels: [resumed ? '已点赞' : '点赞'] }] };
     };
     return session;
   };
-  model.choose = () => ['tap', { target: 'n1' }];
+  model.choose = obs => obs.controls[0].label === '已点赞'
+    ? ['finish', { evidence: obs.controls[0].ref, message: '已点赞。' }]
+    : ['tap', { target: obs.controls[0].ref }];
   const first = await wait((await accepted('chat', { message: '给这个视频点赞', record: false, maxContinuations: 1 })).id);
   assert.equal(first.reason, 'TIME_BUDGET');
-  assert.equal(first.result.autoContinuable, undefined);
-  assert.equal(first.result.continuedBy, undefined);
+  assert.equal(first.result.autoContinuable, true);
+  assert.ok(first.result.continuedBy);
+  const resumed = await wait(first.result.continuedBy);
+  assert.equal(resumed.status, 'succeeded', resumed.reason);
+  assert.equal(resumed.result.answer, '已点赞。');
+  assert.equal(resumed.result.turn, 2);
+  assert.equal(resumed.result.modelUsage.review, 0);
+  assert.equal(resumed.result.continuedBy, undefined);
+  assert.deepEqual(model.calls.map(call => call.observation.controls[0].label), ['点赞', '已点赞']);
+  assert.equal(model.calls[1].observation.resumed.lastAction, 'tap');
   assert.deepEqual(actions, ['tap']);
 });
 
@@ -1096,6 +1107,169 @@ test('chat delegates only the navigation goal to the model and attaches a record
   assert.match(chat.result.answer, /已开始录屏/);
   const list = await wait((await accepted('chat', { message: '录屏列表' })).id);
   assert.equal(list.result.screenRecordings[0].id, chat.result.screenRecording.id);
+});
+
+const channelRecording = '打开视频号，搜索 DeepSeek，把第一个视频录制下来';
+function recordingScope(recording, recordingTarget) {
+  return response => {
+    const fn = response.choices[0].message.tool_calls[0].function;
+    fn.arguments = JSON.stringify({ ...JSON.parse(fn.arguments), recording, recordingTarget });
+    return response;
+  };
+}
+
+test('a compound search and recording reserves the device, verifies navigation and starts one video exactly once', async t => {
+  const { model, drivers, accepted, submit, wait, actions, blockUntil, afterTap, request } = await setup(t);
+  const gate = Promise.withResolvers();
+  blockUntil(gate.promise);
+  const marker = (id, label, y) => ({ id, role: 'Text', labels: [label], enabled: true, clickable: false,
+    bounds: { x: 10, y, width: 80, height: 10 }, editable: false, focused: false, secret: false });
+  Object.assign(afterTap, { app: 'com.tencent.mm', window: 'player', windowIdentity: 'active',
+    controls: [marker('video_title', 'DeepSeek', 20), marker('timer', '00:00 / 00:20', 100)] });
+  model.classify = recordingScope('video', '第一个视频');
+  model.choose = obs => obs.app === afterTap.app
+    ? ['finish', { evidence: obs.controls[0].ref, message: 'DeepSeek 视频播放器已打开。' }]
+    : ['tap', { target: obs.controls?.[0]?.ref }];
+  const starts = [];
+  drivers.recordScreen = async function* (_, signal, audio) {
+    starts.push({ audio, actions: actions.slice() });
+    yield* recordingPackets(audio);
+    await sleep(15000, undefined, { signal });
+  };
+  const key = randomUUID();
+  const input = { message: channelRecording };
+  const run = await accepted('chat', input, key);
+  try {
+    const queued = await submit('capture', {}, randomUUID(), { onBusy: 'queue', startWithinMs: 5000 });
+    assert.equal(queued.status, 409);
+    assert.match(await queued.text(), /RECORDING_BUSY/);
+    assert.deepEqual(starts, []);
+  } finally {
+    gate.resolve();
+  }
+  const chat = await wait(run.id);
+  assert.equal(chat.status, 'succeeded', chat.reason);
+  assert.equal(chat.result.modelUsage.intent, 1);
+  assert.equal(chat.result.modelCalls, 3);
+  assert.equal(chat.result.modelUsage.review, 0);
+  assert.equal(chat.result.completion.method, 'direct');
+  assert.ok(!model.calls.some(call => call.names.includes('verify_goal')));
+  assert.equal(chat.result.screenRecording.mode, 'video');
+  assert.equal(chat.result.screenRecording.count, 1);
+  assert.equal(chat.result.screenRecording.fromStart, true);
+  assert.equal(chat.result.screenRecording.durationSeconds, 1800);
+  const repeated = await submit('chat', input, key);
+  assert.equal(repeated.status, 200);
+  assert.equal((await repeated.json()).id, run.id);
+  assert.deepEqual(starts, [{ audio: true, actions: ['tap'] }]);
+  assert.match(JSON.stringify(model.calls[0].dialogue), /搜索 DeepSeek，打开第一个视频并确认播放器可见/);
+  assert.doesNotMatch(JSON.stringify(model.calls[0].dialogue), /录制/);
+  const stopped = await request('/api/recordings/' + chat.result.screenRecording.id + '/stop', { method: 'POST' });
+  assert.equal(stopped.status, 200);
+});
+
+test('recording inference cannot bypass permissions, missing model fields, scope or failed navigation', async t => {
+  const { accepted, wait, model, actions, device, directory, submit, request, drivers } = await setup(t);
+  const data = new ApiData(join(directory, 'api'));
+  const { token } = data.issueToken('chat', ['devices:read', 'runs:read', 'runs:submit', 'conversations:write'], [device.id]);
+  data.close();
+  const input = { message: channelRecording };
+  const reject = await request('/api/runs', {
+    method: 'POST', token, headers: { 'Idempotency-Key': randomUUID() }, body: { kind: 'chat', deviceId: device.id, input },
+  });
+  assert.equal(reject.status, 403);
+  assert.equal((await submit('chat', { ...input, constraints: { mode: 'observe' } })).status, 422);
+  let started = false;
+  drivers.recordScreen = async function* () { started = true; throw Error('UNEXPECTED_RECORDING'); };
+  for (const [scope, code] of [
+    [undefined, 'INVALID_ACTION_INTENT'], [recordingScope('none', ''), 'RECORDING_INTENT_UNVERIFIED'],
+    [recordingScope('live', '第一个视频'), 'RECORDING_INTENT_UNVERIFIED'],
+    [recordingScope('video', '第三个视频'), 'RECORDING_INTENT_UNVERIFIED'],
+  ]) {
+    model.classify = scope;
+    const failed = await wait((await accepted('chat', input)).id);
+    assert.equal(failed.reason, code);
+    assert.equal(failed.result.modelCalls, 1);
+    assert.equal(failed.result.screenRecording, undefined);
+  }
+  assert.equal(model.calls.length, 0);
+  model.classify = recordingScope('video', '第一个视频');
+  model.choose = () => ['stop_task', { message: '无法确认播放器' }];
+  const failed = await wait((await accepted('chat', input)).id);
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.result.screenRecording, undefined);
+  for (const [completion, reason] of [['partial', 'GOAL_INCOMPLETE'], ['unverified', 'GOAL_UNVERIFIED']]) {
+    model.choose = (obs, tools) => {
+      if (tools[0].function.name === 'replan_goal') return ['replan_goal', { decision: 'stop' }];
+      return ['finish', { evidence: obs.controls?.[0]?.ref, message: '只看到了推荐页。', completion, missing: '尚未确认播放器' }];
+    };
+    const premature = await wait((await accepted('chat', input)).id);
+    assert.equal(premature.status, 'failed');
+    assert.equal(premature.reason, reason);
+    assert.equal(premature.result.completion.method, 'direct');
+    assert.equal(premature.result.completion.state, completion);
+    assert.equal(premature.result.screenRecording, undefined);
+  }
+  model.choose = (_, tools) => {
+    if (tools[0].function.name === 'replan_goal') return ['replan_goal', { decision: 'stop' }];
+    return ['finish', { evidence: 'foreground', message: '视频号在前台。' }];
+  };
+  const appOnly = await wait((await accepted('chat', input)).id);
+  assert.equal(appOnly.reason, 'GOAL_UNVERIFIED');
+  assert.equal(appOnly.result.screenRecording, undefined);
+  assert.ok(!model.calls.some(call => call.names.includes('verify_goal')));
+  assert.equal(started, false);
+  assert.deepEqual(actions, []);
+});
+
+test('a manual unlock reply cannot revive a previous recording grant or complete navigation alone', async t => {
+  const { drivers, accepted, wait, request, model, actions } = await setup(t);
+  model.classify = recordingScope('video', '第一个视频');
+  let lock = 'authentication';
+  drivers.screen = { getLockState: async () => ({ power: 'awake', lock }) };
+  const paused = await wait((await accepted('chat', { message: channelRecording })).id);
+  assert.equal(paused.reason, 'DEVICE_AUTH_REQUIRED');
+  lock = 'unlocked';
+  const { conversationId } = paused;
+  const conversationETag = (await request('/api/conversations/' + conversationId)).headers.get('etag');
+  const resumed = await wait((await accepted('chat', { conversationId, conversationETag, message: '已解锁' })).id);
+  assert.equal(resumed.reason, 'RECORDING_INTENT_UNVERIFIED');
+  assert.equal(resumed.result.modelCalls, 0);
+  assert.match(resumed.result.answer, /录屏/);
+  assert.equal(resumed.result.screenRecording, undefined);
+  assert.equal(model.calls.length, 0);
+  assert.deepEqual(actions, []);
+});
+
+test('automatic continuation carries a validated recording and starts it from direct navigation evidence', async t => {
+  const { drivers, accepted, wait, request, model } = await setup(t);
+  const open = drivers.open;
+  let classifications = 0, starts = 0;
+  model.classify = response => ++classifications === 1 ? recordingScope('timed', '当前屏幕')(response) : response;
+  model.choose = obs => ['finish', { evidence: obs.controls?.[0]?.ref, message: '已打开设置。' }];
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    if (!classifications) session.device.snapshot = async () => { throw Error('TIME_BUDGET'); };
+    return session;
+  };
+  drivers.recordScreen = async function* (_, signal, audio) {
+    starts++;
+    yield* recordingPackets(audio);
+    await sleep(15000, undefined, { signal });
+  };
+  const paused = await wait((await accepted('chat', {
+    message: '打开设置，把当前屏幕静音录制30秒', maxContinuations: 1,
+  })).id);
+  assert.equal(paused.reason, 'TIME_BUDGET');
+  const resumed = await wait(paused.result.continuedBy);
+  assert.equal(resumed.status, 'succeeded', resumed.reason);
+  assert.equal(resumed.result.completion.method, 'direct');
+  assert.equal(resumed.result.modelUsage.review, 0);
+  assert.ok(!model.calls.some(call => call.names.includes('verify_goal')));
+  assert.equal(resumed.result.screenRecording.durationSeconds, 30);
+  assert.equal(resumed.result.screenRecording.audio, false);
+  assert.equal(starts, 1);
+  assert.equal((await request('/api/recordings/' + resumed.result.screenRecording.id + '/stop', { method: 'POST' })).status, 200);
 });
 
 test('HTTP drives the shared device, conversation and agent services without Desktop', async (t) => {

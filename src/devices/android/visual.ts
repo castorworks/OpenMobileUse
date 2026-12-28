@@ -31,6 +31,22 @@ async function readPhase<T>(read: Promise<T>, phase: 'WINDOW' | 'SOURCE' | 'SCRE
   }
 }
 
+// Android may expose its own status bar background in the app's decor tree.
+// It is only a recognition hint. Never infer an inset from the first app row.
+function nativeStatusBarHeight(view: View, controls: View['controls']) {
+  if (view.rotation !== 0 || view.width >= view.height || view.app === 'com.android.systemui') return;
+  const [bar, duplicate] = controls.filter(node => node.id === 'android:id/statusBarBackground');
+  if (!bar || duplicate || bar.role !== 'android.view.View' || bar.clickable !== false) return;
+  const { x, y, width, height } = bar.bounds;
+  if (x !== 0 || y !== 0 || width !== view.width || height <= 0 || height >= width / 4) return;
+  // A fullscreen layout container may start at y=0. A title, icon or button
+  // in that strip means there is no unambiguous area to hide.
+  if (controls.some(node => node.bounds.y < height && (node.labels.length || node.clickable ||
+      node.editable || node.secret || node.focused || node.bounds.width < width ||
+      (node !== bar && node.bounds.height <= height)))) return;
+  return height;
+}
+
 async function nativeView(url: string, view: View): Promise<View | HierarchyFailure | undefined> {
   // A truncated reply often clears on the next read. Keep a short recovery
   // window, but never repeat a slow root-node timeout.
@@ -41,7 +57,10 @@ async function nativeView(url: string, view: View): Promise<View | HierarchyFail
       const layout = await readPhase(request<string>(url + '/source', 'GET'), 'SOURCE');
       if (typeof layout !== 'string' || !layout.trim()) throw Error('LAYOUT_UNAVAILABLE');
       const controls = xmlControls('android', layout, view.app, view.width, view.height);
-      if (controls.length) return { ...view, layout, controls };
+      if (controls.length) {
+        const recognitionStatusBarHeight = nativeStatusBarHeight(view, controls);
+        return { ...view, layout, controls, ...(recognitionStatusBarHeight && { recognitionStatusBarHeight }) };
+      }
     } catch (error) {
       observationSignal()?.throwIfAborted();
       if (!missingHierarchy(error)) throw error;
@@ -229,8 +248,10 @@ export class AndroidHierarchy {
       failure.sample = undefined;
       throw Error('OBSERVATION_INCOMPLETE: ANDROID_VISUAL_SCREENSHOT_BLANK');
     }
+    const recognitionStatusBarHeight = before.recognitionStatusBarHeight === after.recognitionStatusBarHeight
+      ? before.recognitionStatusBarHeight : 0;
     const verified = { ...view, windowIdentity: before.identity, visualStatusBarHeight: before.statusBarHeight,
-      visualEditorInactive: editorInactive };
+      ...(recognitionStatusBarHeight !== undefined && { recognitionStatusBarHeight }), visualEditorInactive: editorInactive };
     const priorSample = failure.sample;
     const stable = failure.sample = visualSample(verified, pixels.value, priorSample);
     failure.window = view.window;

@@ -54,7 +54,8 @@ export function nativeDispatcher(
 
   async function dispatch(
     name: string, a: Record<string, string>, description: string, view: View,
-    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch, ocrQuery }: {
+    { target, captured, native, page, pixels, checkTarget, lastDispatch, beforeDispatch, ocrQuery, direct }: {
+      direct?: boolean;
       ocrQuery?: string;
       target?: { node: Control; selector: Selector };
       captured: Awaited<ReturnType<typeof inspectFrame>>; native: ReturnType<typeof swipeObservation>;
@@ -74,7 +75,7 @@ export function nativeDispatcher(
     else if (name === 'dismiss_keyboard') command = { action: 'dismissKeyboard' };
     else if (name === 'swipe') {
       // Leave overlapping rows on the screen when reading autoplay cards.
-      const distance = view.visualMotion && (a.direction === 'up' || a.direction === 'down') ? 0.36 : undefined;
+      const distance = !captured.singleFrame && view.visualMotion && (a.direction === 'up' || a.direction === 'down') ? 0.36 : undefined;
       const measuring = measureDistance && platform === 'android' && !view.visualFallback &&
         (a.direction === 'up' || a.direction === 'down');
       // Keep substantial overlap instead of flinging past the next set of
@@ -111,7 +112,10 @@ export function nativeDispatcher(
       checkTarget(fresh);
       atDispatch = fresh;
     };
-    const validate = step.kind === 'goHome' ? guardHome(identity, view, checkFresh) :
+    const decisionFrame = (captured.singleFrame || (direct && !view.visualFallback)) &&
+      (step.kind === 'tap' || step.kind === 'dismissKeyboard' || step.kind === 'back' ||
+        (step.kind === 'swipe' && !measureDistance && !limitedSwipe)) ? view : undefined;
+    const validate = decisionFrame ? checkFresh : step.kind === 'goHome' ? guardHome(identity, view, checkFresh) :
       guardObservation(identity, view, step, checkFresh);
     if (limitedSwipe && single.start) return { outcome: 'SWIPE_LIMIT_REACHED' };
     if (step.kind === 'tap' && target && receipts.waitingForSwitch(view, target.node))
@@ -143,6 +147,7 @@ export function nativeDispatcher(
         validate(fresh);
         beforeDispatch();
       }, {
+        decisionFrame,
         inspectFrame: capture ? async () => { sample = await sampleScroll(device, view, bounded); } : undefined,
         beforeSwipe(fresh) {
           scroll = scrollStart(fresh, a.direction, sample);

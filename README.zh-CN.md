@@ -23,7 +23,7 @@
 | [定时、短视频和直播录屏（MP4）](docs/zh-CN/cli.md#屏幕录像mp4) | Android、鸿蒙和 iPhone | Android 和鸿蒙 |
 | Android 模拟器 | 工作台可创建并启动 API 35 模拟器 | 用 Android Studio 设备管理器启动 |
 | iPhone 真机 | 支持，需要 Xcode 和开发者签名 | 不支持 |
-| 本机识别画面文字 | 支持（Apple Vision 或 Tesseract） | 支持（Tesseract） |
+| [本机识别画面文字](docs/zh-CN/setup.md#本机文字和图标识别) | 优先 Apple Vision，其次 RapidOCR、Tesseract | x64 优先 RapidOCR，Tesseract 备用 |
 | 模型识图 | 支持 | 支持 |
 
 ### 对话如何定位和输入

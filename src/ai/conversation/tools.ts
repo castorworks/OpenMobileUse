@@ -124,10 +124,11 @@ export function conversationTools(
     }
   }
   const navigationRefs = [...matched].filter(([, target]) => !target.located).map(([ref]) => ref);
-  if (tappable.length || screenText.size || navigationRefs.length)
+  const textRefs = [...screenText].filter(([, line]) => !line.statusBar).map(([ref]) => ref);
+  if (tappable.length || textRefs.length || navigationRefs.length)
     tools.push(
       tool(token, 'tap', 'Tap a current control, located target, matched navigation icon or OCR ref.', {
-        target: [...tappable, ...navigationRefs, ...screenText.keys()],
+        target: [...tappable, ...navigationRefs, ...textRefs],
       }),
     );
   if (fields.length)

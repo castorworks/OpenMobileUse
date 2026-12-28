@@ -1,7 +1,8 @@
 import { isWriteTarget } from '../../execution/intent.js';
 import { reason } from '../../execution/observation.js';
-import { checkVisualTarget, containsPoint, pointInView, type Control, type Point, type View } from '../../execution/step-model.js';
+import { checkVisualBounds, checkVisualTarget, containsPoint, pointInView, type Control, type Point, type View } from '../../execution/step-model.js';
 import { imageTarget } from '../../perception/image/matching.js';
+import { recognitionImage, statusBarFraction } from '../../perception/image/status-bar.js';
 import { locatePoint, type LocatorOptions } from '../tools/locate.js';
 import type { AgentTurn } from '../loop/turn.js';
 import { searchField } from '../../features/search/verified-search.js';
@@ -30,11 +31,11 @@ export class ScreenLocator {
   }
 
   async resolve(lookup: ReturnType<ScreenLocator['begin']>, png: Buffer, view: View,
-    icons: Map<Control, Point>, signal: AbortSignal) {
+    icons: Map<Control, Point>, signal: AbortSignal, recognition?: Buffer, singleFrame = false) {
     const { description } = lookup;
     if (!description) return;
     try {
-      const target = await locateTarget(this.turn, description, png, view, icons, this.options);
+      const target = await locateTarget(this.turn, description, png, view, icons, this.options, recognition, singleFrame);
       signal.throwIfAborted();
       if (target) return { target, ref: 'l1' };
     } catch (error) {
@@ -51,8 +52,10 @@ export class ScreenLocator {
 }
 
 // An icon may be an enabled decoration inside a disabled or mutating button.
-function safePoint(view: View, point: Point) {
-  checkVisualTarget(view, { kind: 'visualTap', point });
+function safePoint(view: View, point: Point, singleFrame: boolean) {
+  if (point.y < statusBarFraction(view)) return false;
+  const check = singleFrame ? checkVisualBounds : checkVisualTarget;
+  check(view, { kind: 'visualTap', point });
   const pixel = pointInView(view, point);
   // A leading icon may be inside a unique, inactive search field. This
   // allows locating that icon, never typing, submitting or targeting a secret.
@@ -66,13 +69,13 @@ function safePoint(view: View, point: Point) {
 // again on this frame gets a one-observation tap ref in the planner.
 export async function locateTarget(
   turn: AgentTurn, description: string, png: Buffer, view: View, icons: Map<Control, Point>,
-  options?: LocatorOptions,
+  options?: LocatorOptions, recognition?: Buffer, singleFrame = false,
 ) {
-  const point = await locatePoint(turn, description, png, icons.values(), options);
-  if (!point || !safePoint(view, point)) return;
+  const point = await locatePoint(turn, description, recognition ?? await recognitionImage(view, png), icons.values(), options);
+  if (!point || !safePoint(view, point, singleFrame)) return;
   const hit = topControlAt(view, point);
   const center = (hit && icons.get(hit)) || point;
-  if (center !== point && !safePoint(view, center)) return;
+  if (center !== point && !safePoint(view, center, singleFrame)) return;
   const anchor = await imageTarget(png, center);
   return { ...center, label: description, anchor, located: true };
 }

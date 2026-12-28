@@ -2,9 +2,19 @@ import { Worker } from 'node:worker_threads';
 import type { ScreenTextLine, ScreenTextRecognizer } from './text.js';
 
 export type OcrFrame = { image: Uint8Array; width: number; height: number; singleLine?: boolean };
+// Both the Tesseract thread and the RapidOCR subprocess own one request at
+// a time. Retire the entire engine on cancellation to isolate late replies.
+interface TextWorker {
+  once(event: 'exit' | 'error', listener: () => void): void;
+  on(event: 'message', listener: (lines: ScreenTextLine[] | null) => void): void;
+  postMessage(frame: OcrFrame): void;
+  ref(): void;
+  unref(): void;
+  terminate(): Promise<unknown>;
+}
 type Request = { frame: OcrFrame; resolve: (lines: ScreenTextLine[]) => void; reject: () => void };
 type Slot = {
-  worker?: Worker;
+  worker?: TextWorker;
   current?: Request;
   idle?: NodeJS.Timeout;
   closing?: boolean;
@@ -28,10 +38,16 @@ export class ScreenTextPool {
   private readonly waiting = new Set<Request>();
 
   constructor(
-    private readonly create = spawn,
+    private readonly create: () => TextWorker = spawn,
     private readonly idleMs = 30_000,
     private readonly timeoutMs = 12_000,
   ) {}
+
+  stop() {
+    for (const job of this.waiting) job.reject();
+    this.waiting.clear();
+    for (const slot of this.slots) this.retire(slot);
+  }
 
   readonly recognize: ScreenTextRecognizer = async (image, size, signal) => {
     signal.throwIfAborted();
@@ -102,8 +118,7 @@ export class ScreenTextPool {
     clearTimeout(slot.idle);
     slot.current?.reject();
     slot.current = undefined;
-    // Keep this slot reserved until both the outer worker and its nested
-    // Tesseract worker have stopped. Late replies cannot reach the next job.
+    // Keep this slot reserved until the previous engine has stopped.
     const release = () => {
       slot.worker = undefined;
       slot.closing = false;

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { cp, copyFile, mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -14,6 +15,10 @@ export async function copyServiceRuntime(project, destination) {
   await cp(dist, join(destination, 'dist'), {
     recursive: true, filter: source => source !== join(dist, 'skill-examples'),
   });
+  const ocr = join('runtime', 'rapidocr');
+  if (existsSync(join(project, ocr, 'version'))) {
+    await cp(join(project, ocr), join(destination, ocr), { recursive: true, verbatimSymlinks: true });
+  }
 }
 
 // Package the same entrypoints and module directories that the workbench

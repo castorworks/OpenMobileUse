@@ -5,15 +5,74 @@ import { checkVisualTarget, screenAvailable } from '../../execution/guards.js';
 import { observationImage, sameVerifiedVisualWindow, screenshotSize } from '../../perception/capture.js';
 
 export function finderPlayer(view: View) {
-  return view.app === 'com.tencent.mm' && /^(?:com\.tencent\.mm)?\.plugin\.finder\.ui\.FinderHomeAffinityUI$/.test(view.window) &&
-    view.visualFallback && view.visualEditorInactive === true && !view.visualMotion && view.rotation === 0 &&
+  return !!view.visualFallback && view.visualEditorInactive === true && !view.visualMotion && view.rotation === 0 &&
     view.width < view.height && !view.controls.length;
 }
 
-// Some Android Channels players expose no accessibility controls. Their
-// collapsed progress bar has a bright played prefix and a dim remaining
-// track on a dark background. Locate both edges and the transition, never
-// infer a position from a lone countdown or the activity name.
+// Identify a thin, nearly full-width progress rail by contrast against the
+// pixels above and below it. A translucent rail over playing content has no
+// fixed RGB value. Estimate the fraction of white blended into each column.
+function progressRail(data: Buffer, width: number, height: number) {
+  const pad = Math.max(4, Math.round(width * .007));
+  const light = (x: number, y: number) => {
+    const i = 3 * (width * y + x);
+    return (data[i] + 2 * data[i + 1] + data[i + 2]) / 4;
+  };
+  const contrast = (x: number, y: number) => {
+    // A rail can sit at the boundary of the video and a black toolbar.
+    // A bright step on just one side is a content edge, not a thin rail.
+    const bg = Math.max(light(x, y - pad), light(x, y + pad));
+    return (light(x, y) - bg) / Math.max(40, 255 - bg);
+  };
+  const level = (x: number, y: number) => {
+    const c = contrast(x, y);
+    return c > .23 && c < .58 ? 1 : c > .055 && c < .16 ? -1 : 0;
+  };
+  const rows: number[] = [];
+  for (let y = Math.floor(width * .12); y < height - pad; y++) {
+    if (level(Math.floor(width * .015), y) && level(Math.floor(width * .985), y)) continue;
+    let hits = 0;
+    for (let i = 1; i <= 19; i++) if (level(Math.floor(i * width / 20), y)) hits++;
+    if (hits >= 14) rows.push(y);
+  }
+  const bands: number[][] = [];
+  for (const row of rows) {
+    const band = bands.at(-1);
+    if (band && row === band.at(-1)! + 1) band.push(row);
+    else bands.push([row]);
+  }
+  const candidates = bands.filter(b => b.length >= 2 && b.length <= pad)
+    .map(b => measure(Math.round((b[0] + b.at(-1)!) / 2))).filter(b => b !== undefined);
+  if (candidates.length === 1) return candidates[0];
+
+  function measure(y: number) {
+    // Skip noise in the margins and require both end caps. The played
+    // portion is a contiguous prefix even if some columns are occluded.
+    const margin = (right: boolean) => {
+      let run = 0;
+      for (let d = Math.floor(width * .015); d < width * .1; d++) {
+        const x = right ? width - d - 1 : d;
+        if (!level(x, y)) run = 0;
+        else if (++run === pad) return d - run + 1;
+      }
+    };
+    const left = margin(false), end = margin(true);
+    if (left === undefined || end === undefined || left < width * .02 || Math.abs(end - left) > pad) return;
+    const right = width - end;
+    // Choose the split minimizing bright pixels after it and dim pixels
+    // before it. Reject a textured row with no convincing two-tone fit.
+    let score = 0, peak = 0, played = left, dim = 0;
+    for (let x = left; x < right; x++) {
+      const v = level(x, y);
+      if (v < 0) dim++;
+      score += v;
+      if (score > peak) { peak = score; played = x + 1; }
+    }
+    if (dim + peak < (right - left) * .76) return;
+    return { left, right, y, played };
+  }
+}
+
 export async function finderTrack(png: Buffer, view: View) {
   const { width, height } = screenshotSize(png, view);
   if (width < 360 || height < width * 1.4 || width * height > 32000000) return;
@@ -21,53 +80,16 @@ export async function finderTrack(png: Buffer, view: View) {
   const bottom = Math.floor(height * .94);
   const data = await sharp(png, { limitInputPixels: 32000000 })
     .extract({ left: 0, top, width, height: bottom - top }).removeAlpha().toColourspace('srgb').raw().toBuffer();
-  const pad = Math.round(width * .009);
-  const gray = (x: number, y: number) => {
-    const i = 3 * (width * y + x), value = data[i];
-    return Math.abs(value - data[i + 1]) <= 3 && Math.abs(value - data[i + 2]) <= 3 ? value : -1;
-  };
-  const near = (value: number, nominal: number) => Math.abs(value - nominal) <= 5;
-  const rows: { y: number; left: number; right: number; played: number }[] = [];
-  for (let y = Math.floor(width * .12); y < bottom - top - pad; y++) {
-    const mid = gray(width >> 1, y);
-    if (!near(mid, 45) && !near(mid, 108)) continue;
-    let left = Math.floor(width * .025), right = width - left;
-    while (left < width * .07 && near(gray(left, y), 21)) left++;
-    while (right > width * .93 && near(gray(right - 1, y), 21)) right--;
-    if (left < width * .035 || left > width * .055 || Math.abs(width - right - left) > 2) continue;
-    let x = left;
-    while (x < right && near(gray(x, y), 108)) x++;
-    const played = x;
-    if (x < right && gray(x, y) > 50 && gray(x, y) < 103) x++;
-    while (x < right && near(gray(x, y), 45)) x++;
-    if (x !== right) continue;
-    for (x = left; x < right; x += pad) {
-      if (!near(gray(x, y - pad), 21) || !near(gray(x, y + pad), 21)) break;
-    }
-    if (x >= right) rows.push({ y, left, right, played });
-  }
-  if (!rows.length || rows.at(-1)!.y - rows[0].y > pad) return;
-  // Verify the thickness as well as the horizontal scan. A seek handle or
-  // unrelated sheet temporarily covering the line cannot authorize input.
-  const edge = Math.round(width * .002);
-  const centre = (rows[0].y + rows.at(-1)!.y) / 2;
-  const rail = rows.sort((a, b) => Math.abs(a.y - centre) - Math.abs(b.y - centre)).find(({ y, left, right, played }) => {
-    for (const dy of [-edge, edge]) {
-      for (let x = left + pad; x < right - pad; x += pad) {
-        // Rounded end caps are antialiased for several pixels on either side
-        // of the transition. The centre scan above still checks every pixel.
-        if (Math.abs(x - played) > pad && !near(gray(x, y + dy), x < played ? 108 : 45)) return false;
-      }
-    }
-    return true;
-  });
+  const rail = progressRail(data, width, bottom - top);
   if (!rail) return;
   const { y, left, right, played } = rail;
   // Match the stationary caption immediately above the track. No caption
   // text or screenshot is persisted or sent to a model.
-  const caption = await sharp(data, { raw: { width, height: bottom - top, channels: 3 } })
+  const mask = await sharp(data, { raw: { width, height: bottom - top, channels: 3 } })
     .extract({ left, top: y - Math.floor(width * .112), width: right - left, height: Math.floor(width * .09) })
-    .greyscale().resize(128, 16, { fit: 'fill' }).threshold(65).raw().toBuffer();
+    .greyscale().threshold(145).raw().toBuffer({ resolveWithObject: true });
+  const caption = await sharp(mask.data, { raw: mask.info }).resize(128, 16, { fit: 'fill' })
+    .greyscale().threshold(65).raw().toBuffer();
   const ink = caption.filter(n => n > 0).length;
   if (ink < 12 || ink > caption.length * .65) return;
   return {
@@ -83,10 +105,10 @@ export type FinderTrack = NonNullable<Awaited<ReturnType<typeof finderTrack>>>;
 export function sameTrack(a: FinderTrack, b: FinderTrack) {
   if (Math.abs(a.y - b.y) >= .002 || Math.abs(a.left - b.left) >= .002 || Math.abs(a.right - b.right) >= .002)
     return false;
-  // The series prompt changes a few antialiased caption pixels near the
-  // end. Bound the tolerance by actual text coverage, not the blank region.
+  // Translucent caption edges pick up the underlying video. Scale the
+  // difference budget by actual text coverage, excluding the blank region.
   if (a.key === b.key) return true;
-  const budget = Math.floor(Math.min(a.ink, b.ink) * .025);
+  const budget = Math.floor(Math.min(a.ink, b.ink) * .12);
   let different = 0;
   for (let i = 0; i < a.caption.length; i++)
     if (a.caption[i] !== b.caption[i] && ++different > budget) return false;
@@ -111,7 +133,7 @@ export async function rewindFinder(device: StepDevice, previous: View, before: F
   return track;
 }
 
-// During a seek WeChat briefly expands the thumb and hides the collapsed
+// During a seek the player can expand the thumb and hide the collapsed
 // track. By the next usable screenshot a short video may be several percent
 // into playback. Use the measured pre-seek rate, with a hard upper bound.
 export function verifiedRestart(before: FinderTrack, moved: FinderTrack, after: FinderTrack, seekAt: number) {

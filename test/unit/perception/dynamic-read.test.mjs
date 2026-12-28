@@ -13,6 +13,16 @@ import { localOperation, requestsHome } from '../../../dist/ai/conversation/loca
 const id = 'android:fixture';
 const images = await Promise.all(['red', 'blue', 'green'].map(background =>
   sharp({ create: { width: 200, height: 400, channels: 3, background } }).png().toBuffer()));
+async function assertAppPixels(scans, originals) {
+  assert.equal(scans.length, originals.length);
+  for (const [i, image] of scans.entries()) {
+    const pixels = await sharp(image).raw().toBuffer();
+    const original = await sharp(originals[i]).raw().toBuffer();
+    const first = 15 * 200 * 3;
+    assert.ok(pixels.subarray(0, first).every(v => v === 255));
+    assert.ok(pixels.subarray(first).equals(original.subarray(first)));
+  }
+}
 function view(index, patch = {}, bind = verifiedAndroidVisualView) {
   return bind({ app: 'example.stream', window: '.Feed', windowIdentity: 'surface-a',
     visualStatusBarHeight: 15, visualEditorInactive: true, width: 200, height: 400, rotation: 0,
@@ -198,7 +208,10 @@ test('one pixel of OCR rounding needs identical label pixels on each independent
   const phone = { snapshot: async () => sample(1) };
   const obs = await inspectFrame(phone, id, sample(0), signal(), {
     inspectScreen: true, sendImage: false, allowDynamicRead: true,
-    recognizeText: async image => [line('Name', image === fixed[0] ? .25 : .2525)],
+    recognizeText: async image => {
+      const [red] = await sharp(image).extract({ left: 0, top: 80, width: 1, height: 1 }).raw().toBuffer();
+      return [line('Name', red === 255 ? .25 : .2525)];
+    },
   });
   assert.equal(obs.screenText.get('v1').text, 'Name');
   const again = async () => [line('Name', .2475)];
@@ -218,7 +231,8 @@ test('read-only OCR keeps only independently matched stable text and confirms ne
         line('status', .01), line('weak', .4, .55), line('repeat'), line('repeat', .7)];
     },
   });
-  assert.deepEqual(seen, images.slice(0, 2));
+  await assertAppPixels(seen, images.slice(0, 2));
+  assert.equal(observation.ocrImage, images[0]);
   assert.equal(observation.dynamicRead, true);
   assert.equal(observation.modelFrame, undefined);
   assert.equal(observation.frame, undefined);
@@ -326,7 +340,7 @@ test('dynamic chat checks the reading again before saving and finishing, without
   assert.equal(result.status, 'succeeded', result.reason);
   assert.equal(result.evidence[0].fields[0].value, title.text);
   assert.deepEqual(records, ['checkScreenText', 'checkScreenText']);
-  assert.deepEqual(scans, [...images, ...images]);
+  await assertAppPixels(scans, [...images, ...images]);
 });
 
 for (const action of ['save_finding', 'finish']) {

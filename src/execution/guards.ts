@@ -206,15 +206,21 @@ export function changedObservation(before: View, after: View, fallback = 'TARGET
   return observationFailure('STALE_OBSERVATION', check);
 }
 
-// A stable surrounding page proves nothing about a target inside a
-// playing preview. A vertical list swipe may cross it from the gutter.
-export function checkVisualTarget(view: View, scope: ObservationScope) {
+export function checkVisualBounds(view: View, scope: ObservationScope) {
   const point = 'point' in scope ? scope.point :
     scope.kind === 'drag' || scope.kind === 'swipe' ? scope.from : undefined;
   const bar = view.visualStatusBarHeight;
   if (bar && ((point && pointInView(view, point).y < bar) ||
       ('to' in scope && pointInView(view, scope.to).y < bar)))
     throw observationFailure('VISUAL_TARGET_UNCLEAR', 'TARGET_IN_STATUS_BAR');
+}
+
+// A stable surrounding page proves nothing about a target inside a
+// playing preview. A vertical list swipe may cross it from the gutter.
+export function checkVisualTarget(view: View, scope: ObservationScope) {
+  checkVisualBounds(view, scope);
+  const point = 'point' in scope ? scope.point :
+    scope.kind === 'drag' || scope.kind === 'swipe' ? scope.from : undefined;
   const area = view.visualMotion;
   if (!area) return;
   if (point && point.x >= area.left && point.x <= area.right &&

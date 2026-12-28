@@ -15,11 +15,17 @@ node dist/cli.js serve
 
 保留签发结果中的访问令牌，供 CLI、外部程序或自定义连接模式的工作台使用。手动启动的服务默认监听 `127.0.0.1:18765`。服务和令牌管理命令使用同一个状态目录，默认在 `~/.openmobileuse/api`，可用 `OMU_API_STATE_DIR` 或 `--state-dir` 指定。CLI 用 `OMU_API_TOKEN` 配置令牌。可用 `OMU_API_URL` 指定连接地址。 [命令行配置](cli.md#准备)
 
-### 按需安装 IconLens
+### 本机文字和图标识别
 
-首次安装默认下载 IconLens 运行时和模型。若要跳过下载，请在执行 npm 命令前，在 PowerShell 设置 `$env:OMU_SKIP_ICONLENS_INSTALL = '1'`，或在 macOS 终端执行 `export OMU_SKIP_ICONLENS_INSTALL=1`。安装主项目、工作台和后续构建时都应保留该设置。已安装的运行时仍可使用。未安装时，原生控件和本地 OCR 仍可用。
+在正向竖屏下，服务会根据 Android 或 iOS 报告的可见状态栏边界，在用于文字识别、图标检测和视觉模型的图片副本上遮住状态栏。图片尺寸和点击坐标保持不变。全屏隐藏状态栏、边界不明确或对话要求读取时间、电量等系统信息时，保留完整画面。调试截图、预览和录制仍使用原图。原有的图片上传设置继续生效。
 
-如需补装，请清除该变量后在仓库根目录执行 `node scripts/install-iconlens.mjs`。IconLens 冒烟测试和 macOS 应用打包需要已安装的运行时。
+Windows x64 和 macOS 首次安装时会下载 IconLens 和 [RapidOCR](https://github.com/RapidAI/RapidOCR)。两者共用随包安装的 Python 和 CPU 版 ONNX Runtime。RapidOCR 另占约 33 MB，使用 PP-OCRv6 Tiny 检测文字区域、Small 识别内容。识别时不联网，无需系统 Python 或显卡。
+
+Windows x64 优先使用 RapidOCR。macOS 优先使用 Apple Vision，辅助程序不可用时再试 RapidOCR。RapidOCR 未安装或运行失败时自动使用随包提供的 Tesseract。识别成功但没有文字或置信度低时，服务保留该结果。要停用已安装的 RapidOCR，请在启动服务前设置 `OMU_DISABLE_RAPIDOCR=1`。
+
+- 只跳过 RapidOCR 下载，可在 PowerShell 设置 `$env:OMU_SKIP_RAPIDOCR_INSTALL = '1'`，或在 macOS 终端执行 `export OMU_SKIP_RAPIDOCR_INSTALL=1`。
+- 跳过两个运行时的下载，设置 `OMU_SKIP_ICONLENS_INSTALL=1`。安装主项目、工作台和后续构建时都应保留该设置。已安装的运行时仍可用。原生控件和 Tesseract 不依赖这两个下载。
+- 如需补装，清除跳过变量，在仓库根目录依次运行 `node scripts/install-iconlens.mjs` 和 `node scripts/install-rapidocr.mjs`，然后重启服务。设置 `OMU_REQUIRE_RAPIDOCR=1` 可让安装失败直接中止构建，并要求测试实际运行 RapidOCR。IconLens 冒烟测试和 macOS 应用打包需要已安装的 IconLens。
 
 ### Appium 模式
 

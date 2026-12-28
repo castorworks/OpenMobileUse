@@ -18,7 +18,7 @@ function sensitive(value: string) {
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replaceAll('_', ' '));
 }
 
-function focusedWindow(dump: string, app: string, activity: string): Evidence<string> {
+function focusedWindow(dump: string, app: string, activity: string): Evidence<string> & { fullscreen?: boolean } {
   if (!dump.trim()) return { missing: 'WINDOW_DUMP_UNAVAILABLE' };
   const focus = [...dump.matchAll(/^[ \t]*mCurrentFocus=([^\r\n]*)$/gm)]
     .map(([, value]) => value.trim()).filter(value => value && value !== 'null');
@@ -51,7 +51,10 @@ function focusedWindow(dump: string, app: string, activity: string): Evidence<st
   if (windowFlags.length !== 1) return { missing: 'WINDOW_FLAGS_AMBIGUOUS' };
   const { value, mask } = windowFlags[0];
   if (!mask && !/^[A-Z][A-Z_\d ]*$/.test(value)) return { missing: 'WINDOW_FLAGS_UNRECOGNIZED' };
-  return { value: title };
+  // LAYOUT_FULLSCREEN also occurs with a visible bar over the wallpaper.
+  const fullscreen = /\b(?:FLAG_)?FULLSCREEN\b/.test(params[0]) ||
+    !!(mask && (parseInt(mask[1], 16) & 0x400));
+  return { value: title, fullscreen };
 }
 
 function checkEditor(dump: string, app: string): Evidence<boolean> {
@@ -92,7 +95,37 @@ function checkEditor(dump: string, app: string): Evidence<boolean> {
 }
 
 type Display = Pick<View, 'width' | 'height' | 'rotation'>;
-type ContentInsets = { statusBarHeight?: number; contentBottom?: number };
+type ContentInsets = { statusBarHeight?: number; contentBottom?: number; recognitionStatusBarHeight?: number };
+
+// Newer WindowManager reports include a live status bar source. Its visible
+// bounds may guide recognition only, never the fingerprint or gesture guard.
+// A contradictory source overrides even a legacy inset with a zero mask.
+function recognitionInset(dump: string, { width, height, rotation }: Display, legacy?: number) {
+  const statusBar = /^[ \t]*InsetsSource\b.*\btype=(?:statusBars|ITYPE_STATUS_BAR)\b/m;
+  // Older devices can retain mStable even while the bar is disappearing.
+  const bars = dump.split(/^[ \t]*Window #\d+ /m).slice(1)
+    .filter(entry => /^Window\{[\da-f]+ u\d+ StatusBar\}:/i.test(entry));
+  if (bars.length > 1 || (bars.length && /\b(?:isOnScreen|isVisible|mHasSurface|mPolicyVisibility)=false\b/.test(bars[0])))
+    return 0;
+  if (!statusBar.test(dump)) return;
+  if (rotation !== 0 || width >= height ||
+      /^[ \t]*mStatusBar=(?:null\b|.*\bisStatusBarKeyguard=true\b)/m.test(dump)) return 0;
+  const [primary, other] = dump.split(/^(?=[ \t]*(?:Display: mDisplayId=|Window #\d+ |WINDOW MANAGER ))/m)
+    .filter(section => /^[ \t]*Display: mDisplayId=0\b/.test(section));
+  if (!primary || other) return 0;
+  const frames = [...primary.matchAll(/^[ \t]*DisplayFrames\s+w=(\d+)\s+h=(\d+)\s+r=(?:ROTATION_)?(\d+)\b/gm)];
+  if (frames.length !== 1 || Number(frames[0][1]) !== width || Number(frames[0][2]) !== height ||
+      Number(frames[0][3]) !== 0) return 0;
+  const [source, duplicate] = primary.split(/\r?\n/).filter(line => statusBar.test(line));
+  if (!source || duplicate) return 0;
+  const fields = source.trim().split(/\s+/);
+  if (!fields.includes('visible=true') || /\bsideHint=(?!TOP\b)/.test(source) ||
+      ['type=', 'frame=', 'visible='].some(key => fields.filter(field => field.startsWith(key)).length !== 1)) return 0;
+  const frame = /\bframe=\[0,0\]\[(\d+),(\d+)\](?=\s|$)/.exec(source);
+  if (!frame || Number(frame[1]) !== width) return 0;
+  const top = Number(frame[2]);
+  return top > 0 && top < width / 4 && (legacy === undefined || top === legacy) ? top : 0;
+}
 
 // DisplayFrames reports the area left for app content. A stable inset on its
 // own can outlive a hidden bar, or belong to a different display.
@@ -148,7 +181,11 @@ export async function visualWindowProbe(adapter: AndroidAdapter) {
     if (state?.power !== 'awake' || state.lock !== 'unlocked') incomplete('LOCK_STATE_UNVERIFIED');
     if ('missing' in window) incomplete(window.missing);
     if ('missing' in input) incomplete(input.missing);
-    const insets = display ? contentInsets(windows, display) : undefined;
+    const insets = display ? contentInsets(windows, display) : {};
+    if (display) {
+      const top = window.fullscreen ? 0 : recognitionInset(windows, display, insets.statusBarHeight);
+      if (top !== undefined) insets.recognitionStatusBarHeight = top;
+    }
     return { identity: window.value, ...insets, editorInactive: input.value };
   };
 }

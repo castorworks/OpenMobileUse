@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { WebDriver } from '../../dist/devices/appium/webdriver.js';
 import { AndroidAdapter } from '../../dist/devices/android/adapter.js';
 import { AndroidHierarchy } from '../../dist/devices/android/visual.js';
-import { executeStep } from '../../dist/execution/executor.js';
+import { executeDecisionTap, executeStep } from '../../dist/execution/executor.js';
 import { guardObservation } from '../../dist/execution/guards.js';
 import { withObservationChecks } from '../../dist/execution/observation.js';
 import { captureView, observationImage } from '../../dist/perception/capture.js';
@@ -215,6 +215,59 @@ test('autoplay leaves static search results usable but cannot authorize a tap on
   const changed = await wb.action(id, { action: 'tap', x: 0.25, y: 0.56 }, caption.frame.observationId);
   assert.equal(changed.result.reason, 'STALE_OBSERVATION');
   assert.equal(state.actions.length, 1);
+});
+
+test('a live visual decision uses the captured point without another probe, PNG or hierarchy', async t => {
+  const { phone, state } = await fixture(t, 'example.feed');
+  const signal = AbortSignal.timeout(5000);
+  const view = await phone.snapshot();
+  const checks = state.commands.length;
+  state.image = await picture(370);
+  const tap = frame => executeDecisionTap(phone, frame, { x: .25, y: .4 }, signal);
+  await tap(view);
+  assert.equal(state.commands.length, checks);
+  assert.equal(state.images, 1);
+  assert.equal(state.sources, 1);
+  await assert.rejects(tap(view), /STALE_OBSERVATION/);
+  assert.equal(state.actions.length, 1);
+  assert.deepEqual([state.actions[0][0].x, state.actions[0][0].y], [270, 924]);
+});
+
+test('native conversation taps resolve selectors on the decision frame and dispatch once', async () => {
+  const signal = AbortSignal.timeout(5000);
+  const node = { id: 'open', labels: ['Open'], role: 'Button', enabled: true,
+    bounds: { x: 25, y: 72, width: 140, height: 50 } };
+  const original = { app, window: '.Search', width: 360, height: 720, rotation: 0, controls: [node] };
+  const calls = [];
+  const phone = {
+    snapshot: assert.fail, screenshot: assert.fail, isLocked: assert.fail,
+    perform: async (step, view, target) => {
+      assert.equal(view, original);
+      assert.equal(target, node);
+      calls.push(step.kind);
+    },
+  };
+  const step = { kind: 'tap', selector: { id: node.id } };
+  const tap = () => executeStep(phone, identity, step, view => {
+    assert.equal(view, original);
+    calls.push('checkpoint');
+  }, signal, { decisionFrame: original, inspectFrame: assert.fail });
+  const first = tap();
+  await assert.rejects(tap(), /STALE_OBSERVATION/);
+  await first;
+  assert.deepEqual(calls, ['checkpoint', 'tap']);
+  await tap();
+  assert.deepEqual(calls, ['checkpoint', 'tap', 'checkpoint', 'tap']);
+  node.navigation = true;
+  await executeStep(phone, identity, { kind: 'back', selector: step.selector }, () => {},
+    signal, { decisionFrame: original });
+  assert.deepEqual(calls, ['checkpoint', 'tap', 'checkpoint', 'tap', 'tap']);
+  for (const kind of ['back', 'dismissKeyboard']) {
+    const fresh = { ...original };
+    phone[kind] = async () => calls.push(kind);
+    await executeStep(phone, identity, { kind }, () => {}, signal, { decisionFrame: fresh });
+    assert.equal(calls.at(-1), kind);
+  }
 });
 
 test('visual OCR targets dispatch once and missing trees never prove selector absence', async t => {

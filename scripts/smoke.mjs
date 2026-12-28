@@ -26,6 +26,17 @@ function checkText(lines) {
 }
 checkText(await recognizePortableText(image, { width, height }, AbortSignal.timeout(25_000)));
 console.log('Portable OCR OK');
+const rapid = await import(pathToFileURL(join(root, 'dist', 'perception', 'ocr', 'rapidocr.js')));
+if (rapid.rapidOcrAvailable() || process.env.OMU_REQUIRE_RAPIDOCR === '1') {
+  try {
+    checkText(await rapid.recognizeRapidText(image, { width, height }, AbortSignal.timeout(25_000)));
+    console.log('Bundled RapidOCR inference OK');
+  } finally {
+    rapid.stopRapidOcr();
+  }
+} else {
+  console.log('RapidOCR not installed, skipping inference');
+}
 if (['win32', 'darwin'].includes(process.platform)) {
   const lens = await import(pathToFileURL(join(root, 'dist', 'perception', 'iconlens.js')));
   const env = {};

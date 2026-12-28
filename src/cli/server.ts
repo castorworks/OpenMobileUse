@@ -1,5 +1,6 @@
 import { once } from 'node:events';
 import { useBundledIconLens, stopIconLens } from '../perception/iconlens.js';
+import { stopRapidOcr } from '../perception/ocr/rapidocr.js';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -123,6 +124,7 @@ export async function serveFromArgs(args: string[]) {
   } finally {
     process.off('SIGINT', stop);
     stopIconLens();
+    stopRapidOcr();
     process.off('SIGTERM', stop);
   }
 }

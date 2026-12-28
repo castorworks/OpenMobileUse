@@ -13,6 +13,8 @@ jobs:
     name: Build and test on ${{ matrix.host }}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 30
+    env:
+      OMU_REQUIRE_RAPIDOCR: '1'
     strategy:
       fail-fast: false
       matrix:

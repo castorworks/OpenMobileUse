@@ -15,11 +15,17 @@ node dist/cli.js serve
 
 Keep the access token returned by the token command for the CLI, external clients, or the workbench in custom service mode. A manually started service listens on `127.0.0.1:18765` by default. The service and token management commands use the same state directory, `~/.openmobileuse/api` by default. Set `OMU_API_STATE_DIR` or pass `--state-dir` to use a different directory. The CLI reads the token from `OMU_API_TOKEN` and the service URL from `OMU_API_URL`. [CLI setup](cli.md#setup)
 
-### Optional IconLens download
+### Local text and icon recognition
 
-The first install downloads the IconLens runtime and models. To skip these downloads, set `$env:OMU_SKIP_ICONLENS_INSTALL = '1'` in PowerShell or `export OMU_SKIP_ICONLENS_INSTALL=1` in macOS Terminal before running npm. Keep it set for both installs and subsequent builds. Existing runtimes remain usable. Without one, native controls and local OCR still work.
+In upright portrait mode, the service masks the visible status bar on copies used for OCR, icon detection and vision models when Android or iOS reports reliable bounds. Image dimensions and tap coordinates stay the same. The full image is used when the bar is hidden, its bounds are uncertain, or a chat asks for system indicators such as the clock or battery level. Debug screenshots, previews and recordings keep the original image. Existing image sharing settings still apply.
 
-To install IconLens later, clear the variable and run `node scripts/install-iconlens.mjs` in the repository root. The IconLens smoke test and macOS app packaging require an installed runtime.
+On Windows x64 and macOS the first install downloads IconLens and [RapidOCR](https://github.com/RapidAI/RapidOCR). They share a bundled Python interpreter and the CPU version of ONNX Runtime. RapidOCR adds about 33 MB and uses PP-OCRv6 Tiny for text detection and Small for recognition. Inference runs offline without a system Python or GPU.
+
+Windows x64 tries RapidOCR first. macOS prefers Apple Vision and tries RapidOCR if the helper is unavailable. If RapidOCR is missing or fails, the service uses the bundled Tesseract engine. A successful empty or low-confidence reading stands. Set `OMU_DISABLE_RAPIDOCR=1` before starting the service to disable an installed RapidOCR runtime.
+
+- To skip only the RapidOCR download, set `$env:OMU_SKIP_RAPIDOCR_INSTALL = '1'` in PowerShell or `export OMU_SKIP_RAPIDOCR_INSTALL=1` in macOS Terminal.
+- To skip both downloads, set `OMU_SKIP_ICONLENS_INSTALL=1`. Keep the variable set for both installs and subsequent builds. Existing runtimes remain usable. Native controls and Tesseract work without these downloads.
+- To install later, clear the skip variables, run `node scripts/install-iconlens.mjs` and then `node scripts/install-rapidocr.mjs` in the repository root, and restart the service. Set `OMU_REQUIRE_RAPIDOCR=1` to fail the build on installation errors and require RapidOCR in tests. The IconLens smoke test and macOS app packaging require an installed IconLens runtime.
 
 ### Appium mode
 

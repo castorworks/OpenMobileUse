@@ -1,16 +1,18 @@
 import { ServiceError } from '../../storage/run-store.js';
+import { recordingCandidate, unsafeRecordingContext, type RecordingCandidate } from './intent.js';
 import type { RecordingOptions, ScreenRecording } from './types.js';
 
 export type RecordingCommand =
   | { action: 'start'; options: RecordingOptions; goal?: string; route?: 'wechatChannels' }
+  | RecordingCandidate
   | { action: 'stop' | 'status' | 'list' };
 
 export function directRecording(command?: RecordingCommand) {
-  return !!command && !(command.action === 'start' && command.goal && !command.route);
+  return !!command && command.action !== 'assess' && !(command.action === 'start' && command.goal && !command.route);
 }
 
 export function recordingManagement(command?: RecordingCommand) {
-  return !!command && command.action !== 'start';
+  return !!command && command.action !== 'start' && command.action !== 'assess';
 }
 
 // The duration is an upper bound for the entire batch, including transitions.
@@ -53,20 +55,20 @@ export function recordingCommand(message: string): RecordingCommand | undefined 
   if (/^(?:查看)?录屏列表$|^list screen recordings$/iu.test(text)) return { action: 'list' };
   const navigation = /^((?:打开|进入|切换到|搜索|open |go to ).{1,300})[，,]\s*(?:然后|并|再|then |and )?((?:开始|静音|无声|录|连续|批量|从头|start |silent |screen |record ).+)$/iu.exec(text);
   const goal = navigation?.[1].trim();
-  if (goal && /[？?！!。；;“”「」『』"']|如果|不要|禁止|取消|是否|如何|发送|输入|粘贴|转发|发布|\b(?:if|not|never|without|send|paste|type)\b/iu.test(goal)) return;
+  if (goal && unsafeRecordingContext(goal)) return;
   const tail = navigation?.[2].trim() ?? text;
   const automatic = untilEnd(tail, goal);
   if (automatic) return automatic;
   const playback = goal && /视频号|直播间|播放/u.test(goal);
   const match = /^(?:(?:开始)?(静音|无声)?(?:录屏|录制(?:当前(?:的)?(?:视频|直播)|(?:当前)?(?:手机)?(?:屏幕|画面)|直播|视频)?)[，,]?\s*(?:持续|时长)?|(?:start )?(silent )?(?:screen recording|record (?:the )?(?:current )?screen)(?: for)?)\s*(\d{1,6})\s*(秒钟?|分钟|小时|seconds?|minutes?|hours?)$/iu.exec(tail);
-  if (!match) return;
+  if (!match) return recordingCandidate(text);
   if (!playback && !/录屏|屏幕|画面|当前的?(?:直播|视频)|screen/iu.test(tail)) return;
   const factor = /^(?:分钟|min)/iu.test(match[4]) ? 60 : /^(?:小时|hour)/iu.test(match[4]) ? 3600 : 1;
   return { action: 'start', options: { durationSeconds: Number(match[3]) * factor, audio: !(match[1] || match[2]) }, goal };
 }
 
 export function resolveRecordingOptions(command: RecordingCommand | undefined, explicit?: RecordingOptions) {
-  if (!command) return explicit;
+  if (!command || command.action === 'assess') return explicit;
   if (!explicit) return command.action === 'start' ? command.options : undefined;
   if (command.action !== 'start' || (!command.options.mode && command.options.durationSeconds !== explicit.durationSeconds) ||
       (command.options.mode && explicit.mode && explicit.mode !== command.options.mode) ||

@@ -1028,11 +1028,12 @@ for (const vision of [true, false]) {
   });
 }
 
-test('a misleading model label cannot override a send button observed by OCR', async () => {
+test('a misleading model label cannot bypass an explicit restriction on an OCR send button', async () => {
   const device = phone();
   visualView(device.view, 'chat', await searchIcon());
   const { result, records } = await run(device, () => ['tap_visual', { x: .9, y: .1, label: '搜索' }], true, {
     user: '搜索 DeepSeek，把结果发给我',
+    intent: { observeOnly: false, requested: [], forbiddenEffects: ['send'] },
     recognizeText: async () => [{ text: '发送', x: .9, y: .1, confidence: 1 }],
   });
   assert.equal(result.reason, 'ACTION_NOT_AUTHORIZED');
@@ -1163,7 +1164,10 @@ for (const screenChanges of [false, true]) {
   });
 }
 
-test('navigation remains available after a thousand decisions within the deadline', async () => {
+test('navigation remains available after a thousand decisions within the deadline', async t => {
+  // Exercise the real decision budget without waiting through 500 animations.
+  const delays = [];
+  t.mock.method(timers, 'setTimeout', async delay => { delays.push(delay); });
   const device = phone([control('open', 'Button')]);
   const picture = await frame('#202020');
   device.screenshot = async () => picture;
@@ -1190,6 +1194,7 @@ test('navigation remains available after a thousand decisions within the deadlin
   assert.equal(result.status, 'succeeded');
   assert.equal(result.modelCalls, 1001);
   assert.equal(records.length, 501);
+  assert.deepEqual(delays, Array(500).fill(500));
 });
 
 test('consecutive swipes through a visual feed retain item notes across history pruning', async () => {
@@ -1993,7 +1998,7 @@ test('standalone Android Home fails if the launcher cannot be verified', async (
   assert.deepEqual(records, []);
 });
 
-test('a stale exploratory swipe does not prevent reporting a current page observation', async t => {
+test('a stale read-only exploratory swipe does not prevent reporting a current page observation', async t => {
   for (const finish of ['finish', 'finish_visual']) {
     const device = phone([control('caption', 'Text')]);
     device.snapshot = async () => structuredClone(device.view);
@@ -2010,7 +2015,7 @@ test('a stale exploratory swipe does not prevent reporting a current page observ
       return finish === 'finish'
         ? [finish, { message: '已查看当前页。', evidence: obs.controls[0].ref }]
         : [finish, { message: '已查看当前页。', x: 0.5, y: 0.5 }];
-    }, true, { clock: expireAfter(t, 3) });
+    }, true, { clock: expireAfter(t, 3), intent: { observeOnly: false, readOnly: true, requested: [] } });
     assert.equal(result.status, 'succeeded', JSON.stringify({ finish, events, result }));
     assert.equal(result.answer, '已查看当前页。');
     assert.deepEqual(records.map(s => s.action), finish === 'finish' ? ['pause', 'check'] : ['checkImage']);
@@ -2025,7 +2030,7 @@ test('a read-only result can finish using a control without dispatching a gestur
   assert.deepEqual(records.map(s => s.action), ['check']);
 });
 
-test('only a fresh model decision retries a rejected swipe', async t => {
+test('only a fresh model decision retries a rejected read-only swipe', async t => {
   for (const retry of [false, true]) {
     const device = phone([control('open', 'Button')]);
     device.snapshot = async () => structuredClone(device.view);
@@ -2041,7 +2046,7 @@ test('only a fresh model decision retries a rejected swipe', async t => {
       if (decisions === 2) return ['tap', { target: obs.controls[0].ref }];
       if (decisions === 3 && retry) return ['swipe', { direction: 'down' }];
       return ['finish', { message: '已核对。', evidence: obs.controls[0].ref }];
-    }, false, { clock: expireAfter(t, 4) });
+    }, false, { clock: expireAfter(t, 4), intent: { observeOnly: false, readOnly: true, requested: [] } });
     assert.deepEqual(sent, retry ? ['tap', 'swipe'] : ['tap']);
     assert.equal(result.status, 'succeeded');
   }

@@ -5,6 +5,7 @@ import {
 } from '../../execution/step-model.js';
 import { captureView } from '../../perception/capture.js';
 import { scanIcons } from '../../perception/iconlens.js';
+import { recognitionImage, statusBarFraction } from '../../perception/image/status-bar.js';
 import { availableSkills, deviceSkills } from '../../skills/registry.js';
 import type { ArtifactStore } from '../../storage/artifact-store.js';
 import { ServiceError, type RunData, type RunResult as Result } from '../../storage/run-store.js';
@@ -141,9 +142,15 @@ export class RunCaptures {
     signal.throwIfAborted();
     this.screen?.(row.deviceId, blockedReason, !!view.visualFallback);
     const stable = !metadata.controlsChangedDuringCapture;
-    const detection = request.input.includeIcons === true
-      ? blockedReason || !stable ? { iconStatus: 'skipped', icons: [] } : await scanIcons(image, signal)
-      : undefined;
+    let detection;
+    if (request.input.includeIcons === true) {
+      if (blockedReason || !stable) detection = { iconStatus: 'skipped', icons: [] };
+      else {
+        const scan = await scanIcons(await recognitionImage(before, image), signal);
+        const top = statusBarFraction(before);
+        detection = { ...scan, icons: scan.icons.filter(icon => icon.y >= top) };
+      }
+    }
     const token = stable ? randomUUID() : undefined;
     const gestureToken = !stable && !readOnlyFrame && platform === 'android' ? 'gesture-' + randomUUID() : undefined;
     const backToken = !stable && !readOnlyFrame && !blockedReason &&

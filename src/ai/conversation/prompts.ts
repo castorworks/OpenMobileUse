@@ -8,7 +8,6 @@ type State = {
   observeOnly?: boolean;
   readOnly?: boolean;
   forbiddenEffects?: readonly string[];
-  awaitingEffect?: boolean;
   unconfirmedApp?: string;
   unverifiedInput?: boolean;
   lastInserted?: string;
@@ -19,6 +18,9 @@ type State = {
   screenText?: { source?: string; titleAbove?: string; seenBeforeSwipe?: boolean; appearance?: string }[];
   locationStatus?: string;
   visualFallback?: boolean;
+  singleFrame?: boolean;
+  dynamicRead?: boolean;
+  recordingNavigation?: boolean;
   visualMotion?: unknown;
   savedNotes: string[];
   resumed?: unknown;
@@ -61,9 +63,6 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
       'Read-only navigation. Do not type or change state. Use y then x for reading order. Prefer available native labels.');
   if (state.forbiddenEffects?.length)
     add('不得执行 forbiddenEffects 中列出的操作。', 'Never perform an action listed in forbiddenEffects.');
-  if (state.awaitingEffect)
-    add('正在核实已下发的操作。勿重复操作。请查找新的成功回执，无法核实时如实说明。',
-      'An effect is pending. Do not repeat it. Check for a new success receipt or report the uncertainty.');
   if (state.controls?.some(c => c.truncated) || state.savedNotes?.some(note => note.includes('…')))
     add('truncated 或笔记中的省略号表示可能只有开头。只引用已核实片段，不推断全文、结尾或画面截断位置。',
       'Treat truncated labels and notes with ellipses as excerpts. Quote checked text only. Do not infer the ending or where the display cuts off.');
@@ -91,6 +90,20 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
   if (state.visualFallback)
     add('控件树暂不可用。根据本轮截图或识别文字定位并核对结果，控件列表为空不能证明操作成功。遇到登录或验证需要用户操作时暂停。',
       'The control tree is unavailable. Locate targets and verify results using the current image or recognized text. Empty controls prove no outcome. Pause for any required sign-in or verification.');
+  if (state.singleFrame)
+    add('用当前截图、文字和图标选择目标。视频播放不妨碍点击视频卡片或操作按钮。转场、滚动或加载尚未完成时先等待。操作后根据新页面核实结果，视频画面变化本身不能证明成功。',
+      'Choose targets from this frame, text and icons. Playback alone need not delay a tap on a video card or control. Wait for transitions, scrolling or loading to settle. Verify actions on the next page. Animation alone proves no outcome.');
+  if (state.recordingNavigation)
+    add('录屏由服务处理。按关键词和顺序打开目标内容，看到对应播放器就直接用画面或文字结束导航。仅在前台或推荐页不代表已打开目标。',
+      'The service records the screen. Open the requested result by query and position. Finish navigation with image or text evidence as soon as the matching player is visible. A foreground app or feed alone is insufficient.');
+  if (state.dynamicRead) {
+    if (names.has('tap'))
+      add('画面持续变化。只有 tap 参数中列出的固定导航入口可点击，先判断它是否适合当前目标。点击后核对新页面。',
+        'The screen is moving. Only the fixed navigation ref listed by tap is clickable. Check that it serves the goal and verify the new page after tapping.');
+    else
+      add('画面持续变化，当前没有可点击的入口。只用本轮提供的工具，无法继续时说明被阻挡的步骤。勿反复等待视频停止。',
+        'The screen is moving and has no safe tap target. Use only the offered tools. Report the blocked step if stuck. Avoid repeatedly waiting for playback to stop.');
+  }
   if (state.visualFallback && names.has('save_finding'))
     add('读取账号或小程序名时，优先核对同卡片类型标识正上方的标题，并用 also 同时保留类型作为证据。操作按钮、推荐词不可代替名称。',
       'For account names check the title directly above the type label on the same card. Save the type via also as support. Buttons and suggestions are not names.');

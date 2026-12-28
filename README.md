@@ -23,7 +23,7 @@ Run `omu serve` on the host connected to your phone. The service manages devices
 | [Timed, short video and live recording (MP4)](docs/cli.md#screen-recording-mp4) | Android, HarmonyOS and iPhone | Android and HarmonyOS |
 | Android emulator | The workbench can create and start an API 35 emulator | Start it from Device Manager in Android Studio |
 | Physical iPhones | Requires Xcode and developer signing | Unavailable |
-| Local screen text recognition | Apple Vision or Tesseract | Tesseract |
+| [Local screen text recognition](docs/setup.md#local-text-and-icon-recognition) | Apple Vision, then RapidOCR and Tesseract | RapidOCR on x64, with Tesseract fallback |
 | Model-based screen recognition | Supported | Supported |
 
 ### How chat locates controls and enters text

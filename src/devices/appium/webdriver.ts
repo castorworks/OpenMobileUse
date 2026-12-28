@@ -224,6 +224,12 @@ export class WebDriver implements Device, StepDevice {
       throw new Error('STALE_OBSERVATION');
     const controls = xmlControls(this.platform, layout, app, width, height);
     await this.adapter.resolveFocus(controls);
+    // Only visible elements survive xmlControls. A safe area or a notch
+    // alone doesn't tell us whether iOS is showing the status bar.
+    const bars = controls.filter(c => c.role === 'XCUIElementTypeStatusBar');
+    const bar = bars.length === 1 && bars[0].bounds;
+    if (bar && bar.x === 0 && bar.y === 0 && bar.width === width)
+      view.recognitionStatusBarHeight = bar.height;
     return { ...view, controls, layout };
   }
 

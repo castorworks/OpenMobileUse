@@ -29,6 +29,10 @@ export function verifiedAndroidVisualView(view: View, fingerprint: string, image
   return view;
 }
 
+export function isVerifiedAndroidFrame(view: View) {
+  return !!view.visualFallback && verifiedAndroidFrames.has(view);
+}
+
 // Same window is enough to inspect changing text, never to authorize a
 // gesture. Each frame independently verified lock, secure flags and IME.
 export function sameVerifiedVisualWindow(a: View, b: View) {

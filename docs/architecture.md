@@ -32,6 +32,16 @@ The [run service](../src/service/runs/execution.ts) manages device sessions and 
 
 The [model adapter](../src/ai/models/chat.ts) binds tools for the current observation on every request. Only chat sends `observationId` as a required string without a fixed value. The host still checks the exact current ID. Other dynamic choices remain constrained, and Bluetooth and custom tasks keep the single-ID enum on the wire.
 
+### Moving screens and task progress
+
+When Android cannot provide a control tree, interactive chat uses [one verified frame per decision](../src/ai/conversation/perception.ts). Local OCR, icon detection and an authorized vision model share that frame. A playing video card remains tappable. Before observing the result, the service allows 500 ms for an ordinary tap or text input, 700 ms for Back, 800 ms for a swipe, 1.5 seconds for search and 2 seconds for launching an app. The model can wait longer if the page is still loading.
+
+The [executor](../src/execution/executor.ts) dispatches debugging gestures using the controls or coordinates from the decision frame without another screenshot. Payment, send and delete buttons follow the same path. A layout change during inference can put a different control under the tap. Use test devices and accounts. Observe and read modes retain their existing behavior. Existing replay and atomic API observation checks still apply.
+
+The [progress tracker](../src/ai/conversation/progress.ts) suggests another route when calls to unavailable tools or passive waits accumulate. On the same screen, six unavailable calls or twelve decisions without a useful action or new evidence normally stop retries and preserve verified partial results. Changing subtitles and intervening waits do not reset the counts. A newly interactive page gets a chance to recover.
+
+For a compound request that explicitly asks to navigate and record, [recording intent validation](../src/service/recording/intent.ts) uses the existing intent call to extract a mode and a verbatim target. The host verifies permission and parameters. The planner finishes navigation using the player screen. The recorder takes over directly and detects playback progress and the end of the video. The service tracks recording startup and file completion separately.
+
 ### LangChain models
 
 Chat, automated tasks and guide learning share the [LangChain adapter](../src/ai/models/langchain.ts). Desktop and CLI settings stay the same. The default path uses `@langchain/core` messages and a `Runnable` with tools bound for the current turn. The [Chat Completions transport](../src/ai/models/transport.ts) handles deadlines, retries and rate limits. The adapter preserves raw tool arguments, call order, DeepSeek reasoning fields and receipt IDs across turns.
@@ -51,11 +61,11 @@ The design draws on the [Codex App Server](https://openai.com/index/unlocking-th
 
 ### LangGraph conversation flow
 
-The [conversation graph](../src/ai/conversation/graph.ts) routes each turn through observation, decision, action and retry. A retry observes the phone again. The executor checks the current window and target before each action and preserves existing action receipts. A cancellation, an uncertain dispatch or a request for human verification still stops automatic execution.
+The [conversation graph](../src/ai/conversation/graph.ts) routes each turn through observation, decision, action and retry. A retry observes the phone again and preserves existing action receipts. A cancellation or an uncertain dispatch stops automatic execution.
 
 Graph state contains only the next node. Device objects, screenshots, conversation history and tool arguments stay outside it. Graph checkpointing is off. The existing service owns conversation recovery. If automatic tracing or verbose logging is enabled, the same nodes run through the local scheduler.
 
-On Android, screenshot mode can track a playing preview inside one WeChat search card. A different window, changed captions, a new preview region or scrolling invalidates the old observation. The executor rejects taps and evidence inside the preview. The model can still use static controls and readable text outside the preview to assess the results.
+Playback changes alone cannot verify an action. The next observation supplies the result. Repeated text retains its location for layout context without becoming a unique tap reference.
 
 ## Goals, permissions and handover
 
@@ -65,7 +75,7 @@ The model may call `save_finding` or `save_item` to retain information using ref
 
 [ActionIntent](../src/ai/conversation/intent.ts) intersects the inferred task scope with the caller's `constraints`. Observation leaves the screen asleep. Read mode allows navigation. The host limits tools and checks the target, covering controls and forbidden effects before dispatch. Continuations retain those restrictions. Classification and control recognition can be imperfect, so check important outcomes on the device.
 
-[Action receipts](../src/ai/conversation/action-receipts.ts) track dispatch, state changes and pending effects separately. Sending, publishing, payments and related actions need a fresh, rechecked result marker in the same app. Recognition currently covers common English and Chinese messages. Missing proof yields `ACTION_NOT_VERIFIED`. Unverified writes prevent automatic continuation. Lost dispatch receipts also require pending-action review.
+[Action receipts](../src/ai/conversation/action-receipts.ts) track dispatch and results separately. In operate mode, the classifier's list of expected effects does not gate taps. Caller-specified `forbiddenEffects` continue to apply across resumptions. The next normal observation can supply a new result marker in the same app. Missing proof yields `ACTION_NOT_VERIFIED`.
 
 Runs refresh the target platform only. Device discovery can still refresh all platforms. On restart an unclaimed write requires an explicit, unexpired queue window. [Recording replay](../src/automation/recording/replay.ts) validates the entire recording, rechecks targets at each step and never resumes across restarts.
 

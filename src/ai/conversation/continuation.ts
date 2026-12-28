@@ -11,6 +11,8 @@ import type { ActionConstraints } from './intent.js';
 // Never restore a screenshot, executable action, target or observation token.
 export type Checkpoint = {
   request: string;
+  // A navigation-only checkpoint never grants permission to start a recorder.
+  recordingPending?: 'explicit' | 'review';
   constraints?: ActionConstraints;
   collection?: RankedSearch;
   goals?: GoalSnapshot;

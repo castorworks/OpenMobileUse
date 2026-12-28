@@ -1,5 +1,5 @@
 import { matchingControls, type Control, type Selector, type View } from '../../execution/step-model.js';
-import { confirmationTarget, effectReceipt, targetImpacts, type Impact } from '../../execution/intent.js';
+import { effectReceipt, type Impact } from '../../execution/intent.js';
 import { InputEvidence } from './input-evidence.js';
 
 function markers(view: View, effect: Impact, ocr: Iterable<string> = []) {
@@ -22,57 +22,30 @@ function switchTarget(node: Control) {
 // Only the live conversation can compare the pre-dispatch screen and the
 // result. Neither a tap acknowledgement nor a previous turn proves an effect.
 class EffectReceipts {
-  private readonly pending = new Map<Impact, { app: string; prior: Set<string>; confirmation: boolean }>();
+  private readonly pending = new Map<Impact, { app: string; prior: Set<string> }>();
   private readonly confirmed = new Set<Impact>();
-  private otherWrite = false;
 
-  get needsReview() { return this.otherWrite || this.pending.size > 0; }
-  get awaiting() { return this.pending.size > 0; }
-
-  // A new, explicit confirmation is a separate step. Never repeat the
-  // original effect, including after unrelated navigation or a second wait.
-  canAttempt(app: string, effects: Impact[], label: string) {
-    return effects.every(effect => {
-      const receipt = this.pending.get(effect);
-      return !this.confirmed.has(effect) && (!receipt ||
-        (receipt.app === app && !receipt.confirmation && confirmationTarget(label)));
-    });
-  }
-
-  // Capture the baseline before the phone mutates, but commit nothing
-  // until the executor reports that it dispatched this particular tap.
-  prepare(view: View, effects: Impact[], label: string, ocr: string[], native?: Control) {
-    const records = effects.map(effect => {
-      const prior = markers(view, effect, ocr);
-      for (const old of this.pending.get(effect)?.prior ?? []) prior.add(old);
-      const confirmation = confirmationTarget(label) ||
-        view.controls.some(c => !c.secret && c.labels.some(confirmationTarget) && targetImpacts(c).includes(effect)) ||
-        ocr.some(text => confirmationTarget(text) && targetImpacts(undefined, text).includes(effect));
-      return { effect, receipt: { app: view.app, prior, confirmation } };
-    });
-    const trackedSwitch = native && switchTarget(native);
+  // Record outcomes from the next ordinary observation. No effect requires
+  // another read before dispatch, an approval or a per-action review.
+  prepare(view: View, effects: Impact[], ocr: string[]) {
+    const records = effects.map(effect => ({ effect, prior: markers(view, effect, ocr) }));
     return () => {
-      // Includes likes, follows and opaque visual gestures. If a more specific
-      // receipt is unavailable, a new turn cannot safely repeat the operation.
-      if (!effects.length && !trackedSwitch) this.otherWrite = true;
-      for (const { effect, receipt } of records) this.pending.set(effect, receipt);
+      for (const { effect, prior } of records) {
+        this.confirmed.delete(effect);
+        this.pending.set(effect, { app: view.app, prior });
+      }
     };
   }
 
-  confirm(previous: View, fresh: View) {
-    if (previous.app !== fresh.app || previous.window !== fresh.window ||
-        previous.windowIdentity !== fresh.windowIdentity) return;
+  observe(view: View, ocr: Iterable<string>) {
     for (const [effect, receipt] of this.pending) {
-      if (receipt.app !== fresh.app) continue;
-      const first = markers(previous, effect);
-      if (![...markers(fresh, effect)].some(text => first.has(text) && !receipt.prior.has(text))) continue;
+      if (receipt.app !== view.app) continue;
+      if (![...markers(view, effect, ocr)].some(text => !receipt.prior.has(text))) continue;
       this.pending.delete(effect);
       this.confirmed.add(effect);
     }
   }
 
-  // OCR evidence is admissible only on a finish that re-reads the exact
-  // text with executeTextTarget before accepting the result.
   missing(requested: readonly Impact[], app: string, ocr?: string) {
     return requested.some(effect => {
       if (this.confirmed.has(effect)) return false;
@@ -139,6 +112,6 @@ export class ActionReceipts {
 
   get pendingSwitch() { return this.switches.length > 0; }
   get pendingEvidence() {
-    return !!this.unconfirmedApp || this.pendingSwitch || !!this.inputs.pendingCount || this.effects.awaiting;
+    return !!this.unconfirmedApp || this.pendingSwitch || !!this.inputs.pendingCount;
   }
 }

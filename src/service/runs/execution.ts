@@ -7,7 +7,6 @@ import { describeTap, resolveLaunch } from '../../automation/recording/manual.js
 import { prepareReplay, replayRecording } from '../../automation/recording/replay.js';
 import { executeRound, type Progress } from '../../automation/runner.js';
 import { compileStep } from '../../execution/steps.js';
-import { impacts } from '../../execution/intent.js';
 import { isRetiredInvocation, localOperation, permitsLocal } from '../../ai/conversation/local.js';
 import { object } from '../../shared/validation.js';
 import { mergeTokenUsage, type TokenUsage } from '../../shared/usage.js';
@@ -38,6 +37,8 @@ import { previewSignal, type RunCaptures } from './capture.js';
 import { json, type LiveRun, type ModelProfile, type RunResources, type ServicePrincipal } from './contracts.js';
 import { failed, type RunResults } from './results.js';
 import { imageLocator, requireProfile, resolveChatGuide } from './submission.js';
+import { resolveRecordingIntent } from '../recording/intent.js';
+import { recordingSettings } from '../recording/options.js';
 
 // Keep the driver as the receiver. Both Settings navigation and foreground
 // commands use this run's existing session, transport lock and dispatch guard.
@@ -136,14 +137,26 @@ export class RunExecution {
     const dialogue = chatLink?.dialogue ?? (chatLink && this.resources.conversationDialogue?.(
       json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn, model?.contextBytes,
     )) ?? [];
-    const message = job.recordingCommand?.action === 'start' && job.recordingCommand.goal
+    const candidate = job.recordingCommand?.action === 'assess' ? job.recordingCommand : undefined;
+    let message = job.recordingCommand?.action === 'start' && job.recordingCommand.goal
       ? job.recordingCommand.goal : String(request.input.message ?? '');
     const previous = chatLink && continuing(message, dialogue.at(-1)?.reason)
       ? this.resources.previousCheckpoint?.(json<ServicePrincipal>(row.principal), chatLink.id, chatLink.turn)
       : undefined;
+    // Only the scheduler's automatic continuation carries verified recording
+    // options. A bare manual "continue" must not silently finish navigation
+    // alone, or restart recording from a previous turn's authorization.
+    if (chatLink && previous?.recordingPending && !previous.review && !request.input.screenRecording)
+      return { status: 'failed', reason: 'RECORDING_INTENT_UNVERIFIED', result: {
+        kind: 'chat', conversationId: chatLink.id, turn: chatLink.turn, ...usage(), confirmedStepCount: 0, replyRequested: false,
+        answer: /\p{Script=Han}/u.test(previous.request)
+          ? '上次任务包含录屏，本次未开始录制。请核对已有录像后，重新说明要录制的内容和范围。'
+          : 'The previous task included recording. No recording started this turn. Check existing recordings and restate the target and scope.',
+      } };
     // The reply may only acknowledge unlocking. Apply preparation and
     // preview rules to the same original command that chat will resume.
-    const command = previous?.request ?? message;
+    let command = previous?.request ?? message;
+    const recordingNavigation = !!candidate || previous?.recordingPending === 'review';
     if (chatLink && isRetiredInvocation(command)) throw Error('UNSUPPORTED_COMMAND');
     const direct = chatLink ? localOperation(command) : undefined;
     let constraints = chatConstraints(request.input.constraints, previous?.constraints);
@@ -159,8 +172,13 @@ export class RunExecution {
     const handoff = direct?.kind === 'handoffText';
     // A locked screen can interrupt a continuation before the first observation.
     // Keep the original request and its authorization across that pause too.
-    if (chatLink && (previous || constraints)) this.resources.checkpoint?.(chatLink.id, row.id,
-      { request: command, ...previous, constraints });
+    const checkpoint = (state: Checkpoint) => {
+      if (chatLink) this.resources.checkpoint?.(chatLink.id, row.id, {
+        ...state, ...(constraints && { constraints }),
+        ...(!!request.input.screenRecording && { recordingPending: recordingNavigation ? 'review' : 'explicit' }),
+      });
+    };
+    if (!candidate && (previous || constraints)) checkpoint({ request: command, ...previous });
     const prepareOnly = request.kind === 'step' && object(request.input.step) &&
       request.input.step.action === 'ensureDeviceReady';
     // Only explicit preparation and new tasks may change screen state. A
@@ -171,26 +189,40 @@ export class RunExecution {
     // Resolve the effective user command once, before even waking the phone.
     const assessment = isChat && !direct && !previous?.review && model
       ? new AgentTurn(model, chatDeadline, check) : undefined;
+    if (candidate && (!assessment || !chatLink || previous)) throw Error('RECORDING_INTENT_UNVERIFIED');
     let intent: ActionIntent | undefined;
     if (assessment && chatLink) {
       try {
-        intent = constrainIntent(await classifyIntent(command, assessment), constraints);
+        intent = constrainIntent(await classifyIntent(command, assessment, candidate?.clause), constraints);
         if (budget.exhausted) throw Error('MODEL_CALL_BUDGET');
+        if (candidate && request.kind === 'chat') {
+          const confirmed = resolveRecordingIntent(candidate, intent.recording);
+          if (!confirmed || intent.requested.length || intent.readOnly) throw Error('RECORDING_INTENT_UNVERIFIED');
+          // Session execution, the recorder and an eligible automatic continuation share
+          // this claimed request. The planner receives only the validated navigation goal.
+          request.input.screenRecording = recordingSettings(confirmed.options, platform);
+          job.recordingCommand = confirmed;
+          command = message = confirmed.goal;
+          check();
+        }
       } catch (error) {
         const code = reason(error);
-        if (!code.startsWith('MODEL_') && code !== 'INVALID_ACTION_INTENT') throw error;
+        if (!code.startsWith('MODEL_') && code !== 'INVALID_ACTION_INTENT' &&
+            !(candidate && (code.startsWith('RECORDING_') || code === 'INVALID_RECORDING_OPTIONS'))) throw error;
+        const unconfirmed = candidate && (code === 'INVALID_ACTION_INTENT' || code === 'RECORDING_INTENT_UNVERIFIED');
         return { ...failed(signal, code), result: { kind: 'chat', conversationId: chatLink.id, turn: chatLink.turn,
+          ...(unconfirmed && { answer: /\p{Script=Han}/u.test(command)
+            ? '未能确认录屏目标或范围，未开始操作。请明确要录制的视频、直播或屏幕时长。'
+            : 'Recording scope could not be verified. No action was taken. Specify a video, live stream or screen recording duration.' }),
           ...(code === 'MODEL_CALL_BUDGET' && { answer: conversationText(conversationLanguage([{ user: command }]), 'callBudget') }),
           ...usage(), confirmedStepCount: 0, replyRequested: false } };
       }
-      // A second classification must never widen the original grant, even
-      // after a pause during device preparation.
-      const requested = intent.requested;
+      // Carry explicit restrictions and the task mode across continuations.
       constraints = chatConstraints({
         mode: intent.observeOnly ? 'observe' : intent.readOnly ? 'read' : undefined,
-        forbiddenEffects: impacts.filter(effect => !requested.includes(effect)),
+        forbiddenEffects: intent.forbiddenEffects,
       }, constraints);
-      this.resources.checkpoint?.(chatLink.id, row.id, { request: command, ...previous, constraints });
+      checkpoint({ request: command, ...previous });
     }
     const passive = isChat && (previous?.review ||
       (!direct && (!intent || intent.observeOnly)));
@@ -311,7 +343,7 @@ export class RunExecution {
       const save = (state: Checkpoint) => {
         resume.safe = false;
         if (!this.resources.checkpoint) return;
-        this.resources.checkpoint(conversation.id, row.id, constraints ? { ...state, constraints } : state);
+        checkpoint(state);
         resume.safe = !state.review && !direct && intent?.requested.length === 0;
       };
       // The first device decision sees the original request and the live screen together.
@@ -331,7 +363,7 @@ export class RunExecution {
         preview,
         undefined,
         {
-          guidance: guide, intent,
+          guidance: guide, intent, recordingNavigation,
           plannerName: displayModel(profile), locatorName: displayModel(locator),
           detail: (phase, name, elapsedMs) => this.results.event(row.id, 'run.progress', {
             phase, name, status: 'observed', durationMs: Math.round(elapsedMs),
@@ -355,7 +387,10 @@ export class RunExecution {
       const initialView = canRead &&
         performance.now() - lastViewAt < 500 ? lastView : undefined;
       if (initialView && !signal.aborted) check();
-      const showPreview = preview && !signal.aborted && canRead;
+      // The player frame is already in the conversation previews. Starting a
+      // second capture here can delay the recorder by an entire read timeout.
+      const showPreview = preview && !signal.aborted && canRead &&
+        !(recordingNavigation && chat.status === 'succeeded' && lastFrame);
       return {
         completedBeforePreview: showPreview ? completedBeforePreview(run, deadline) : undefined,
         status: chat.status === 'succeeded' ? 'succeeded' : 'failed',

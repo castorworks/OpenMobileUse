@@ -4,7 +4,7 @@ import sharp from 'sharp';
 import { AndroidAdapter } from '../../../dist/devices/android/adapter.js';
 import { AndroidHierarchy } from '../../../dist/devices/android/visual.js';
 import { WebDriver } from '../../../dist/devices/appium/webdriver.js';
-import { executeStep } from '../../../dist/execution/executor.js';
+import { executeDecisionTap, executeStep } from '../../../dist/execution/executor.js';
 import { guardObservation } from '../../../dist/execution/guards.js';
 
 const app = 'example.feed', identity = 'android:fixture';
@@ -26,9 +26,10 @@ async function openPhone(t) {
       case 'session': return reply({ sessionId: 'fixture' });
       case 'mobile: getCurrentPackage': return reply(app);
       case 'mobile: getCurrentActivity': return reply(state.appiumActivity ?? state.activity);
-      case 'rotation': return reply({ z: 0 });
+      case 'rotation': return reply({ z: state.rotation ?? 0 });
       case 'rect': return reply({ width: 321, height: 641 });
       case 'source':
+        if (state.layout) return reply(state.layout);
         if (state.recovered) return reply('<node package="' + app + '" class="Button" text="Ready" bounds="[1,2][30,40]"/>');
         state.now += 20_000;
         state.onTimeout?.();
@@ -49,7 +50,7 @@ async function openPhone(t) {
       case 'dumpsys power': return 'mWakefulness=' + state.power;
       case 'dumpsys window policy': return 'KeyguardServiceDelegate\nshowing=false\nsecure=true';
       case 'dumpsys input_method': return state.keyboard;
-      case 'dumpsys window': return 'mCurrentFocus=' + title + '\nWindow #0 ' + title + ':\n  mAttrs={fl=' + state.flags + '}';
+      case 'dumpsys window': return (state.display ?? '') + 'mCurrentFocus=' + title + '\nWindow #0 ' + title + ':\n  mAttrs={fl=' + state.flags + '}';
       case 'dumpsys window displays':
         state.onCheck?.();
         return 'Display: mDisplayId=0\n mCurrentFocus=' + title + '\n DisplayFrames w=321 h=641 r=0';
@@ -77,6 +78,42 @@ async function setup(t) {
   state.calls.length = 0;
   return { phone, state, first };
 }
+
+test('a native Android status bar background is a recognition hint only when it is unambiguous', async t => {
+  const { phone, state } = await openPhone(t);
+  const bar = '<node package="' + app + '" class="android.view.View" resource-id="android:id/statusBarBackground" ' +
+    'displayed="true" clickable="false" bounds="[0,0][321,25]"/>';
+  const button = '<node package="' + app + '" class="Button" text="Search" bounds="[10,25][120,60]"/>';
+  const read = (background, child = button) => {
+    state.layout = '<node package="' + app + '" class="android.widget.FrameLayout" bounds="[0,0][321,641]">' +
+      background + child + '</node>';
+    return phone.snapshot();
+  };
+  const view = await read(bar);
+  assert.equal(view.recognitionStatusBarHeight, 25);
+  assert.equal(view.visualStatusBarHeight, undefined);
+  assert.equal(view.layout, state.layout);
+  assert.equal(view.controls.length, 3);
+  for (const invalid of ['', bar + bar, bar.replace('android:id', 'example.feed:id'), bar.replace('321,25', '320,25'),
+    bar.replace('321,25', '321,100'), bar.replace('true', 'false'), bar.replace('false', 'true')])
+    assert.equal('recognitionStatusBarHeight' in await read(invalid), false);
+  assert.equal((await read(bar, button.replace('10,25', '10,24'))).recognitionStatusBarHeight, undefined);
+  state.rotation = 90;
+  assert.equal((await read(bar)).recognitionStatusBarHeight, undefined);
+});
+
+test('modern status bar sources must agree around the frame without changing visual guards', async t => {
+  const { phone, state } = await openPhone(t);
+  state.display = 'Display: mDisplayId=0\n DisplayFrames w=321 h=641 r=0\n' +
+    '  InsetsState:\n    InsetsSource id=1 type=statusBars frame=[0,0][321,25] visible=true sideHint=TOP\n';
+  const view = await phone.snapshot();
+  assert.equal(view.recognitionStatusBarHeight, 25);
+  assert.equal(view.visualStatusBarHeight, undefined);
+  state.onFrame = () => { state.display = state.display.replace('321,25', '321,28'); };
+  const changed = await phone.snapshot();
+  assert.equal(changed.recognitionStatusBarHeight, 0);
+  assert.equal(changed.visualFallback.fingerprint, view.visualFallback.fingerprint);
+});
 
 test('a splash activity replaced during a stalled source is observed on the settled window without another Appium read', async t => {
   const { phone, state } = await openPhone(t);
@@ -140,6 +177,44 @@ test('bridge gestures use the guarded executor, one dispatch and the verified di
     ['input', 'keyevent', 'KEYCODE_BACK'],
   ]);
   assert.deepEqual(state.calls, []);
+});
+
+test('a live decision may tap or swipe on a playing surface without another bridge screenshot', async t => {
+  const { phone, state, first } = await setup(t);
+  const signal = AbortSignal.timeout(5000);
+  const moving = { left: .1, top: .1, right: .9, bottom: .9 };
+  first.visualMotion = moving;
+  let captures = 0;
+  state.onFrame = () => { captures++; };
+  await executeDecisionTap(phone, first, tap.point, signal);
+  assert.equal(captures, 0);
+  const second = await phone.snapshot();
+  second.visualMotion = moving;
+  const before = [];
+  await executeStep(phone, identity, swipe, view => assert.equal(view, second), signal,
+    { decisionFrame: second, beforeSwipe: view => before.push(view) });
+  assert.deepEqual(before, [second]);
+  assert.equal(captures, 1);
+  const manual = await phone.snapshot();
+  manual.visualMotion = moving;
+  await assert.rejects(phone.perform(tap, manual), /VISUAL_TARGET_UNCLEAR/);
+  assert.deepEqual(state.journal.map(j => j.kind), ['tap', 'swipe']);
+  assert.deepEqual(state.calls, []);
+});
+
+test('live decision taps honor bounds and cancellation without expiring a frame on a slow model call', async t => {
+  const { phone, state, first } = await setup(t);
+  const signal = AbortSignal.timeout(5000);
+  first.visualStatusBarHeight = 25;
+  await assert.rejects(executeDecisionTap(phone, first, { x: .25, y: .01 }, signal),
+    /VISUAL_TARGET_UNCLEAR/);
+  await assert.rejects(executeDecisionTap(phone, first, { x: 1.01, y: .8 }, signal),
+    /COORDINATE_OUT_OF_RANGE/);
+  await assert.rejects(executeDecisionTap(phone, first, tap.point, AbortSignal.abort()), /AbortError/);
+  const next = await phone.snapshot();
+  state.now += 15_001;
+  await executeDecisionTap(phone, next, tap.point, signal);
+  assert.deepEqual(state.journal.map(j => j.kind), ['tap']);
 });
 
 test('same-app activity changes require new evidence without waiting behind a stalled source', async t => {
