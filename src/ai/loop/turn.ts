@@ -52,7 +52,8 @@ export class AgentTurn {
 
   // An isolated, read-only assessment of a pending finish. Do not transfer
   // planning history or offer device tools to the reviewer.
-  async assess(instructions: string, input: object, schema: Tool, onReviewRetry?: () => void) {
+  async assess(instructions: string, input: object, schema: Tool, onReviewRetry?: () => void,
+    decode = validateCall) {
     this.check();
     const tools = [schema];
     const review = schema.function.name === 'verify_goal';
@@ -70,7 +71,7 @@ export class AgentTurn {
     this.check();
     if (reply.tool_calls.length !== 1) return;
     const { name, arguments: raw } = reply.tool_calls[0].function;
-    const parsed = validateCall(tools, name, raw);
+    const parsed = decode(tools, name, raw);
     if (typeof parsed !== 'string') return parsed;
   }
 

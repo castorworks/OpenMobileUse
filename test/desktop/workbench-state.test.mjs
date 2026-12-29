@@ -563,7 +563,7 @@ test('continuing a collection checks pending actions, connection, authentication
   ui.setDevice({ available: true, needsReview: true });
   await blocked();
   ui.setDevice({ needsReview: false });
-  for (const reason of ['RESUME_REVIEW_REQUIRED', 'ACTION_OUTCOME_UNKNOWN', 'INPUT_NOT_VERIFIED',
+  for (const reason of ['INVALID_ACTION_INTENT', 'RESUME_REVIEW_REQUIRED', 'ACTION_OUTCOME_UNKNOWN', 'INPUT_NOT_VERIFIED',
     'SWITCH_STATE_UNVERIFIED', 'SENSITIVE_OR_BLOCKED_SCREEN', 'TASK_INCOMPLETE', undefined]) {
     s.chat.turns.push({ ...last, reason });
     await blocked();

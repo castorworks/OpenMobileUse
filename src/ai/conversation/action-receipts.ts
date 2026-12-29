@@ -2,10 +2,12 @@ import { matchingControls, type Control, type Selector, type View } from '../../
 import { effectReceipt, type Impact } from '../../execution/intent.js';
 import { InputEvidence } from './input-evidence.js';
 
-function markers(view: View, effect: Impact, ocr: Iterable<string> = []) {
+type Requirement = 'read' | 'delivered';
+
+function markers(view: View, effect: Impact, ocr: Iterable<string>, requirement?: Requirement) {
   const found = new Set<string>();
   function add(label: string) {
-    const text = effectReceipt(effect, label);
+    const text = effectReceipt(effect, label, requirement);
     if (text) found.add(text);
   }
   for (const node of view.controls) {
@@ -22,13 +24,14 @@ function switchTarget(node: Control) {
 // Only the live conversation can compare the pre-dispatch screen and the
 // result. Neither a tap acknowledgement nor a previous turn proves an effect.
 class EffectReceipts {
+  constructor(private readonly requirement?: Requirement) {}
   private readonly pending = new Map<Impact, { app: string; prior: Set<string> }>();
   private readonly confirmed = new Set<Impact>();
 
   // Record outcomes from the next ordinary observation. No effect requires
   // another read before dispatch, an approval or a per-action review.
   prepare(view: View, effects: Impact[], ocr: string[]) {
-    const records = effects.map(effect => ({ effect, prior: markers(view, effect, ocr) }));
+    const records = effects.map(effect => ({ effect, prior: markers(view, effect, ocr, this.requirement) }));
     return () => {
       for (const { effect, prior } of records) {
         this.confirmed.delete(effect);
@@ -40,7 +43,7 @@ class EffectReceipts {
   observe(view: View, ocr: Iterable<string>) {
     for (const [effect, receipt] of this.pending) {
       if (receipt.app !== view.app) continue;
-      if (![...markers(view, effect, ocr)].some(text => !receipt.prior.has(text))) continue;
+      if (![...markers(view, effect, ocr, this.requirement)].some(text => !receipt.prior.has(text))) continue;
       this.pending.delete(effect);
       this.confirmed.add(effect);
     }
@@ -50,7 +53,7 @@ class EffectReceipts {
     return requested.some(effect => {
       if (this.confirmed.has(effect)) return false;
       const receipt = this.pending.get(effect);
-      const text = ocr && effectReceipt(effect, ocr);
+      const text = ocr && effectReceipt(effect, ocr, this.requirement);
       return !text || !receipt || receipt.app !== app || receipt.prior.has(text);
     });
   }
@@ -60,7 +63,10 @@ class EffectReceipts {
 // Keep each pending target separate, even when a later action succeeds.
 export class ActionReceipts {
   readonly inputs = new InputEvidence();
-  readonly effects = new EffectReceipts();
+  readonly effects: EffectReceipts;
+  constructor(requirement?: Requirement) {
+    this.effects = new EffectReceipts(requirement);
+  }
   private readonly pending = new Set<string>();
   private switches: { app: string; window: string; selector: Selector; expected: boolean }[] = [];
   private recoveredApp?: string;

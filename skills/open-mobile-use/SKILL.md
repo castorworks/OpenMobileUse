@@ -30,6 +30,8 @@ Use `devices --monitor` for a fresh status sample. Change screen settings only o
 
 For a current-screen question use `chat --mode observe`. Use `--mode read` for read-only navigation. For text entry or editing use `--mode operate` and narrow permissions with `--forbid-effects send,publish,submit,delete,order,pay,transfer` as appropriate. `--max-model-calls` covers all automatic continuations including retries. Stop on `ACTION_NOT_VERIFIED` or `IDEMPOTENCY_RESULT_EXPIRED` and check the phone before doing anything else.
 
+When `completion.criteria` is present, report each write using its `condition` and `verified` fields, including partial results. L1 indicates dispatch and L2 indicates a screen change. L3 confirms the visible result in the app. Only claim delivery or another business outcome when the corresponding explicit L4 receipt supports it. Never replay a write to obtain better evidence.
+
 Only export a conversation recording on request, to a private new file with `omu recording --conversation <uuid> --output <file.json> --json`. It can contain user data. For an explicitly requested replay, review all steps and the target device before using `omu replay --device <uuid> --recording <file.json> --json`. Never substitute coordinates for rejected steps. Check the goal after replay, especially if there is no final state check.
 
 ## Record a screen to MP4

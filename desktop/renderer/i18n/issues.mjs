@@ -97,6 +97,8 @@ export const issueMessages = {
   SWIPE_BASELINE_UNAVAILABLE: ["Could not read the original video’s creator or title. No swipe was sent.", "尚未上滑，未读到原作品的作者或标题。"],
   TASK_INCOMPLETE: ["The remaining requirements are incomplete.", "后续要求尚未完成。"],
   ACTION_NOT_AUTHORIZED: ["Stopped before an action outside the requested scope.", "已在超出授权范围的操作前暂停。"],
+  ACTION_NOT_STARTED: ["This action is still outstanding in the current request.", "本轮还有操作尚未执行，正在继续。"],
+  INVALID_ACTION_INTENT: ["Invalid task scope or completion criteria. No phone action was taken this turn.", "模型返回的任务范围或验收条件无效。本轮尚未操作手机。"],
   ACTION_REVIEW_REQUIRED: ["A consequential action was dispatched. Check the phone before retrying.", "操作已下发，请核对手机上的结果，避免重复操作。"],
   ACTION_NOT_VERIFIED: ["The requested action has not been verified.", "还未核实所要求的操作。"],
   MODEL_CALL_BUDGET: ["The model call limit was reached. Review the task before continuing.", "模型调用次数已达上限，请核对任务进度。"],

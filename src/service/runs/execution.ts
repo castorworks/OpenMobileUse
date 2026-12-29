@@ -211,6 +211,9 @@ export class RunExecution {
             !(candidate && (code.startsWith('RECORDING_') || code === 'INVALID_RECORDING_OPTIONS'))) throw error;
         const unconfirmed = candidate && (code === 'INVALID_ACTION_INTENT' || code === 'RECORDING_INTENT_UNVERIFIED');
         return { ...failed(signal, code), result: { kind: 'chat', conversationId: chatLink.id, turn: chatLink.turn,
+          ...(!unconfirmed && code === 'INVALID_ACTION_INTENT' && { answer: /\p{Script=Han}/u.test(command)
+            ? '模型未能给出有效的任务范围和验收条件。本轮尚未操作手机。'
+            : 'The model could not specify a valid task scope and completion criteria. No phone action was taken this turn.' }),
           ...(unconfirmed && { answer: /\p{Script=Han}/u.test(command)
             ? '未能确认录屏目标或范围，未开始操作。请明确要录制的视频、直播或屏幕时长。'
             : 'Recording scope could not be verified. No action was taken. Specify a video, live stream or screen recording duration.' }),

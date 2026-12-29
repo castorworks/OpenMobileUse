@@ -73,7 +73,8 @@ function rankedControls(view: View, visualPoint: Point | undefined, request: str
     .sort((a, b) => Number(b.atVisualTarget) - Number(a.atVisualTarget) || a.priority - b.priority);
 }
 
-export function screenControls(view: View, visualPoint: Point | undefined, previousLabels: Set<string> | undefined, request: string, collecting = false) {
+export function screenControls(view: View, visualPoint: Point | undefined, previousLabels: Set<string> | undefined,
+  request: string, collecting = false, positions = false) {
   const targets = new Map<string, { node: Control; selector: Selector }>();
   const icons = visualIcons(view);
   const hidden = collecting ? coveredLabels(view) : undefined;
@@ -94,7 +95,7 @@ export function screenControls(view: View, visualPoint: Point | undefined, previ
       label,
       ...(label !== fullLabel && { truncated: true }),
       ...(icon && normalizedCenter(icon)),
-      ...((collecting || /视频标题|video titles?/iu.test(request)) && node.labels.length && {
+      ...((collecting || positions || /视频标题|video titles?/iu.test(request)) && node.labels.length && {
         x: Math.round(1000 * (node.bounds.x + node.bounds.width / 2) / view.width) / 1000,
         y: Math.round(1000 * (node.bounds.y + node.bounds.height / 2) / view.height) / 1000,
       }),

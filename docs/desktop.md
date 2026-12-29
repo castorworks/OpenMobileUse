@@ -135,7 +135,11 @@ For text entry, the service identifies an editable field and reads back its full
 
 The model can wait for a change, try another route, report what it can see or ask you for help. The service retries temporary screen read failures and can pause a turn that keeps repeating the same steps.
 
-**Result unconfirmed** means an action was sent but the service could not verify its effect. Check the phone before retrying to avoid repeating the action. **Turn incomplete** flags unfinished steps. For an information request, the model can answer from a visible results page even if it opened before the current turn.
+For a request with several changes, the service can check each result separately. For example, two new outgoing messages in the intended conversation can confirm that both appeared in the app. Delivery requires separate evidence.
+
+Submitting the same send instruction again starts a new turn. The agent looks for a new result even when identical content is already visible. To check the previous attempt, ask for a read-only inspection. A toggle that already matches the requested state can be verified in place.
+
+**Result unconfirmed** means the service could not verify the requested effect. Check the phone before retrying to avoid repeating an action that already took effect. **Turn incomplete** flags unfinished steps. For an information request, the model can answer from a visible results page even if it opened before the current turn.
 
 To open an app by name, the service matches the name locally against the phone’s list of installed apps. If several apps share a name, reply with the package or bundle ID. Some devices return only identifiers. The service recognizes a few common aliases on these devices. If the name cannot be matched, supply the ID or show the app icon on the home screen. A confirmed launch is recorded using its identifier.
 

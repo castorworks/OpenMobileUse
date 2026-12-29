@@ -25,6 +25,8 @@ Detached chat returns the accepted run ID. The service continues after the CLI o
 
 Use `chat --mode observe` for the current screen and `--mode read` for navigation without editing or recognized writes. For text entry, use `--mode operate` and exclude external effects as needed with `--forbid-effects send,publish,submit,delete,order,pay,transfer`. These options only narrow permissions. Check the phone after `ACTION_NOT_VERIFIED` before considering another action.
 
+For a foreground `chat`, check `status`, `reason` and `answer`. If `completion.criteria` is present, inspect each goal’s `verified` flag and [evidence level](api-design.md#run-requests-and-results). The run detail API places the same list under `result.completion.criteria`.
+
 Monitoring samples device status once. The service persists Android and HarmonyOS screen policies. A device override takes precedence until reset to `inherit`. Omit the device only to set a global default with all-device access. Keeping a display awake does not unlock the device.
 
 ## Screen recording (MP4)

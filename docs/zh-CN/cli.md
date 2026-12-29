@@ -25,6 +25,8 @@ omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>"
 
 `chat --mode observe` 只观察当前页面。`--mode read` 允许导航，禁止编辑和可识别的写入。需要输入文字时可用 `--mode operate`，并用 `--forbid-effects send,publish,submit,delete,order,pay,transfer` 禁止相应操作。可按需选择其中几项。限制不会增加授权。收到 `ACTION_NOT_VERIFIED` 时应核对手机，避免重复执行。
 
+前台运行 `chat` 后查看 `status`、`reason` 和 `answer`。若有 `completion.criteria`，可逐项查看 `verified` 和[证据等级](api-design.md#运行请求和结果)。运行详情 API 在 `result.completion.criteria` 中返回同一列表。
+
 `devices --monitor` 读取一次设备状态。亮屏设置保存在服务端，支持 Android 和鸿蒙。单机 `on` 或 `off` 优先于全局，`inherit` 恢复跟随。仅设置全局时省略设备 ID，需具备全部设备权限。已熄屏的设备不会被自动解锁。
 
 ## 屏幕录像（MP4）

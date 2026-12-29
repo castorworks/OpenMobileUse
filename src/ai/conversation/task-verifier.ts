@@ -2,6 +2,7 @@ import type { AgentTurn } from '../loop/turn.js';
 import { promptBytes } from '../loop/context.js';
 import { tool } from '../tools/definitions.js';
 import type { SavedEvidence } from './evidence-notes.js';
+import type { CriterionResult } from './action-acceptance.js';
 import type { ScrollEvidence } from './scroll-evidence.js';
 import { hasFreshCitation, needsFreshContent, type SubjectKind } from './fresh-content.js';
 
@@ -11,6 +12,7 @@ export type Completion = {
   missing?: string;
   expected?: number;
   cited?: string[];
+  criteria?: CriterionResult[];
 };
 
 export type FinalProof = {
@@ -59,6 +61,7 @@ const reviewInstructions = [
 
 type Review = {
   request: string; answer: string; current: FinalProof; evidence: SavedEvidence[]; observationId: string;
+  criteria?: CriterionResult[];
   recordingNavigation?: boolean;
   trace?: ExecutionTrace;
 };
@@ -102,7 +105,9 @@ function distinctRecords(entries: SavedEvidence[]) {
 }
 
 async function reviewEvidence(loop: AgentTurn, input: Review, minimum: number, onRetry?: () => void) {
-  const instructions = !input.trace?.counts.swipe ? reviewInstructions : reviewInstructions +
+  const base = input.criteria?.length ? reviewInstructions +
+    ' criteria are ordered host checks for writes. Only verified entries count. L3 proves the visible outcome, not delivery. L4 proves the specific receipt. Check them against the original request. Do not count writes as collected records.' : reviewInstructions;
+  const instructions = !input.trace?.counts.swipe ? base : base +
     ' For scroll, finger is gesture direction, direction is viewport travel. newLabels shows fresh text only. ' +
     'newlyVisible holds IDs of rechecked native readings present after that swipe but absent from the preceding screen. ' +
     'trace.subjectKinds describes the first field only. A title or excerpt never proves an author. Cite the actual saved text for the requested stage, including a short title or opening when allowed. ' +

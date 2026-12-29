@@ -14,6 +14,13 @@ export type Message =
       content: ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[];
     }
   | { role: 'tool'; content: string; tool_call_id: string };
+export type TextField = { type: 'string'; enum?: string[]; maxLength?: number; pattern?: string };
+type TextRecord = {
+  type: 'object';
+  properties: Record<string, TextField>;
+  required: string[];
+  additionalProperties: false;
+};
 export interface Tool {
   type: 'function';
   function: {
@@ -23,8 +30,9 @@ export interface Tool {
       type: 'object';
       properties: Record<
         string,
-        | { type: 'string'; enum?: string[]; maxLength?: number; pattern?: string }
+        | TextField
         | { type: 'array'; items: { type: 'string'; enum: string[] }; maxItems: number; uniqueItems: true }
+        | { type: 'array'; items: TextRecord; maxItems: number }
         | { type: 'integer'; enum: number[] }
         | { type: 'integer'; minimum: number; maximum: number }
         | { type: 'number'; minimum: 0; maximum: 1 }

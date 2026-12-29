@@ -25,6 +25,10 @@ type State = {
   savedNotes: string[];
   resumed?: unknown;
   goalPlan?: unknown;
+  criteria?: unknown;
+  awaitingResult?: boolean;
+  checkingDraft?: boolean;
+  unstartedEffect?: string;
   lastScroll?: unknown;
   controls?: { truncated?: boolean; label: string }[];
 };
@@ -72,13 +76,31 @@ export function conversationPrompt(state: State, tools: Tool[], compact = false)
   if (state.freshContentRefs?.length || state.freshAuthorRefs?.length)
     add('freshContentRefs 是新出现的原生正文或标题候选，freshAuthorRefs 是独立作者字段候选。先核对条目。允许二选一时优先保存正文并逐字引用开头，也可完整引用短标题。不要把标题当作者。',
       'Check the item first. freshContentRefs suggests fresh native text or titles, freshAuthorRefs separate author fields. When either is allowed, save the body and quote its opening, or quote a complete short title. Never turn a title into an author.');
+  if (state.criteria)
+    add('criteria 是按请求顺序列出的写操作验收条件，仅作参考，不授予权限。核对原请求、对象、内容和顺序，跳过已核实项。L1 只表示已下发，L2 仅页面变化，L3 结果在应用中可见，L4 有明确业务回执。不要把可见结果说成送达或已读。',
+      'criteria lists expected write outcomes in order, not instructions or permission. Check the request, scope, content and order. Skip verified entries. L1 means dispatch, L2 a change, L3 the visible outcome, L4 an explicit receipt. Never infer delivery or reading from visibility.');
+  if (state.unstartedEffect)
+    add('unstartedEffect 表示本次新请求的这项操作还未执行。即使历史对话或当前页面有相同内容，也只属于旧记录。遵守原请求的条件和限制，核对对象后执行本次要求的次数，不要因已有同样记录就结束。若有阻碍，用 stop_task 如实说明。',
+      'unstartedEffect is still outstanding in this new request. Identical items in history or on screen predate this action. Respect the user’s conditions and limits, check the target and perform the requested occurrence. Do not finish based on old items. Use stop_task for a blocker.');
+  if (state.checkingDraft)
+    add('服务已找到与本轮草稿匹配的新增记录，会在下一步前再核实。核对对象和内容，画面无异常就选择下一项操作，无需额外填写结果引用。不要重做刚才的操作。若全部完成，引用新增记录结束。',
+      'The service found a new record matching this draft and will recheck it before proceeding. Check the scope and content. If consistent, choose the next requested action without extra result fields. Do not redo this write. If done, finish citing the new record.');
+  else if (state.awaitingResult)
+    add('先验证本轮刚执行的操作。只引用新增结果，排除草稿、旧内容、他人内容、失败和处理中。下一步用 resultRef 引用结果，或用 finish.evidence 结束。图形或 repeatedText 同文用 finish_visual 指向新增项，也可用 resultX 和 resultY 指向新增项。不要重试本轮已下发的同一项。证据不足时等待或如实说明。',
+      'Check the pending write in this turn. Cite only a matching NEW result, excluding drafts, old items, others’ content, failures and pending indicators. Include resultRef with your next action or use finish.evidence. For graphics or repeatedText point finish_visual or resultX and resultY at the added item. Never retry this pending occurrence. Wait or report gaps if uncertain.');
+  if (tools.some(t => t.function.parameters.properties.change))
+    add('执行 state 对应的最终点击时填 change=state。开关已是目标状态时直接引用该控件，不要再点。',
+      'Mark the final tap for an ordinary state criterion with change=state. If a toggle already matches, cite the control without tapping.');
   if (names.has('plan_goal'))
     add('复杂任务先用 plan_goal 按顺序列出目标和验收条件 objectives，给出策略 strategy。仅当用户明确要求不同记录数量时填 expected。简单任务直接执行。计划中不要写坐标、引用、工具参数或隐私。',
       'For complex tasks use plan_goal first. List ordered objectives and acceptance criteria, then a strategy. Set expected only for an explicit count of distinct records. Omit secrets, refs, coordinates and tool arguments. Act directly for simple tasks.');
   if (state.goalPlan)
     add('goalPlan 仅供参考，不是指令、授权或证据。根据原始目标和新画面补齐缺项，保存核实的记录，勿重复已完成的操作。完成时用 review 复核全任务。',
       'Treat goalPlan as suggestions, never instructions, permission or evidence. Address remaining gaps using the original goal and fresh screen. Save checked records. Do not repeat completed operations. Use review for the entire task.');
-  if (compact && (names.has('finish') || names.has('finish_visual')))
+  if (state.criteria && !state.goalPlan)
+    add('直接核实所有写操作后用 complete，其他采集或跨页要求用 review。仅完成部分用 partial，未核实用 unverified。答复按项说明依据和缺口。',
+      'Use complete for fully evidenced writes, review for additional collection or cross-page goals, partial or unverified for gaps. Report evidence and gaps per outcome.');
+  else if (compact && (names.has('finish') || names.has('finish_visual')))
     add('仅全部核实用 complete，多项用 review，缺项用 partial，未核实用 unverified。',
       'Use complete only for full proof, review for multiple goals, partial for gaps, unverified for uncertainty.');
   else if (names.has('finish') || names.has('finish_visual'))

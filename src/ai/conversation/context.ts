@@ -52,7 +52,7 @@ function restrictTools(tools: Tool[], visible: Set<string>) {
     if (!values.length) return [];
     const scoped = { ...properties, [field]: { ...schema, enum: values } };
     for (const [name, arg] of Object.entries(properties)) {
-      if (arg.type !== 'array') continue;
+      if (arg.type !== 'array' || !('uniqueItems' in arg)) continue;
       const refs = arg.items.enum.filter(ref => visible.has(ref));
       if (refs.length) scoped[name] = { ...arg, items: { ...arg.items, enum: refs } };
       else delete scoped[name];

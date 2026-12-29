@@ -45,8 +45,11 @@ const completed: Record<Impact, RegExp> = {
   submit: /^(?:已提交|提交成功|submitted|submission successful)$/,
 };
 
-export function effectReceipt(effect: Impact, label: string) {
+export function effectReceipt(effect: Impact, label: string, requirement?: 'read' | 'delivered') {
   const text = normalize(label).replace(/[。.!]$/, '');
+  if (effect === 'send' && requirement === 'read') return /^(?:已[读讀]|message read)$/.test(text) ? text : undefined;
+  if (effect === 'send' && requirement === 'delivered')
+    return /^(?:(?:消息)?已送[达達]|(?:message )?delivered)$/.test(text) ? text : undefined;
   return completed[effect].test(text) ? text : undefined;
 }
 

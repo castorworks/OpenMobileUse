@@ -1845,6 +1845,38 @@ components:
         missing: {type: string, maxLength: 500}
         expected: {type: integer, minimum: 1}
         cited: {type: array, uniqueItems: true, items: {type: string}}
+        criteria:
+          type: array
+          minItems: 1
+          maxItems: 8
+          description: Ordered checks for requested writes. Repeated effects can have distinct results.
+          items: {$ref: '#/components/schemas/WriteCriterion'}
+    WriteCriterion:
+      type: object
+      additionalProperties: false
+      required: [effect, condition, minimum, verified]
+      properties:
+        effect: {enum: [transfer, pay, order, delete, publish, send, submit, state], description: Use state for other changes such as marking a favorite.}
+        condition: {type: string, minLength: 1, maxLength: 120, description: Observable result required for this goal.}
+        minimum: {enum: [L3, L4], description: Evidence required to verify this goal.}
+        level:
+          enum: [L1, L2, L3, L4]
+          description: >-
+            L1 records dispatch, L2 a relevant screen change, L3 the requested result
+            visible in the app and L4 an explicit transaction or action receipt.
+            Omitted when no evidence is available.
+        verified: {type: boolean, description: Whether this specific condition was met.}
+        afterAction: {type: integer, minimum: 1, description: One-based index of the associated dispatched action.}
+        source: {enum: [native, ocr, visual]}
+      allOf:
+      - if: {properties: {effect: {enum: [transfer, pay, order, delete, publish, submit]}}}
+        then: {properties: {minimum: {const: L4}}}
+      - if: {properties: {verified: {const: true}}}
+        then:
+          required: [level]
+          properties: {level: {enum: [L3, L4]}}
+          if: {properties: {minimum: {const: L4}}}
+          then: {properties: {level: {const: L4}}}
     SavedEvidence:
       type: object
       additionalProperties: false

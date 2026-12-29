@@ -122,6 +122,18 @@ The reviewer must also assess whether the answer delivers the requested content 
 | `partial` | On `failed` with `GOAL_INCOMPLETE`, keep `partialItems` and inspect the answer and any `missing` requirements. |
 | `unverified` | On `failed` with `GOAL_UNVERIFIED`, verify the outcome before taking further action. |
 
+For chat requests that change app state, `result.completion.criteria` can report up to eight checks in request order. Read each `condition` and `verified` flag separately, including repeated actions of the same type. When present, `afterAction` identifies the dispatched action, starting at 1, and `source` identifies native controls, OCR or visual evidence. Older classifiers may omit the checks. The service still checks action receipts.
+
+| `level` | Evidence for this condition |
+| --- | --- |
+| Omitted | No evidence yet. |
+| `L1` | The device action was dispatched. |
+| `L2` | A related part of the screen changed. |
+| `L3` | Before and after observations support the requested result in the app. A new outgoing message alone cannot establish delivery. |
+| `L4` | The app provided an explicit receipt for the requested effect. |
+
+`minimum` specifies the evidence required for each check. Sending a message (`send`) and other state changes (`state`) require at least `L3`. Transfers, payments, orders, deletions, publications and submissions require `L4`. On `ACTION_NOT_VERIFIED`, keep any verified results and check the device before considering another write. Never retry automatically based on a missing receipt.
+
 Each entry in `result.evidence` has a task-local ID, app, timestamp and native or OCR readings. The reviewer cites these IDs in `completion.cited`. For an `expected` count supplied by the model, the service counts distinct normalized first fields among cited records. Model notes and legacy free text cannot supply citations. Semantic checks and the requested count depend on the model. Identically named entries may need manual review. Early exits, handoffs, older results and local commands may omit `completion`. Always check the run status and reason.
 
 A native field with `truncated: true` contains only a prefix shortened by the service. It cannot verify the end of the text. Older responses may omit this marker.

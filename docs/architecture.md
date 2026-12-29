@@ -75,7 +75,15 @@ The model may call `save_finding` or `save_item` to retain information using ref
 
 [ActionIntent](../src/ai/conversation/intent.ts) intersects the inferred task scope with the caller's `constraints`. Observation leaves the screen asleep. Read mode allows navigation. The host limits tools and checks the target, covering controls and forbidden effects before dispatch. Continuations retain those restrictions. Classification and control recognition can be imperfect, so check important outcomes on the device.
 
-[Action receipts](../src/ai/conversation/action-receipts.ts) track dispatch and results separately. In operate mode, the classifier's list of expected effects does not gate taps. Caller-specified `forbiddenEffects` continue to apply across resumptions. The next normal observation can supply a new result marker in the same app. Missing proof yields `ACTION_NOT_VERIFIED`.
+[Action receipts](../src/ai/conversation/action-receipts.ts) track dispatch and results separately. During intent classification the model can specify ordered checks for requested writes. Each check describes an observable outcome and a minimum [evidence level](api-design.md#run-requests-and-results). These checks grant no permissions. Caller-specified `forbiddenEffects` continue to apply across resumptions.
+
+Effects form a set. Criteria count each occurrence. A valid operating scope with malformed criteria permits one correction within the existing model budget. The correction must keep the same mode, effects and number of outcomes. Classification has no device tools. A final `INVALID_ACTION_INTENT` means the turn ended before any phone action.
+
+The conversation loop checks evidence against the screen before the action and subsequent observations in the same app. It tracks each requested result separately, even when multiple actions have the same effect type. For example, two outgoing messages need distinct evidence. The host enforces the minimum level for each effect. Insufficient proof can yield `ACTION_NOT_VERIFIED`.
+
+The service counts identical records separately from the draft in the editor. When a new record matches the target and draft, two independent observations across a wait can verify the visible result. If the model proceeds immediately, the service rechecks the result before the next action. Duplicate OCR text remains ineligible as a unique tap target.
+
+For small graphics without text, the service can locally compare the draft with two post-action observations. The graphic must leave the editor and add one matching record in the intended conversation. A new entry can shift the list between observations. A match supports visible completion only and cannot authorize a tap or prove delivery.
 
 Runs refresh the target platform only. Device discovery can still refresh all platforms. On restart an unclaimed write requires an explicit, unexpired queue window. [Recording replay](../src/automation/recording/replay.ts) validates the entire recording, rechecks targets at each step and never resumes across restarts.
 

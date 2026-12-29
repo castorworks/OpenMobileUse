@@ -374,6 +374,121 @@ test('later intent classification cannot widen an inferred observation-only task
   assert.deepEqual(actions, []);
 });
 
+test('chat returns separate screen and business evidence for two writes without replaying either', async t => {
+  const { drivers, actions, wait, accepted, submit, model } = await setup(t);
+  const save = { effect: 'state', condition: 'Address saved', minimum: 'L3' };
+  const order = { effect: 'order', condition: 'Order confirmed', minimum: 'L3' };
+  model.classify = response => {
+    response.choices[0].message.tool_calls[0].function.arguments = JSON.stringify({
+      observationId: 'intent', mode: 'operate', effects: ['order'], criteria: [save, order],
+    });
+    return response;
+  };
+  const open = drivers.open;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    const initial = await session.device.snapshot();
+    const button = initial.controls[0];
+    session.device.snapshot = async () => ({
+      ...initial,
+      controls: actions.length >= 2
+        ? [{ ...button, id: 'receipt', labels: ['Order confirmed'], clickable: false, role: 'android.widget.TextView' }]
+        : [
+          { ...button, id: 'save', labels: [actions.length ? 'Saved' : 'Save'] },
+          { ...button, id: 'order', labels: ['Place order'], bounds: { ...button.bounds, y: 90 } },
+        ],
+    });
+    return session;
+  };
+  model.choose = obs => {
+    const ref = id => obs.controls.find(c => c.id === id)?.ref;
+    if (ref('receipt')) return ['finish', { evidence: ref('receipt'), message: 'Address saved and order confirmed.' }];
+    return obs.awaitingResult
+      ? ['tap', { target: ref('order'), resultRef: ref('save') }]
+      : ['tap', { target: ref('save') }];
+  };
+  const input = { message: 'Save the address and place the order.', record: false };
+  const key = randomUUID();
+  const run = await wait((await accepted('chat', input, key)).id);
+  assert.equal(run.status, 'succeeded', run.reason);
+  assert.equal(run.result.completion.state, 'complete');
+  assert.deepEqual(run.result.completion.criteria, [
+    { ...save, verified: true, afterAction: 1, source: 'native', level: 'L3' },
+    { ...order, minimum: 'L4', verified: true, afterAction: 2, source: 'native', level: 'L4' },
+  ]);
+  assert.equal(run.result.modelCalls, 4);
+  const repeated = await submit('chat', input, key);
+  assert.equal(repeated.status, 200);
+  assert.equal(checkJsonResponse(repeated, 'POST', await repeated.json()).id, run.id);
+  assert.deepEqual(actions, ['tap', 'tap']);
+});
+
+test('unrepairable acceptance criteria stop before the device and return a localized explanation', async t => {
+  const { model, actions, accepted, wait } = await setup(t);
+  model.classify = response => {
+    response.choices[0].message.tool_calls[0].function.arguments = JSON.stringify({
+      observationId: 'intent', mode: 'operate', effects: ['send'],
+      criteria: [{ effect: 'send', minimum: 'L3', condition: '新消息', scope: 'Wrong recipient' }],
+    });
+    return response;
+  };
+  const run = await wait((await accepted('chat', { message: '给 Sam 发送一条问候' })).id);
+  assert.equal(run.reason, 'INVALID_ACTION_INTENT');
+  assert.match(run.result.answer, /本轮尚未操作手机/);
+  assert.equal(run.result.modelUsage.intent, 2);
+  assert.equal(run.result.modelUsage.planning, 0);
+  assert.deepEqual(actions, []);
+});
+
+test('a fresh request with identical content acts again, an idempotent retry reuses the result', async t => {
+  const { model, drivers, actions, accepted, submit, wait, request } = await setup(t);
+  const message = 'Send Sam "Hello"';
+  const criterion = { effect: 'send', condition: 'New Hello visible', scope: 'Sam', content: 'Hello', minimum: 'L3' };
+  model.classify = response => {
+    response.choices[0].message.tool_calls[0].function.arguments = JSON.stringify({
+      observationId: 'intent', mode: 'operate', effects: ['send'], criteria: [criterion],
+    });
+    return response;
+  };
+  const open = drivers.open;
+  drivers.open = async (...args) => {
+    const session = await open(...args);
+    const page = await session.device.snapshot();
+    const row = (id, label, y) => ({
+      ...page.controls[0], id, labels: [label], bounds: { x: 10, y, width: 60, height: 16 },
+      role: id === 'send' ? 'Button' : 'Text', clickable: id === 'send',
+    });
+    session.device.snapshot = async () => ({
+      ...page, controls: [row('title', 'Sam', 5), row('send', 'Send', 120),
+        ...actions.map((_, i) => row('item-' + i, 'Hello', 40 + i * 30))],
+    });
+    return session;
+  };
+  model.choose = obs => {
+    const ref = id => obs.controls.find(c => c.id === id)?.ref;
+    // On the second turn, first mistake the earlier result for completion.
+    if (obs.awaitingResult || (actions.length && !obs.lastBlocker))
+      return ['finish', { evidence: ref('item-' + (actions.length - 1)), message: 'Hello is visible.' }];
+    return ['tap', { target: ref('send') }];
+  };
+  const first = await wait((await accepted('chat', { message, record: false })).id);
+  assert.equal(first.status, 'succeeded', first.reason);
+  const { conversationId } = first;
+  const response = await request('/api/conversations/' + conversationId);
+  const input = { message, record: false, conversationId, conversationETag: response.headers.get('etag') };
+  const key = randomUUID();
+  const second = await wait((await accepted('chat', input, key)).id);
+  assert.equal(second.status, 'succeeded', second.reason);
+  assert.equal(second.result.turn, 2);
+  assert.equal(second.result.completion.criteria[0].verified, true);
+  assert.deepEqual(model.calls.map(c => c.observation.unstartedEffect), ['send', undefined, 'send', 'send', undefined]);
+  assert.equal(model.calls[3].observation.lastBlocker.outcome, 'ACTION_NOT_STARTED');
+  const retry = await submit('chat', input, key);
+  assert.equal(retry.status, 200);
+  assert.equal((await retry.json()).id, second.id);
+  assert.deepEqual(actions, ['tap', 'tap']);
+});
+
 test('a timed-out like resumes from a visible receipt without review or another tap', async t => {
   const { drivers, actions, wait, accepted, model } = await setup(t);
   const open = drivers.open;
