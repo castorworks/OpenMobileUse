@@ -92,7 +92,7 @@ export class RunExecution {
   ) {}
 
   async execute(
-    run: LiveRun, check: () => void,
+    run: LiveRun, check: () => void, budget: ReturnType<typeof chatBudget>,
     task?: Awaited<ReturnType<typeof parseTask>>,
   ): Promise<ExecutionResult> {
     const { row, request, job, platform, signal } = run;
@@ -117,7 +117,6 @@ export class RunExecution {
     const locator = profile && request.input.useImages === true ? imageLocator(this.profiles, profile) : undefined;
     // A queued run may survive a service restart with different profiles.
     if (locator?.id !== job.locatorProfile) throw Error('MODEL_PROFILE_UNAVAILABLE');
-    const budget = chatBudget(Number(request.input.maxModelCalls ?? 256));
     const receipts: TokenUsage[] = [];
     const usage = () => {
       const tokenUsage = mergeTokenUsage(receipts);

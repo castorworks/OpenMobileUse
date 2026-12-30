@@ -31,6 +31,7 @@ import { directRecording, recordingManagement } from '../recording/commands.js';
 import { RecordingStore } from '../recording/store.js';
 import { serviceVersion } from '../version.js';
 import { RunCaptures } from './capture.js';
+import { chatBudget } from './chat-options.js';
 import {
   json, type Job, type ModelProfile, type RunLimits, type RunRequest, type RunServiceOptions, type ServicePrincipal,
 } from './contracts.js';
@@ -468,6 +469,7 @@ export class RunService {
     let cleanupError: string | undefined;
     let reusable = false;
     let taskVideo: ScreenRecording | undefined;
+    const budget = chatBudget(Number(request.input.maxModelCalls ?? this.limits.defaultMaxModelCalls));
     try {
       const directInput = check();
       if (request.kind === 'diagnose' && this.devices.cleanupFailed.has(row.deviceId)) {
@@ -566,7 +568,7 @@ export class RunService {
         }
         result = await this.execution.execute({
           row, request, job, platform: target.platform, device, signal,
-        }, check, task);
+        }, check, budget, task);
         reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
         if (request.input.livePreview && result.status === 'succeeded')
           this.touches.screen(row.deviceId, undefined, result.result?.visualFallback === true);
@@ -612,7 +614,12 @@ export class RunService {
       result.result.controllable = false;
     }
     if (taskVideo) {
-      result.result = { kind: request.kind, ...result.result, screenRecording: taskVideo };
+      // Cancellation can interrupt startup before execution returns a task report.
+      const report = result.result ?? (request.kind === 'chat' && job.conversation
+        ? { kind: 'chat', conversationId: job.conversation.id, turn: job.conversation.turn,
+            modelCalls: budget.used, modelUsage: budget.usage }
+        : { kind: 'agent', rounds: [] });
+      result.result = { ...report, screenRecording: taskVideo };
     }
     return { ...result, cleanupError };
   }

@@ -1244,6 +1244,9 @@ test('before_task finalizes on cancellation and deadline without restarting the 
     }
     const run = await wait(id);
     assert.equal(run.status, cancel ? 'cancelled' : 'failed');
+    assert.equal(run.result.conversationId, run.conversationId);
+    assert.equal(run.result.turn, 1);
+    assert.ok(Number.isSafeInteger(run.result.modelCalls));
     assert.equal(run.result.screenRecording.status, 'completed');
     assert.ok(run.result.screenRecording.sizeBytes > 0);
   }
