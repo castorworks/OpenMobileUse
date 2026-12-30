@@ -5,12 +5,12 @@ import type { ExecutionResult } from '../runs/execution.js';
 import { directRecording, recordingAnswer } from './commands.js';
 import type { ScreenRecordings } from './recordings.js';
 
-// The model controls navigation only. Recording is an explicit, single
-// postcondition of a successful run, outside retries and repeated rounds.
+// A task-scoped capture was already finalized inside the device lease.
 export async function executeWithRecording(recordings: ScreenRecordings, row: RunRow, request: RunRequest,
   job: Job, principal: ServicePrincipal, signal: AbortSignal, navigation: ExecutionResult): Promise<ExecutionResult> {
   const command = job.recordingCommand;
   const options = request.kind === 'chat' || request.kind === 'agent' ? request.input.screenRecording : undefined;
+  if (options?.startPolicy === 'before_task') return navigation;
   if (command?.action === 'assess') return navigation.status === 'succeeded'
     ? { ...navigation, status: 'failed', reason: 'RECORDING_INTENT_UNVERIFIED' } : navigation;
   if (!command && !options) return navigation;

@@ -162,13 +162,13 @@ const serveUsage = 'omu serve [--host <address>] [--port <port>] [--state-dir <d
 const authUsage = `omu auth token create --subject <id> [--permissions <csv>] [--devices <csv>] [--state-dir <dir>]
 omu auth token revoke <tokenId> [--state-dir <dir>]`;
 const deviceStepUsage = stepUsage.replaceAll('<platform:id>', '<deviceId>');
-const recordingUsage = '[--no-audio] [--record-mode timed|video|live] [--video-count <1..20>] [--same-author] [--from-current] [--auto-crop] [--segment-seconds <10..3600>] [--reconnect-attempts <0..5>]';
+const recordingUsage = '[--no-audio | --allow-silent] [--record-mode timed|video|live] [--video-count <1..20>] [--same-author] [--from-current] [--auto-crop] [--segment-seconds <10..3600>] [--reconnect-attempts <0..5>]';
 const deviceUsage = `omu devices [--monitor] --json
 omu runs [--device <deviceId>] [--active] [--cursor <cursor>] --json
 omu runs --id <runId> [--wait|--cancel] --json
 omu anti-idle [--device <deviceId>] [--mode on|off|inherit] --json
 omu guides [--import SKILL.md] --json
-omu video start --device <deviceId> --duration-seconds <1..14400> ${recordingUsage} --json
+omu video start --device <deviceId> [--duration-seconds <1..14400>] ${recordingUsage} --json
 omu video list --device <deviceId> --json
 omu video status --id <recordingId> --json
 omu video stop --id <recordingId> --json
@@ -182,8 +182,8 @@ omu observe --device <deviceId> [--format compact|json] [--json] [--icons]
 omu act <step> --device <deviceId> --observation <observationId> [step options] [--json]
 omu act tap --device <deviceId> --observation <observationId> --ref <ref>
 omu act input --device <deviceId> --observation <observationId> --ref <ref> --stdin
-omu task --device <deviceId> --message <request> [--output <new.mp4>] [--record-seconds <1..14400> ${recordingUsage}] --json
-omu chat --device <deviceId> --message <request> [--mode observe|read|operate] [--forbid-effects <csv>] [--max-model-calls <1..1000>] [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--record-seconds <1..14400> ${recordingUsage}] [--output <SKILL.md>] --json
+omu task --device <deviceId> --message <request> [--output <new.mp4>] [--record-seconds <1..14400> --record-start before_task|on_target|after_success|immediate ${recordingUsage}] --json
+omu chat --device <deviceId> --message <request> [--mode observe|read|operate] [--forbid-effects <csv>] [--max-model-calls <1..10000>] [--conversation <uuid>] [--detach] [--timeout-ms <ms>] [--max-continuations 0|1|2] [--guide <uuid>@<version>] [--vision] [--model-profile <id>] [--record-seconds <1..14400> ${recordingUsage}] [--output <SKILL.md>] --json
 omu agent --device <deviceId> --task <registered ID or task.json> [--vision] [--model-profile <id>] [--repeat 5] [--record-seconds <1..14400> ${recordingUsage}] [--output <dir>] --json`;
 
 export function cliHelp(messages: CliMessages) {
@@ -211,7 +211,7 @@ export function cliCommandHelp(messages: CliMessages, command: string) {
 }
 
 const chineseErrors: Record<string, string> = {
-  INVALID_VIDEO_OPTIONS: '请运行 omu video --help 查看录屏用法。chat 和 agent 使用 --record-seconds 1..14400，可加 --no-audio',
+  INVALID_VIDEO_OPTIONS: '请运行 omu video --help 查看录屏用法。chat 和 agent 可用 --record-mode video 自动判断结束，可加 --allow-silent',
   INVALID_CHAT_OPTIONS: '请检查 --mode、--forbid-effects 或 --max-model-calls',
   INVALID_RECORDING: '请使用有效的录制 JSON 文件',
   UNSAFE_REPLAY_STEP: '录制包含无法安全重放的步骤，请核对录制内容',

@@ -9,6 +9,56 @@ export function finderPlayer(view: View) {
     view.width < view.height && !view.controls.length;
 }
 
+// In the paused Channels search player the thin rail is replaced by a
+// bright slider with a circular white thumb just above the black toolbar.
+// Never infer a swipe from a clock, a caption or a single bright pixel.
+export async function pausedSlider(png: Buffer) {
+  const { data, info: { width: w, height: h } } = await sharp(png, { limitInputPixels: 32000000 })
+    .greyscale().raw().toBuffer({ resolveWithObject: true });
+  if (w < 360 || h < w * 1.45) return;
+  const at = (x: number, y: number) => data[y * w + x];
+  const r = Math.max(3, Math.round(w * .01));
+  const hits = [];
+  for (let y = Math.floor(h * .78); y < h * .94; y++) {
+    const row = data.subarray(y * w, (y + 1) * w);
+    let white = 0;
+    for (let x = 0; x < w; x++) if (row[x] > 248) white++;
+    if (white < r || white > r * 3) continue;
+    let x = row.indexOf(255);
+    if (x < w * .052 || x > w * .94) continue;
+    x += Math.floor(white / 2);
+    if (at(x, y - r + 2) < 240 || at(x, y + r - 2) < 240) continue;
+    let passed = 0, total = 0;
+    for (let i = Math.round(w * .055); i < w * .945; i += r) {
+      if (Math.abs(i - x) < 2 * r) continue;
+      const a = at(i, y), b = at(i, y - r), c = at(i, y + r);
+      total++;
+      if (i < x ? a > 190 && a - Math.min(b, c) > 42 : a < 186 && a > Math.min(b, c) + 6) passed++;
+    }
+    if (passed > total * .83) hits.push({ x, y });
+  }
+  if (!hits.length || hits.at(-1)!.y - hits[0].y > r) return;
+  const p = hits[Math.floor(hits.length / 2)];
+  return { x: p.x / (w - 1), y: p.y / (h - 1) };
+}
+
+export async function restartPausedFinder(device: StepDevice, view: View, signal: AbortSignal) {
+  if (view.app !== 'com.tencent.mm' || !/Finder(?:ShareFeedRel|Feed|Timeline).*UI/i.test(view.window) ||
+      !finderPlayer(view)) return false;
+  const a = await pausedSlider(await observationImage(device, view));
+  if (!a) return false;
+  const fresh = await device.snapshot();
+  screenAvailable(fresh);
+  if (!finderPlayer(fresh) || !sameVerifiedVisualWindow(view, fresh)) throw Error('STALE_OBSERVATION');
+  const b = await pausedSlider(await observationImage(device, fresh));
+  if (!b || Math.abs(a.x - b.x) > .006 || Math.abs(a.y - b.y) > .003) throw Error('RECORDING_VIDEO_START_UNVERIFIED');
+  const step = { kind: 'swipe' as const, from: b, to: { x: .012, y: b.y }, duration: 700 };
+  checkVisualTarget(fresh, step);
+  signal.throwIfAborted();
+  await device.perform(step, fresh, undefined, signal);
+  return true;
+}
+
 // Identify a thin, nearly full-width progress rail by contrast against the
 // pixels above and below it. A translucent rail over playing content has no
 // fixed RGB value. Estimate the fraction of white blended into each column.

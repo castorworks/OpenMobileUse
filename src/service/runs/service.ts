@@ -25,6 +25,7 @@ import { checkLiveGeometry, LiveControls, type ClipboardInput, type TouchInput }
 import { NativeGestures } from '../devices/native-gestures.js';
 import { RunScheduler } from '../scheduler/scheduler.js';
 import { ScreenRecordings } from '../recording/recordings.js';
+import type { ScreenRecording } from '../recording/types.js';
 import { executeWithRecording } from '../recording/run.js';
 import { directRecording, recordingManagement } from '../recording/commands.js';
 import { RecordingStore } from '../recording/store.js';
@@ -99,6 +100,7 @@ export class RunService {
       observationTtlMs: 60_000,
       maximumTimeoutMs: 900_000,
       defaultTimeoutMs: 300_000,
+      defaultMaxModelCalls: 256,
       runRetentionMs: 30 * day,
       eventRetentionMs: 7 * day,
       screenshotRetentionMs: day,
@@ -208,7 +210,7 @@ export class RunService {
   }
 
   capabilities() {
-    const { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs } = this.limits;
+    const { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs, defaultMaxModelCalls } = this.limits;
     const profileIds = new Set(this.profiles.map(profile => profile.id));
     return {
       ...serviceVersion,
@@ -222,7 +224,7 @@ export class RunService {
         id, allowsImages: allowsImages === true,
         ...(locatorProfile && locatorProfile !== id && profileIds.has(locatorProfile) && { locatorProfile }),
       })),
-      limits: { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs },
+      limits: { requestBytes, queuePerDevice, observationTtlMs, maximumTimeoutMs, defaultTimeoutMs, defaultMaxModelCalls },
     };
   }
 
@@ -465,6 +467,7 @@ export class RunService {
     let result: Result;
     let cleanupError: string | undefined;
     let reusable = false;
+    let taskVideo: ScreenRecording | undefined;
     try {
       const directInput = check();
       if (request.kind === 'diagnose' && this.devices.cleanupFailed.has(row.deviceId)) {
@@ -554,6 +557,13 @@ export class RunService {
         // A slow driver startup may have outlasted the frame the user saw.
         // Keep a healthy transport ready for a new gesture, never retry this one.
         this.controls.check(request, principal, target);
+        const video = request.kind === 'chat' || request.kind === 'agent' ? request.input.screenRecording : undefined;
+        if (video?.startPolicy === 'before_task') {
+          taskVideo = await this.recordings.startForRun(principal, row.deviceId, video, row.id, signal);
+          if (!taskVideo.startedAt || taskVideo.status === 'failed')
+            throw Error(taskVideo.reason ?? 'RECORDING_NOT_READY');
+          check();
+        }
         result = await this.execution.execute({
           row, request, job, platform: target.platform, device, signal,
         }, check, task);
@@ -578,6 +588,10 @@ export class RunService {
         result = failed(signal, code === 'DEVICE_ERROR' ? diagnose(error) : code);
       }
     } finally {
+      if (taskVideo) {
+        try { taskVideo = await this.recordings.stop(taskVideo); }
+        catch { taskVideo = { ...taskVideo, status: 'failed', reason: 'RECORDING_SAVE_FAILED' }; }
+      }
       if (opened) {
         if (target.platform === 'android') {
           if (opened.device.commentOrigin) this.commentOrigins.set(row.deviceId, opened.device.commentOrigin);
@@ -596,6 +610,9 @@ export class RunService {
     if (cleanupError && request.kind === 'diagnose' && result.result) {
       probes.push({ stage: 'cleanup', ok: false, error: cleanupError });
       result.result.controllable = false;
+    }
+    if (taskVideo) {
+      result.result = { kind: request.kind, ...result.result, screenRecording: taskVideo };
     }
     return { ...result, cleanupError };
   }

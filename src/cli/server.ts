@@ -70,14 +70,15 @@ function limitsFromEnvironment(): RunServiceOptions['limits'] {
   try { value = JSON.parse(raw); }
   catch { throw new ApiError(400, 'INVALID_API_LIMITS'); }
   const keys = new Set([
-    'requestBytes', 'queuePerDevice', 'observationTtlMs', 'maximumTimeoutMs', 'defaultTimeoutMs',
+    'requestBytes', 'queuePerDevice', 'observationTtlMs', 'maximumTimeoutMs', 'defaultTimeoutMs', 'defaultMaxModelCalls',
     'runRetentionMs', 'eventRetentionMs', 'screenshotRetentionMs', 'runHistoryLimit',
   ]);
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       Object.entries(value).some(([key, item]) => !keys.has(key) || !Number.isSafeInteger(item) ||
         item < (key === 'queuePerDevice' ? 0 : 1))) throw new ApiError(400, 'INVALID_API_LIMITS');
   const result = value as NonNullable<RunServiceOptions['limits']>;
-  if ((result.defaultTimeoutMs ?? 300_000) > (result.maximumTimeoutMs ?? 900_000))
+  if ((result.defaultMaxModelCalls ?? 256) > 10_000 ||
+      (result.defaultTimeoutMs ?? 300_000) > (result.maximumTimeoutMs ?? 900_000))
     throw new ApiError(400, 'INVALID_API_LIMITS');
   return result;
 }

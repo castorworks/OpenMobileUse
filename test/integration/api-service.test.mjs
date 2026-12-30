@@ -299,13 +299,22 @@ test('standalone CLI controls screen policy, monitors devices and follows a deta
   assert.deepEqual(actions, []);
 });
 
+test('chat uses the configured model budget unless the request overrides it', async t => {
+  const { get, accepted, wait, submit } = await setup(t, undefined, { limits: { defaultMaxModelCalls: 1 } });
+  assert.equal((await get('/api/capabilities')).limits.defaultMaxModelCalls, 1);
+  const run = async input => wait((await accepted('chat', { message: 'Inspect this screen', ...input })).id);
+  assert.equal((await run({})).reason, 'MODEL_CALL_BUDGET');
+  assert.equal((await run({ maxModelCalls: 2000 })).status, 'succeeded');
+  assert.equal((await submit('chat', { message: 'Inspect', maxModelCalls: 10001 })).status, 400);
+});
+
 test('CLI constraints apply on the service and explicit read-only operations cannot mutate the phone', async t => {
   const { url, device, actions, model, submit, wait, accepted } = await setup(t);
   const invoke = (...args) => promisify(execFile)(process.execPath, ['dist/cli.js', 'chat', '--device', device.id,
     '--message', 'Inspect this screen', '--json', ...args], {
     env: { ...process.env, OMU_API_URL: url, OMU_API_TOKEN: secret }, timeout: 15000,
   });
-  const chat = await invoke('--mode', 'observe', '--forbid-effects', 'send,pay', '--max-model-calls', '2');
+  const chat = await invoke('--mode', 'observe', '--forbid-effects', 'send,pay', '--max-model-calls', '10000');
   assert.equal(JSON.parse(chat.stdout).status, 'succeeded');
   assert.deepEqual(JSON.parse(chat.stdout).modelUsage, { intent: 1, planning: 1, review: 0, perception: 0, retries: 0 });
   assert.deepEqual(JSON.parse(chat.stdout).tokenUsage, { reportedCalls: 1, promptTokens: 123,
@@ -1179,6 +1188,66 @@ test('capture can request icons without requiring a configured SDK', async (t) =
   assert.ok(capture.result.observationId);
   assert.equal(capture.result.iconStatus, 'disabled');
   assert.deepEqual(capture.result.icons, []);
+});
+
+test('before_task seals one downloadable MP4 per chat on success or failure', async t => {
+  const { accepted, wait, drivers, request, submit, model } = await setup(t);
+  const starts = [];
+  drivers.recordScreen = async function* (_, signal, audio) {
+    starts.push(model.calls.length);
+    yield* recordingPackets(audio);
+    await sleep(15000, undefined, { signal });
+  };
+  const screenRecording = { durationSeconds: 45, audio: false, startPolicy: 'before_task' };
+  const input = { message: 'Inspect this screen', record: false, screenRecording };
+  for (const limit of [1, 10]) {
+    const before = model.calls.length;
+    const run = await wait((await accepted('chat', { ...input, maxModelCalls: limit })).id);
+    assert.equal(run.status, limit === 1 ? 'failed' : 'succeeded', JSON.stringify(run.result));
+    if (limit === 1) assert.equal(run.reason, 'MODEL_CALL_BUDGET');
+    assert.equal(starts.at(-1), before);
+    const video = run.result.screenRecording;
+    assert.equal(video.status, 'completed', JSON.stringify(video));
+    const file = await request(video.downloadUrl);
+    assert.equal(file.status, 200);
+    assert.equal((await file.arrayBuffer()).byteLength, video.sizeBytes);
+  }
+  assert.equal(starts.length, 2);
+  for (const change of [{ mode: 'live' }, { startPolicy: 'immediate' }, { startPolicy: 'on_target' }])
+    assert.equal((await submit('chat', { ...input, screenRecording: { ...screenRecording, ...change } })).status, 422);
+});
+
+test('before_task finalizes on cancellation and deadline without restarting the encoder', async t => {
+  const { accepted, wait, request, drivers, device } = await setup(t);
+  const open = drivers.open;
+  drivers.open = async (...args) => {
+    const opened = await open(...args);
+    const snapshot = opened.device.snapshot;
+    opened.device.snapshot = async () => { await sleep(1250); return snapshot(); };
+    return opened;
+  };
+  let starts = 0;
+  drivers.recordScreen = async function* (_, signal, audio) {
+    starts++;
+    yield* recordingPackets(audio);
+    await sleep(15000, undefined, { signal });
+  };
+  const input = { message: 'Inspect this screen', maxContinuations: 0,
+    screenRecording: { durationSeconds: 30, audio: false, startPolicy: 'before_task' } };
+  for (const cancel of [true, false]) {
+    const { id } = await accepted('chat', input, randomUUID(), { timeoutMs: cancel ? 10000 : 650 });
+    if (cancel) {
+      const deadline = AbortSignal.timeout(5000);
+      while (!(await (await request('/api/recordings?deviceId=' + device.id)).json()).items.some(item => item.status === 'recording'))
+        await sleep(20, undefined, { signal: deadline });
+      assert.equal((await request('/api/runs/' + id + '/cancel', { method: 'POST' })).status, 202);
+    }
+    const run = await wait(id);
+    assert.equal(run.status, cancel ? 'cancelled' : 'failed');
+    assert.equal(run.result.screenRecording.status, 'completed');
+    assert.ok(run.result.screenRecording.sizeBytes > 0);
+  }
+  assert.equal(starts, 2);
 });
 
 test('agent recording starts once after the last verified checkpoint and never after failure', async t => {

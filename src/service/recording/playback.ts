@@ -50,7 +50,7 @@ export async function withPlayer(
       }
       const player = mode === 'video' || mode === 'live'
         ? createPlayback(opened.device, target.platform + ':' + deviceId, mode, signal, undefined, value.sameAuthor) : undefined;
-      await player?.prepare(false, value.fromStart);
+      if (!value.detectLoop) await player?.prepare(false, value.fromStart);
       check();
       await work(player);
     } finally {

@@ -44,6 +44,7 @@ function commonArgs(args: string[]) {
       detach: { type: 'boolean' },
       'timeout-ms': { type: 'string' },
       'record-seconds': { type: 'string' },
+      'record-start': { type: 'string' },
       ...recordingFlags,
       conversation: { type: 'string' },
       import: { type: 'string' },
@@ -196,6 +197,12 @@ async function main([command, ...args]: string[], locale: CliLocale) {
     : undefined;
   const values = single || observe ? { device: single?.device ?? observe?.device } : commonArgs(args);
   const screenRecording = recordingOptions(values['record-seconds'], values);
+  const policy = values['record-start'];
+  if (policy !== undefined) {
+    if (!screenRecording || (policy !== 'before_task' && policy !== 'on_target' &&
+        policy !== 'after_success' && policy !== 'immediate')) throw Error('INVALID_VIDEO_OPTIONS');
+    screenRecording.startPolicy = policy;
+  }
   if (screenRecording && command !== 'chat' && command !== 'agent') throw Error('INVALID_VIDEO_OPTIONS');
   const timeout = values['timeout-ms'];
   if (timeout !== undefined && (command !== 'chat' || !/^[1-9]\d{0,8}$/.test(timeout))) throw Error(messages.chatInvalidOptions);
@@ -204,7 +211,7 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   const mode = values.mode;
   const forbiddenEffects = values['forbid-effects']?.split(',').map(value => value.trim()) as Impact[] | undefined;
   if ((calls !== undefined || mode !== undefined || forbiddenEffects) && (command !== 'chat' ||
-      (calls !== undefined && (!/^[1-9]\d{0,3}$/.test(calls) || Number(calls) > 1000)) ||
+      (calls !== undefined && (!/^[1-9]\d{0,4}$/.test(calls) || Number(calls) > 10_000)) ||
       (mode !== undefined && mode !== 'observe' && mode !== 'read' && mode !== 'operate') ||
       (forbiddenEffects && (new Set(forbiddenEffects).size !== forbiddenEffects.length ||
         forbiddenEffects.some(effect => !impacts.includes(effect))))))
@@ -343,10 +350,10 @@ async function main([command, ...args]: string[], locale: CliLocale) {
   };
   let succeeded = run.status === 'succeeded';
   if (task) {
-    if (succeeded && run.result?.screenRecording && !recordingManagement(recordingCommand(String(values.message)))) {
+    if (run.result?.screenRecording && !recordingManagement(recordingCommand(String(values.message)))) {
       const final = await finishVideoTask(api, run.result.screenRecording, String(values.message), output);
-      json({ ...report, ...final });
-      process.exitCode = final.status === 'succeeded' ? 0 : 1;
+      json(succeeded ? { ...report, ...final } : { ...report, recordingResult: final });
+      process.exitCode = succeeded && final.status === 'succeeded' ? 0 : 1;
     } else if (succeeded && output) {
       json({ ...report, status: 'failed', reason: 'RECORDING_NOT_STARTED' });
       process.exitCode = 1;

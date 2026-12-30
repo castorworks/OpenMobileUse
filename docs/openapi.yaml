@@ -543,11 +543,17 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [deviceId, durationSeconds]
+              required: [deviceId]
+              anyOf:
+                - required: [durationSeconds]
+                - required: [mode]
+                  properties: {mode: {const: video}}
               properties:
                 deviceId: {type: string, format: uuid}
                 durationSeconds: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/durationSeconds'}
                 audio: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/audio'}
+                allowSilent: {type: boolean}
+                detectLoop: {type: boolean}
                 mode: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/mode'}
                 count: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/count'}
                 sameAuthor: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/sameAuthor'}
@@ -1435,6 +1441,7 @@ components:
             requestBytes: {type: integer, minimum: 1}
             queuePerDevice: {type: integer, minimum: 0}
             observationTtlMs: {type: integer, minimum: 1}
+            defaultMaxModelCalls: {type: integer, minimum: 1, maximum: 10000}
             maximumTimeoutMs: {type: integer, minimum: 1}
             defaultTimeoutMs: {type: integer, minimum: 1}
           additionalProperties: false
@@ -1961,12 +1968,20 @@ components:
           markdown: {type: string}
     ScreenRecordingOptions:
       type: object
-      description: Start a background recording once the requested task succeeds. Use result.screenRecording.id to query its current status.
-      required: [durationSeconds]
+      description: Task recording. Check result.screenRecording independently of task success, including on failure and cancellation.
+      anyOf:
+        - required: [durationSeconds]
+        - required: [mode]
+          properties: {mode: {const: video}}
       additionalProperties: false
       properties:
+        startPolicy:
+          enum: [before_task, on_target, after_success, immediate]
+          description: Timed before_task closes with the task. Video/live on_target verifies the player. Use immediate with a direct recording command. Omit for legacy behavior.
         durationSeconds: {type: integer, minimum: 1, maximum: 14400, description: Time limit for the entire recording including all videos or parts.}
         audio: {type: boolean, description: Require device audio. Defaults to true on Android and false on HarmonyOS and iPhone. Audio requires Android 11 or later.}
+        allowSilent: {type: boolean, description: Permit silent capture when device audio is unavailable.}
+        detectLoop: {type: boolean, description: Verify a full single video by matching the moving intro after a verified rewind.}
         mode:
           enum: [timed, video, live]
           default: timed
@@ -2006,6 +2021,9 @@ components:
         status: {enum: [starting, recording, reconnecting, processing, stopping, completed, failed]}
         durationSeconds: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/durationSeconds'}
         audio: {type: boolean}
+        allowSilent: {type: boolean}
+        detectLoop: {type: boolean}
+        audioFallback: {enum: [RECORDING_AUDIO_UNAVAILABLE]}
         mode: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/mode'}
         count: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/count'}
         sameAuthor: {$ref: '#/components/schemas/ScreenRecordingOptions/properties/sameAuthor'}
@@ -2049,9 +2067,8 @@ components:
         maxModelCalls:
           type: integer
           minimum: 1
-          maximum: 1000
-          default: 256
-          description: Maximum provider attempts across the chat and its automatic continuations, including intent, vision, review and retries.
+          maximum: 10000
+          description: Defaults to limits.defaultMaxModelCalls (256 unless configured). Maximum provider attempts across the chat and its automatic continuations, including intent, vision, review and retries.
         message:
           type: string
           minLength: 1
@@ -2529,6 +2546,7 @@ components:
           replans: {type: integer, minimum: 0, maximum: 3, description: Accepted changes to the task plan, including resumed attempts.}
           evidence: {type: array, items: {$ref: '#/components/schemas/SavedEvidence'}}
           confirmedStepCount: {type: integer, minimum: 0}
+          verifiedStepCount: {type: integer, minimum: 0, description: Verified steps before optional demonstration storage.}
           guideRef: {$ref: '#/components/schemas/GuideReceipt'}
           items:
             type: array

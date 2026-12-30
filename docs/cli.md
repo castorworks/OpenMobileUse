@@ -21,7 +21,7 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0, 1 or 2 (default). `--max-model-calls` limits all attempts across automatic continuations, including classification, planning, location, review and retries. It defaults to 256. Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
+Detached chat returns the accepted run ID. The service continues after the CLI or Desktop exits. Foreground chat waits for the final result. Use `--timeout-ms` for a per-run limit within the service maximum. `omu runs --json` lists recent runs and accepts `--cursor` for the next page. Set `--max-continuations` to 0, 1 or 2 (default). `--max-model-calls` limits all attempts across automatic continuations, including classification, planning, location, review and retries. Use 1–10000 to override the server default (`OMU_API_LIMITS.defaultMaxModelCalls`, normally 256). Query the first ID for `result.continuedBy`, wait for the final run or cancel the current one. The CLI checks the device and fetches the current revision for `--conversation`.
 
 Use `chat --mode observe` for the current screen and `--mode read` for navigation without editing or recognized writes. For text entry, use `--mode operate` and exclude external effects as needed with `--forbid-effects send,publish,submit,delete,order,pay,transfer`. These options only narrow permissions. Check the phone after `ACTION_NOT_VERIFIED` before considering another action.
 
@@ -30,6 +30,10 @@ For a foreground `chat`, check `status`, `reason` and `answer`. If `completion.c
 Monitoring samples device status once. The service persists Android and HarmonyOS screen policies. A device override takes precedence until reset to `inherit`. Omit the device only to set a global default with all-device access. Keeping a display awake does not unlock the device.
 
 ## Screen recording (MP4)
+
+For one video, omit the duration. Use `--record-mode video --allow-silent` or `{"mode":"video","detectLoop":true,"audio":true,"allowSilent":true}`. A 1800-second safety limit applies. Request audio only with permission. A silent fallback reports `audio=false` and `audioFallback`. For a hidden Channels timeline, pause mid-video to expose the thumb before “录制当前视频”. After starting capture, the service checks two views, rewinds and compares moving frames to find the returning intro. On verification failure, check `parts` and fetch the available source with `?part=1`. Report it as unverified. Navigation can fail before the recording starts.
+
+Use `--record-seconds 60 --record-start before_task --no-audio` to preserve a timed MP4 even on task failure. Check the recording and task statuses separately. Use `on_target` for chat navigation to a video or live player, `after_success` for background capture after success, or `immediate` for a direct recording command.
 
 Record only authorized content. Keep the intended player in front, the display awake and its orientation fixed. Notifications and overlays are visible in the recording. Check a short sample for protected video or silent audio.
 
@@ -47,7 +51,7 @@ omu task --device <uuid> --message "打开微信视频号，静音录制第一�
 
 `task` submits a `chat` run, waits for recording and processing, then downloads the file to the CLI host. The token also needs `conversations:write`. Omit `--output` to use `~/Videos/OpenMobileUse/` on Windows or `~/Movies/OpenMobileUse/` on macOS. The local Android route verifies the WeChat screen, the Channels entry in Discover and the Recommended tab. It stops if it cannot verify the route or playback. Check `files[].output` for the saved path and `screenRecording.parts[].crop` for output dimensions and the retained time range.
 
-Automatic cropping requires FFmpeg with `libx264` on the **service host**. Add it to that process’s `PATH` or set `OMU_FFMPEG_PATH` to its absolute executable path before starting the service. For a desktop-managed service, [reload the build](desktop.md#reload-the-local-service-from-source) from the repository root with `npm --prefix desktop start -- --reload-build` when idle. The workbench reconnects automatically. When specifying options explicitly, use `--auto-crop` only with `--record-mode video`.
+Windows x64 and macOS x64/arm64 builds include FFmpeg and FFprobe. Explicit configuration takes precedence over the bundle, then PATH. For a desktop-managed service, [reload the build](desktop.md#reload-the-local-service-from-source) from the repository root with `npm --prefix desktop start -- --reload-build` when idle. The workbench reconnects automatically. When specifying options explicitly, use `--auto-crop` only with `--record-mode video`.
 
 ### Record a specific search result
 
@@ -84,7 +88,7 @@ omu video download --id <recordingId> --part 1 --output clip-001.mp4 --json
 
 Stop only when needed. Omit `--part` for a completed single file. For multiple files, download each published `parts[].index` starting at 1, even during recording or after a failure. Check `stopReason`, `completedVideos`, `reconnects` and any failure `reason`. If the service cannot verify an end before the limit in video or live mode, it reports `RECORDING_END_UNVERIFIED`. A restart interrupts capture and removes unfinished files.
 
-The CLI requests device audio by default. This needs Android 11+ and silences phone playback. Use `--no-audio` for older Android devices, HarmonyOS and iPhone. HarmonyOS prefers HOScrcpy video and can fall back to HDC screenshots. iPhone requires a macOS host with WebDriverAgent. Both image streams require FFmpeg with `libx264` in the service's `PATH` or an absolute executable path in `OMU_FFMPEG_PATH`.
+The CLI requests device audio by default. This needs Android 11+ and silences phone playback. Use `--no-audio` for older Android devices, HarmonyOS and iPhone. HarmonyOS prefers HOScrcpy video and can fall back to HDC screenshots. iPhone requires a macOS host with WebDriverAgent. Both image streams require FFmpeg with `libx264` (bundled by default).
 
 The token needs `devices:read`, `runs:read`, `runs:submit` and `artifacts:read` for the device. Only the owner and administrators can access recordings. Download to new private MP4 files before `expiresAt`. Retention follows `screenshotRetentionMs` (24 hours by default).
 

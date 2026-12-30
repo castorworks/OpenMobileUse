@@ -21,7 +21,7 @@ omu runs --id <runId> --cancel --json
 omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>" --json
 ```
 
-`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 2。`--max-model-calls` 限制整条请求链的调用次数，含分类、决策、定位、验收和重试，默认 256。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
+`--detach` 在服务受理后返回运行 `id`，关闭 CLI 或 Desktop 不会中止任务。普通对话默认等待结果。`--timeout-ms` 设置每轮时限，不能超过服务端上限。`omu runs --json` 查看近期记录，传入 `--cursor` 翻页。`--max-continuations` 可设为 0、1、2，默认 2。`--max-model-calls` 限制整条请求链的调用次数，含分类、决策、定位、验收和重试。可传 1 至 10000 覆盖服务的 `OMU_API_LIMITS.defaultMaxModelCalls`，未配置时默认 256。服务只在安全超时后续跑。用初始 ID 查询可查看 `result.continuedBy`，`--wait` 跟到最后一轮，`--cancel` 取消当前一轮。已有对话可通过 `--conversation` 追加请求，CLI 会读取最新版本并校验设备。
 
 `chat --mode observe` 只观察当前页面。`--mode read` 允许导航，禁止编辑和可识别的写入。需要输入文字时可用 `--mode operate`，并用 `--forbid-effects send,publish,submit,delete,order,pay,transfer` 禁止相应操作。可按需选择其中几项。限制不会增加授权。收到 `ACTION_NOT_VERIFIED` 时应核对手机，避免重复执行。
 
@@ -30,6 +30,10 @@ omu chat --device <uuid> --conversation <conversationId> --message "<follow-up>"
 `devices --monitor` 读取一次设备状态。亮屏设置保存在服务端，支持 Android 和鸿蒙。单机 `on` 或 `off` 优先于全局，`inherit` 恢复跟随。仅设置全局时省略设备 ID，需具备全部设备权限。已熄屏的设备不会被自动解锁。
 
 ## 屏幕录像（MP4）
+
+录制单条视频可省略时长。用 `--record-mode video --allow-silent`，或传入 `{"mode":"video","detectLoop":true,"audio":true,"allowSilent":true}`。服务保留 1800 秒安全上限。仅在明确授权时请求声音。降级后 `audio=false` 并返回 `audioFallback`。微信视频号隐藏进度条时，可在目标视频播放中段暂停，露出滑块，发送“录制当前视频”。服务在录制后复核滑块并回到开头，比较连续画面判断片头重现。若核验失败，检查 `parts` 并用 `?part=1` 取回已有原片，不能据此宣称完整。录制前的导航失败没有该视频的录像。
+
+用 `--record-seconds 60 --record-start before_task --no-audio` 录制任务全过程，失败也会封装已有视频。分别检查任务和录屏状态。视频或直播的导航对话可选 `on_target`，成功后后台录制用 `after_success`，直接录屏命令用 `immediate`。
 
 只录制已获授权的内容。请保持亮屏、方向不变，并将目标播放器留在前台。录像会包含通知和浮层。先试录一小段，检查是否有黑屏或静音。
 
@@ -47,7 +51,7 @@ omu task --device <uuid> --message "打开微信视频号，静音录制第一�
 
 `task` 提交一次 `chat` 运行，等待录制和处理完成，再把成片下载到运行 CLI 的电脑。令牌还需 `conversations:write` 权限。省略 `--output` 时，Windows 默认保存到 `~/Videos/OpenMobileUse/`，macOS 默认保存到 `~/Movies/OpenMobileUse/`。Android 本地导航会核验微信页面、「发现」里的「视频号」入口和「推荐」标签。无法确认导航或播放状态时会停止。可从 `files[].output` 查看保存路径，从 `screenRecording.parts[].crop` 查看成片尺寸和保留的时间范围。
 
-自动裁剪需要**服务宿主**安装带 `libx264` 的 FFmpeg。启动服务前，请将可执行文件放入服务的 `PATH`，或把 `OMU_FFMPEG_PATH` 设为其绝对路径。工作台托管的本机服务空闲时，可在仓库根目录运行 `npm --prefix desktop start -- --reload-build` [重载构建](desktop.md#从源码重载本机服务)，工作台会自动重连。显式传入参数时，只有 `--record-mode video` 可配合 `--auto-crop` 使用。
+Windows x64 和 macOS x64/arm64 构建内置 FFmpeg 与 FFprobe。启动时优先使用显式配置，再尝试内置程序和系统 PATH。工作台托管的本机服务空闲时，可在仓库根目录运行 `npm --prefix desktop start -- --reload-build` [重载构建](desktop.md#从源码重载本机服务)，工作台会自动重连。显式传入参数时，只有 `--record-mode video` 可配合 `--auto-crop` 使用。
 
 ### 搜索后录制指定视频
 
@@ -84,7 +88,7 @@ omu video download --id <recordingId> --part 1 --output clip-001.mp4 --json
 
 仅在需要提前停止时使用 `stop`。已完成的单个文件可省略 `--part`。多个文件按 `parts[].index` 从 1 开始逐个下载。已保存的分段在录制中或失败后仍可下载。请核对 `stopReason`、`completedVideos`、`reconnects` 和失败原因 `reason`。视频或直播模式到时仍未核实结束会报告 `RECORDING_END_UNVERIFIED`。服务重启会中断录制，清理未完成的文件。
 
-CLI 默认要求设备内部声音，需要 Android 11 及以上，录制期间暂停手机外放。较旧的 Android、鸿蒙和 iPhone 请加 `--no-audio`。鸿蒙优先使用 HOScrcpy 视频，不可用时可回退至 HDC 截图。iPhone 需在 macOS 宿主上使用 WebDriverAgent。两种图像流都需要带 `libx264` 的 FFmpeg，请放入服务的 `PATH` 或设置 `OMU_FFMPEG_PATH` 为可执行文件的绝对路径。
+CLI 默认要求设备内部声音，需要 Android 11 及以上，录制期间暂停手机外放。较旧的 Android、鸿蒙和 iPhone 请加 `--no-audio`。鸿蒙优先使用 HOScrcpy 视频，不可用时可回退至 HDC 截图。iPhone 需在 macOS 宿主上使用 WebDriverAgent。两种图像流都需要带 `libx264` 的 FFmpeg，默认使用内置版本。
 
 令牌须有目标设备的 `devices:read`、`runs:read`、`runs:submit` 和 `artifacts:read` 权限。仅本人和管理员可访问录像。请在 `expiresAt` 之前下载到新的私密 MP4 文件。服务按 `screenshotRetentionMs` 保留录像，默认 24 小时。
 

@@ -169,7 +169,7 @@ export class RunSubmission {
       if (command?.action === 'assess' && constraints?.mode && constraints.mode !== 'operate')
         throw new ServiceError(422, 'ACTION_NOT_AUTHORIZED');
       if (input.maxModelCalls !== undefined && (typeof input.maxModelCalls !== 'number' ||
-          !Number.isSafeInteger(input.maxModelCalls) || input.maxModelCalls < 1 || input.maxModelCalls > 1000))
+          !Number.isSafeInteger(input.maxModelCalls) || input.maxModelCalls < 1 || input.maxModelCalls > 10_000))
         throw new ServiceError(422, 'INVALID_MODEL_CALL_LIMIT');
       if (input.maxContinuations !== undefined &&
           (typeof input.maxContinuations !== 'number' || ![0, 1, 2].includes(input.maxContinuations)))
@@ -221,6 +221,9 @@ export class RunSubmission {
     const checksum = digest(request);
     const replay = this.existingRequest(principal, idempotencyKey, checksum);
     if (replay) return replay;
+    // Freeze the service default after hashing so retries keep their original identity.
+    if (request.kind === 'chat' && request.input.maxModelCalls === undefined)
+      request = { ...request, input: { ...request.input, maxModelCalls: limits.defaultMaxModelCalls } };
     let command = request.kind === 'chat' && typeof request.input.message === 'string'
       ? recordingCommand(request.input.message) : undefined;
     // Explicit API settings already specify the caller's recording contract.
@@ -241,6 +244,15 @@ export class RunSubmission {
     if (input.screenRecording !== undefined) {
       if (request.kind !== 'agent' && request.kind !== 'chat') throw new ServiceError(422, 'INVALID_RECORDING_OPTIONS');
       const settings = recordingSettings(request.input.screenRecording!, device.platform);
+      const policy = request.input.screenRecording!.startPolicy;
+      if (policy !== undefined) {
+        const direct = directRecording(command);
+        if (!['before_task', 'on_target', 'after_success', 'immediate'].includes(policy) ||
+            (policy === 'immediate') !== direct ||
+            (policy === 'before_task' && settings.mode !== 'timed') ||
+            (policy === 'on_target' && (kind !== 'chat' || settings.mode === 'timed')))
+          throw new ServiceError(422, 'INVALID_RECORDING_OPTIONS');
+      }
       if (request.kind === 'chat' && request.input.constraints?.mode === 'observe' &&
           (settings.fromStart || (settings.count ?? 1) > 1 || (command?.action === 'start' && command.route)))
         throw new ServiceError(422, 'ACTION_NOT_AUTHORIZED');
@@ -274,6 +286,14 @@ export class RunSubmission {
         row.cleanupError || !row.result) return;
     const receipt = JSON.parse(row.result);
     const remainingCalls = Number(request.input.maxModelCalls ?? 256) - receipt.modelCalls;
+    let screenRecording = request.input.screenRecording;
+    if (screenRecording?.startPolicy === 'before_task') {
+      const video = receipt.screenRecording;
+      if (video?.status !== 'completed' || !video.durationMs || video.stopReason === 'duration') return;
+      const seconds = (screenRecording.durationSeconds ?? 0) - Math.ceil(video.durationMs / 1000);
+      if (seconds < 1) return;
+      screenRecording = { ...screenRecording, durationSeconds: seconds };
+    }
     if (!Number.isSafeInteger(remainingCalls) || remainingCalls <= 0) return;
     const { id: conversationId, turn } = job.conversation;
     if (!receipt.autoContinuable || receipt.replyRequested !== false || receipt.turn !== turn ||
@@ -290,7 +310,7 @@ export class RunSubmission {
         deviceId: row.deviceId, kind: 'chat', preview: request.preview, timeoutMs: request.timeoutMs, onBusy: 'reject',
         input: { message: /\p{Script=Han}/u.test(state.request) ? '继续' : 'Continue', conversationId, conversationETag,
           modelProfile: job.modelProfile, useImages: request.input.useImages, record: request.input.record,
-          screenRecording: request.input.screenRecording,
+          screenRecording,
           constraints: chatConstraints(request.input.constraints, state.constraints),
           maxModelCalls: remainingCalls, maxContinuations: remaining - 1 },
       };

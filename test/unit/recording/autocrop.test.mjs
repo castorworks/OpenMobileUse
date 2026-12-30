@@ -6,7 +6,15 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { FilePathSource, Input, MP4 } from 'mediabunny';
-import { autoCropRecording } from '../../../dist/service/recording/autocrop.js';
+import { autoCropRecording, repeatedIntro } from '../../../dist/service/recording/autocrop.js';
+
+test('a moving intro must repeat in sequence, not just show a static title', () => {
+  const intro = Buffer.concat(Array.from({ length: 32 }, (_, i) => Buffer.alloc(1024, i * 7)));
+  const still = Buffer.alloc(intro.length, 30);
+  assert.equal(repeatedIntro(still, still, 12000, 0), undefined);
+  assert.equal(repeatedIntro(intro, Buffer.from(intro).reverse(), 12000, 0), undefined);
+  assert.deepEqual(repeatedIntro(intro, intro, 12000, 0), { startMs: 0, endMs: 12000 });
+});
 
 const ffmpeg = process.env.OMU_FFMPEG_PATH;
 const exec = promisify(execFile);

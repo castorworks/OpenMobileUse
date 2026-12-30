@@ -6,14 +6,19 @@ const integer = (n: number, min: number, max: number) => Number.isInteger(n) && 
 
 // Apply defaults consistently before submitting a task or opening a recorder.
 // Copy only option fields. HTTP requests also contain the device identifier.
-export function recordingSettings(options: RecordingOptions, platform: Platform): RecordingOptions {
+export function recordingSettings(options: RecordingOptions, platform: Platform): RecordingOptions & { durationSeconds: number } {
   const invalid = () => new ServiceError(422, 'INVALID_RECORDING_OPTIONS');
-  if (!options || !integer(options.durationSeconds, 1, 14400)) throw invalid();
-  const { durationSeconds, mode = 'timed', audio = platform === 'android', count, fromStart, sameAuthor, autoCrop,
+  if (!options) throw invalid();
+  const { mode = 'timed', durationSeconds = mode === 'video' ? 1800 : 0, audio = platform === 'android', count, fromStart, sameAuthor, autoCrop,
     reconnectAttempts, segmentSeconds } = options;
+  const { allowSilent, detectLoop } = options;
+  if (!integer(durationSeconds, 1, 14400) || (allowSilent !== undefined && typeof allowSilent !== 'boolean') ||
+      (detectLoop !== undefined && typeof detectLoop !== 'boolean') ||
+      (detectLoop && (mode !== 'video' || (count ?? 1) !== 1 || fromStart === false))) throw invalid();
   if (typeof audio !== 'boolean' || !['timed', 'video', 'live'].includes(mode)) throw invalid();
-  if (audio && platform !== 'android') throw new ServiceError(422, 'RECORDING_AUDIO_UNAVAILABLE');
-  const value = { durationSeconds, audio, mode };
+  if (audio && platform !== 'android' && !allowSilent) throw new ServiceError(422, 'RECORDING_AUDIO_UNAVAILABLE');
+  const value = { durationSeconds, audio: audio && platform === 'android', mode,
+    ...(allowSilent && { allowSilent }), ...(detectLoop && { detectLoop }) };
   if (mode === 'video') {
     if (segmentSeconds !== undefined || reconnectAttempts !== undefined ||
         (autoCrop !== undefined && typeof autoCrop !== 'boolean') ||

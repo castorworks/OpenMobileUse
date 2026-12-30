@@ -10,6 +10,9 @@ export async function copyIconLensRuntime(project, destination) {
 }
 
 export async function copyServiceRuntime(project, destination) {
+  const ffmpeg = join('runtime', 'ffmpeg', process.platform + '-' + process.arch);
+  if (existsSync(join(project, ffmpeg, 'version')))
+    await cp(join(project, ffmpeg), join(destination, ffmpeg), { recursive: true });
   const dist = join(project, 'dist');
   // Older builds may have left exported files alongside the runtime.
   await cp(dist, join(destination, 'dist'), {

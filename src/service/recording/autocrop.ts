@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process';
 import { chmod, constants, copyFile, link, mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { ffmpeg } from '../devices/recording-encoder.js';
 
-type Options = { seekMs?: number; durationMs: number; audio: boolean; finder?: boolean; loop?: boolean };
+type Options = { seekMs?: number; durationMs: number; audio: boolean; finder?: boolean; loop?: boolean;
+  interval?: { startMs: number; endMs: number } };
 type Bounds = { width: number; height: number; top: number; rail?: number };
 type Sample = { time: number; pixels: Buffer; change: number; progress?: number };
 
@@ -107,6 +109,75 @@ function distance(a: Buffer, b: Buffer) {
   let n = 0;
   for (let i = 0; i < a.length; i++) n += Math.abs(a[i] - b[i]);
   return n / a.length;
+}
+
+// Compare consecutive samples across a replay, excluding the clock and the
+// toolbar. A single matching slide, a pause or a spinner is not an ending.
+const rate = 8;
+const frameBytes = 32 * 32;
+export function repeatedIntro(head: Buffer, tail: Buffer, tailMs: number, seekMs: number) {
+  const frame = (buf: Buffer, i: number) => buf.subarray(i * frameBytes, (i + 1) * frameBytes);
+  const first = Math.max(0, Math.floor(seekMs * rate / 1000) - 8);
+  const last = Math.min(first + 26, Math.floor(head.length / frameBytes) - 24);
+  let best: { startMs: number; endMs: number; score: number } | undefined;
+  for (let i = first; i <= last; i++) {
+    for (let j = Math.max(0, i + 4 * rate - Math.round(tailMs * rate / 1000)); j + 24 <= tail.length / frameBytes; j++) {
+      const start = frame(head, i);
+      if (distance(start, frame(tail, j)) > 6) continue;
+      let matches = 0, changes = 0, error = 0;
+      for (let k = 0; k < 24; k++) {
+        const f = frame(head, i + k);
+        const diff = distance(f, frame(tail, j + k));
+        if (diff < 6) matches++;
+        if (distance(start, f) > 6) changes++;
+        error += Math.min(12, diff);
+      }
+      if (matches < 18 || changes < 5) continue;
+      const score = matches - error / 24 - (i - first) * .32;
+      if (!best || score > best.score) best = { startMs: i * 125, endMs: tailMs + j * 125, score };
+    }
+  }
+  if (!best) return;
+  // Recover the earliest adjacent matched frame before the strongest match.
+  while (best.startMs >= 125 && best.startMs > first * 125 && best.endMs >= tailMs + 125 &&
+    distance(frame(head, best.startMs / 125 - 1), frame(tail, (best.endMs - tailMs) / 125 - 1)) <= 6) {
+    best.startMs -= 125;
+    best.endMs -= 125;
+  }
+  return { startMs: best.startMs, endMs: best.endMs };
+}
+
+export async function waitForReplay(source: string, began: number, signal: AbortSignal, check: () => Promise<void>) {
+  const seekMs = performance.now() - began;
+  const run = runner(signal);
+  const read = async (offset: number, seconds: number) => {
+    const { stdout } = await run(['-loglevel', 'error', '-ss', String(offset), '-i', resolve(source),
+      '-an', '-t', String(seconds), '-vf', 'fps=8,crop=iw*0.88:ih*0.56:iw*0.06:ih*0.14,scale=32:32,format=gray',
+      '-frames:v', String(seconds * rate), '-f', 'rawvideo', 'pipe:1']);
+    return stdout;
+  };
+  let head: Buffer | undefined, offset = 0, failures = 0;
+  while (true) {
+    await sleep(2800, undefined, { signal });
+    await check();
+    try {
+      if (!head) {
+        const seconds = Math.ceil(seekMs / 1000) + 7;
+        const bytes = await read(0, seconds);
+        if (bytes.length < (seconds - 1) * rate * frameBytes) continue;
+        head = bytes;
+      }
+      const bytes = await read(offset, 18);
+      const match = repeatedIntro(head, bytes, offset * 1000, seekMs);
+      if (match) return match;
+      offset += Math.max(0, Math.floor(bytes.length / frameBytes / rate) - 6);
+      failures = 0;
+    } catch (error) {
+      signal.throwIfAborted();
+      // The last fMP4 fragment can be in the middle of a write.
+      if (++failures >= 5) throw error;
+    }
+  }
 }
 
 // Compare the start and end on the device timeline, not a nominal frame
@@ -213,11 +284,28 @@ export async function autoCropRecording(source: string, output: string, signal: 
   if (Math.abs(duration - options.durationMs) > 1000 ||
       (seekMs !== undefined && (!Number.isFinite(seekMs) || seekMs < 0 || seekMs >= duration))) throw invalid();
   const at = Math.min((seekMs ?? 0) + 600, duration * .6);
-  const { stdout } = await run(['-loglevel', 'error', '-ss', seconds(at), '-t', '18', '-i', resolve(source),
-    '-an', '-map', '0:v:0', '-vf', 'fps=2,scale=128:ih,format=gray', '-frames:v', '20', '-f', 'rawvideo', 'pipe:1']);
-  const area = bounds(stdout, width, height, finder);
+  const area = options.interval ? { width, height, top: 0 } : bounds((await run([
+    '-loglevel', 'error', '-ss', seconds(at), '-t', '18', '-i', resolve(source),
+    '-an', '-map', '0:v:0', '-vf', 'fps=2,scale=128:ih,format=gray', '-frames:v', '20', '-f', 'rawvideo', 'pipe:1']
+  )).stdout, width, height, finder);
   let startMs = 0, endMs = duration;
-  if (seekMs !== undefined || finder) {
+  if (options.interval) {
+    ({ startMs, endMs } = options.interval);
+    if (!(startMs >= 0 && endMs <= duration && endMs - startMs >= 1000)) throw invalid();
+    // The 8 Hz match is a time window, not a frame boundary. Recheck both
+    // cuts on the original PTS so the first repeated frame isn't exported.
+    const cut = async (time: number) => {
+      const frames = await sample(run, source, area, Math.max(0, time - 1400), 2200);
+      return frames.filter(f => f.change > 16 && Math.abs(f.time - time) < 850)
+        .sort((a, b) => b.change - a.change)[0];
+    };
+    const a = await cut(startMs), b = await cut(endMs);
+    if (a && b && Math.abs((a.time - startMs) - (b.time - endMs)) < 400 &&
+        distance(a.pixels, b.pixels) < 16) {
+      startMs = Math.floor(a.time);
+      endMs = Math.floor(b.time);
+    }
+  } else if (seekMs !== undefined || finder) {
     const head = await sample(run, source, area, Math.max(0, (seekMs ?? 0) - (options.loop ? 15000 : 2200)), options.loop ? 18000 : 5500);
     const tail = await sample(run, source, area, Math.max(0, duration - 15000), 15000);
     ({ startMs, endMs } = boundary(head, tail, duration, seekMs, options.loop));

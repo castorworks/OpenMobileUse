@@ -120,8 +120,11 @@ test('video CLI and task flags preserve recording IDs, options, streaming and ex
   await assert.rejects(cli('chat', '--device', deviceId, '--message', 'verify', '--no-audio'), { code: 2 });
   await assert.rejects(cli('video', 'start', '--device', deviceId, '--duration-seconds', '14401'), { code: 2 });
   await assert.rejects(cli('video', 'stop', '--id', id, '--no-audio'), { code: 2 });
-  await assert.rejects(cli('agent', '--device', deviceId, '--task', 'player.check', '--record-mode', 'video'), { code: 2 });
+  await assert.rejects(cli('agent', '--device', deviceId, '--task', 'player.check', '--record-mode', 'timed'), { code: 2 });
   assert.equal(requests.length, count);
+  await cli('video', 'start', '--device', deviceId, '--record-mode', 'video', '--allow-silent');
+  assert.deepEqual(requests.at(-1).body, { deviceId, mode: 'video', durationSeconds: 1800,
+    audio: true, allowSilent: true, detectLoop: true });
 });
 
 test('recording CLI checks allowed combinations and numeric bounds before opening a file or contacting the host', async () => {

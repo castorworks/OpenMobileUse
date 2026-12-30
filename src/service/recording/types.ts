@@ -9,8 +9,11 @@ export type RecordingPacket = {
 };
 
 export type RecordingOptions = {
-  durationSeconds: number;
+  startPolicy?: 'before_task' | 'on_target' | 'after_success' | 'immediate';
+  durationSeconds?: number;
   audio?: boolean;
+  allowSilent?: boolean;
+  detectLoop?: boolean;
   mode?: 'timed' | 'video' | 'live';
   count?: number;
   sameAuthor?: boolean;
@@ -29,6 +32,8 @@ export type RecordingPart = {
 };
 
 export type ScreenRecording = RecordingOptions & {
+  durationSeconds: number;
+  audioFallback?: 'RECORDING_AUDIO_UNAVAILABLE';
   id: string;
   deviceId: string;
   status: 'starting' | 'recording' | 'reconnecting' | 'processing' | 'stopping' | 'completed' | 'failed';

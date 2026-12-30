@@ -53,12 +53,13 @@ export class RecordingStore {
     const value = parse(row);
     const saved = { ...value, mode: value.mode ?? 'timed' };
     if (value.deviceId !== deviceId || Object.entries(options).some(([key, item]) =>
-      saved[key as keyof RecordingOptions] !== item)) throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT');
+      (key === 'audio' && value.audioFallback ? true : saved[key as keyof RecordingOptions]) !== item))
+      throw new ServiceError(409, 'IDEMPOTENCY_CONFLICT');
     if (value.expiresAt && value.expiresAt <= clock()) throw new ServiceError(410, 'RECORDING_EXPIRED');
     return value;
   }
 
-  create(deviceId: string, owner: string, key: string, options: RecordingOptions): ScreenRecording {
+  create(deviceId: string, owner: string, key: string, options: RecordingOptions & { durationSeconds: number }): ScreenRecording {
     const value: ScreenRecording = {
       ...options, id: randomUUID(), deviceId, status: 'starting', audio: options.audio ?? true, createdAt: clock(),
       ...(options.mode === 'video' || options.segmentSeconds ? { parts: [] } : {}),

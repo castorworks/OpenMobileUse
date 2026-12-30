@@ -1,6 +1,6 @@
 import type { Target } from '../../devices/types.js';
 import { rm } from 'node:fs/promises';
-import { autoCropRecording } from './autocrop.js';
+import { autoCropRecording, waitForReplay } from './autocrop.js';
 import type { ServiceDrivers } from '../devices/drivers.js';
 import { writeRecording } from './mp4.js';
 import { monitorPlayback, type Player } from './playback.js';
@@ -44,6 +44,8 @@ export async function captureItem(
   });
   let monitor: Promise<void> | undefined;
   let verified = false;
+  let interval: { startMs: number; endMs: number } | undefined;
+  let incomplete: unknown;
   let began = 0;
   const ready = () => {
     began = performance.now();
@@ -51,11 +53,30 @@ export async function captureItem(
     if (!player) return started();
     // Seek/replay after the encoder is ready, so the start of the video is
     // not lost to ADB setup. Never seek again at a live segment boundary.
-    monitor = monitorPlayback(player, value, signal, started, () => {
+    const done = () => {
       verified = true;
       cancel.abort(itemEnd);
-    }).catch(error => {
-      if (!signal.aborted) cancel.abort(error);
+    };
+    const follow = async () => {
+      if (value.detectLoop) {
+        started();
+        const check = await player.restartPaused();
+        if (check) {
+          interval = await waitForReplay(path(), began, signal, check);
+          done();
+          return;
+        }
+        await player.prepare(false, value.fromStart);
+      }
+      await monitorPlayback(player, value, signal, value.detectLoop ? () => {} : started, done);
+    };
+    monitor = follow().catch(error => {
+      if (signal.aborted) return;
+      if (value.detectLoop && error instanceof Error &&
+          /^(RECORDING_(VIDEO|LOOP|CROP|FFMPEG|PLAYBACK|START|CONTROL|CONTENT_CHANGED|PAGE_CHANGED)|STALE_OBSERVATION|VISUAL_TARGET_UNCLEAR)/.test(error.message)) {
+        incomplete = error;
+        cancel.abort(gracefulStop);
+      } else cancel.abort(error);
     });
   };
   try {
@@ -65,7 +86,7 @@ export async function captureItem(
     } else {
       const { durationMs } = await writeRecording(path(), input, value.audio, ready);
       if (!value.parts) return { verified, duration: durationMs };
-      if (value.autoCrop && player && verified) {
+      if ((value.autoCrop || interval) && player && verified) {
         const source = path();
         const seek = player.seekAt();
         if ((value.parts.length + 1) === value.count) value.stopReason = 'videoEnded';
@@ -73,7 +94,7 @@ export async function captureItem(
         store.save(value);
         try {
           const { durationMs: croppedDuration, ...crop } = await autoCropRecording(source, source + '.crop', parent,
-            { durationMs, audio: value.audio, finder: player.finder(), loop: player.capturingLoop(),
+            { durationMs, audio: value.audio, interval, finder: player.finder(), loop: player.capturingLoop(),
               seekMs: seek === undefined ? undefined : Math.max(0, seek - began) });
           parent.throwIfAborted();
           await store.publish(value, croppedDuration, verify, crop);
@@ -87,6 +108,7 @@ export async function captureItem(
           await rm(source + '.crop', { force: true }).catch(() => {});
         }
       } else await publish(durationMs);
+      if (incomplete) throw incomplete;
     }
     return { verified, duration: undefined };
   } catch (error) {

@@ -269,6 +269,37 @@ for (const platform of ['harmony', 'ios']) {
   });
 }
 
+test('silent fallback is explicit and repeated submissions return the same recording', async t => {
+  const { api, deviceId, drivers } = await setup(t);
+  const calls = [];
+  drivers.recordScreen = async function* (_, signal, audio) {
+    calls.push(audio);
+    if (audio) throw Error('RECORDING_AUDIO_UNAVAILABLE');
+    yield* recordingPackets(false);
+    await sleep(15000, undefined, { signal });
+  };
+  const input = { deviceId, audio: true, durationSeconds: 1, allowSilent: true };
+  const key = { idempotencyKey: randomUUID() };
+  const first = await api.startRecording(input, key);
+  const item = await until(api, first.id, 'completed');
+  assert.equal(item.audioFallback, 'RECORDING_AUDIO_UNAVAILABLE');
+  assert.equal(item.audio, false);
+  assert.equal((await api.startRecording(input, key)).id, first.id);
+  assert.deepEqual(calls, [true, false]);
+});
+
+test('no duration video preserves the raw part when the player cannot be verified', async t => {
+  const { api, deviceId, drivers } = await setup(t);
+  player(drivers, () => []);
+  const { id } = await api.startRecording({ deviceId, mode: 'video', audio: false, detectLoop: true });
+  const item = await until(api, id, 'failed');
+  assert.equal(item.reason, 'RECORDING_VIDEO_UNVERIFIED');
+  assert.equal(item.completedVideos, 0);
+  assert.equal(item.parts.length, 1);
+  const file = await api.downloadRecording(id, { part: 1 });
+  assert.equal((await file.arrayBuffer()).byteLength, item.parts[0].sizeBytes);
+});
+
 test('timed screen recording starts once, finalizes an MP4 and survives API restart', async t => {
   const { api, deviceId, calls, restart } = await setup(t);
   const input = { deviceId, durationSeconds: 1 };

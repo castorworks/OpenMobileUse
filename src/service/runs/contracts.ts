@@ -46,7 +46,7 @@ export interface RunServiceOptions {
   authorizeRecording?(principal: ServicePrincipal, deviceId: string): void;
   limits?: Partial<{
     requestBytes: number; queuePerDevice: number; observationTtlMs: number;
-    maximumTimeoutMs: number; defaultTimeoutMs: number;
+    maximumTimeoutMs: number; defaultTimeoutMs: number; defaultMaxModelCalls: number;
     runRetentionMs: number; eventRetentionMs: number; screenshotRetentionMs: number; runHistoryLimit: number;
   }>;
 }

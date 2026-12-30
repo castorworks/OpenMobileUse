@@ -10,11 +10,12 @@ import type { RunSessions } from '../runs/sessions.js';
 import { captureItem, gracefulStop } from './capture.js';
 import { ffmpeg } from '../devices/recording-encoder.js';
 import { recordingSettings } from './options.js';
-import { requiresSession, withPlayer } from './playback.js';
+import { requiresSession, withPlayer, type Player } from './playback.js';
 import type { RecordingStore } from './store.js';
 import type { RecordingOptions, ScreenRecording } from './types.js';
 
 type Session = {
+  taskSession: boolean;
   route?: 'wechatChannels';
   value: ScreenRecording;
   owner: string;
@@ -57,9 +58,10 @@ export class ScreenRecordings {
     this.authorize(principal, deviceId);
     const target = this.devices.transport(deviceId);
     const settings = recordingSettings(options, target.platform);
-    const prior = this.store.prior(principal.subject, key, deviceId, settings);
+    const prior = this.store.prior(principal.subject, key, deviceId, options.audio && !settings.audio
+      ? { ...settings, audio: true } : settings);
     if (prior) return { value: prior, created: false };
-    if (settings.autoCrop) {
+    if (settings.autoCrop && !settings.detectLoop) {
       try { ffmpeg(); } catch { throw new ServiceError(422, 'RECORDING_FFMPEG_UNAVAILABLE'); }
     }
     if (!this.drivers.recordScreen) throw new ServiceError(422, 'RECORDING_UNSUPPORTED');
@@ -67,10 +69,12 @@ export class ScreenRecordings {
     if (this.sessions.has(deviceId)) throw new ServiceError(409, 'RECORDING_BUSY');
     this.available(deviceId, runId);
     const value = this.store.create(deviceId, principal.subject, key, settings);
+    if (options.audio && !settings.audio) value.audioFallback = 'RECORDING_AUDIO_UNAVAILABLE';
     let resolve!: () => void;
     const ready = new Promise<void>(done => { resolve = done; });
+    const taskSession = !!runId && options.startPolicy === 'before_task' && settings.mode === 'timed';
     const session: Session = {
-      value, route, owner: principal.subject, exclusive: requiresSession(value, target),
+      value, route, taskSession, owner: principal.subject, exclusive: !taskSession && requiresSession(value, target),
       cancel: new AbortController(), ready, done: Promise.resolve(),
     };
     this.sessions.set(deviceId, session);
@@ -88,10 +92,13 @@ export class ScreenRecordings {
     const { value } = this.start(principal, deviceId, options, 'run:' + runId, runId, route);
     const session = this.sessions.get(deviceId);
     if (session?.value.id === value.id) {
-      signal.addEventListener('abort', () => session.cancel.abort(Error('RECORDING_CANCELLED')), { once: true });
+      signal.addEventListener('abort', () => {
+        if (session.taskSession) this.finish(session, 'manual');
+        else session.cancel.abort(Error('RECORDING_CANCELLED'));
+      }, { once: true });
       await session.ready;
     }
-    signal.throwIfAborted();
+    if (options.startPolicy !== 'before_task') signal.throwIfAborted();
     return this.store.get(value.id, principal.subject);
   }
 
@@ -144,7 +151,19 @@ export class ScreenRecordings {
       ready();
     };
     try {
-      const duration = await this.capture(session, target, verify, authorized, started);
+      let duration: number | undefined;
+      try {
+        duration = await this.capture(session, target, verify, authorized, started);
+      } catch (error) {
+        if (signal.aborted || value.startedAt || value.cleanupError || !value.allowSilent || !value.audio ||
+            failure(error) !== 'RECORDING_AUDIO_UNAVAILABLE') throw error;
+        await this.store.discard(value);
+        verify();
+        value.audio = false;
+        value.audioFallback = 'RECORDING_AUDIO_UNAVAILABLE';
+        this.store.save(value);
+        duration = await this.capture(session, target, verify, authorized, started);
+      }
       if (value.parts) {
         authorized();
         if (!value.startedAt || !value.parts.length) throw Error('RECORDING_NOT_READY');
@@ -197,7 +216,9 @@ export class ScreenRecordings {
           }
         }, 1000);
         let singleDuration: number | undefined;
-        await withPlayer(value, target, active, this.drivers, this.locks, verify, async player => {
+        // A timed task already owns the foreground driver (including WDA on iOS).
+        // Re-acquiring that lock for the encoder would deadlock the task.
+        const capture = async (player?: Player) => {
           if (value.mode === 'live' && player) {
             if (liveApp && (!liveKey || player.app() !== liveApp || player.identity() !== liveKey))
               throw Error('RECORDING_RECONNECT_UNVERIFIED');
@@ -218,7 +239,9 @@ export class ScreenRecordings {
             }
             this.store.save(value);
           }
-        }, session.route);
+        };
+        if (session.taskSession) await capture();
+        else await withPlayer(value, target, active, this.drivers, this.locks, verify, capture, session.route);
         return singleDuration;
       } catch (error) {
         if (signal.aborted && signal.reason !== gracefulStop) throw signal.reason;

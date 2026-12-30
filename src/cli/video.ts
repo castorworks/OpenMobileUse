@@ -8,6 +8,7 @@ import { uuid } from './artifacts.js';
 import { recordingAnswer } from '../service/recording/commands.js';
 
 export const recordingFlags = {
+  'allow-silent': { type: 'boolean' },
   'no-audio': { type: 'boolean' }, 'record-mode': { type: 'string' },
   'video-count': { type: 'string' }, 'from-current': { type: 'boolean' },
   'same-author': { type: 'boolean' },
@@ -33,12 +34,16 @@ export function recordingOptions(seconds: string | undefined, values: ReturnType
   if (seconds === undefined && !Object.keys(recordingFlags).some(key => Object.hasOwn(values, key))) return;
   const { 'record-mode': mode, 'video-count': count, 'from-current': current,
     'segment-seconds': segment, 'reconnect-attempts': retries } = values;
+  const auto = mode === 'video' && seconds === undefined;
+  if (auto) seconds = '1800';
   if (seconds === undefined || (mode !== undefined && mode !== 'timed' && mode !== 'video' && mode !== 'live') ||
       (mode !== 'video' && (count !== undefined || current || values['same-author'] || values['auto-crop'])) ||
       (mode === 'video' && segment !== undefined) ||
       (mode !== 'live' && retries !== undefined)) throw Error('INVALID_VIDEO_OPTIONS');
   return {
     durationSeconds: integer(seconds, 1, 14400), audio: !values['no-audio'],
+    ...(auto && !current && !count && { detectLoop: true }),
+    ...(values['allow-silent'] && { allowSilent: true }),
     ...(mode && { mode }),
     ...(count !== undefined && { count: integer(count, 1, 20) }),
     ...(current && { fromStart: false }),

@@ -3,6 +3,7 @@ import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import sharp from 'sharp';
+import { projectRoot } from '../../paths.js';
 import type { RecordingPacket } from '../recording/types.js';
 import type { PreviewFrame } from './live-preview.js';
 import { screenrecordPackets, videoFrames } from './preview-h264.js';
@@ -25,8 +26,9 @@ export function ffmpeg() {
     }
   }
   const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  const candidates = override ? [override] : (process.env.PATH ?? '').split(delimiter)
-    .map(dir => join(dir.replace(/^"(.*)"$/, '$1'), name));
+  const bundled = join(projectRoot, 'runtime', 'ffmpeg', process.platform + '-' + process.arch, name);
+  const candidates = override ? [override] : [bundled, ...(process.env.PATH ?? '').split(delimiter)
+    .map(dir => join(dir.replace(/^"(.*)"$/, '$1'), name))];
   for (const file of candidates) {
     if (!isAbsolute(file) || (process.platform === 'win32' && !/\.exe$/i.test(file))) continue;
     try {

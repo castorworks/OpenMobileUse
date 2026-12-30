@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { restartPausedFinder } from './finder-progress.js';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { Control, Step, StepDevice, View } from '../../devices/types.js';
 import { executeStep } from '../../execution/executor.js';
@@ -369,7 +370,15 @@ export function createPlayback(device: StepDevice, identity: string, mode: Mode,
     throw Error('RECORDING_NEXT_UNVERIFIED');
   }
 
-  return { prepare, ended, next, beginLoop, capturingLoop: () => captureLoop,
+  const restartPaused = async () => {
+    const view = await snapshot();
+    if (!await restartPausedFinder(device, view, signal)) return;
+    return async () => {
+      const current = await snapshot();
+      if (!samePage(view, current)) throw Error('RECORDING_PAGE_CHANGED');
+    };
+  };
+  return { prepare, ended, next, beginLoop, restartPaused, capturingLoop: () => captureLoop,
     identity: () => first?.key, app: () => first?.view.app ?? '',
     seekAt: () => seekAt, finder: () => !!first?.track };
 }

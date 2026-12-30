@@ -156,7 +156,8 @@ export class RunExecution {
     // The reply may only acknowledge unlocking. Apply preparation and
     // preview rules to the same original command that chat will resume.
     let command = previous?.request ?? message;
-    const recordingNavigation = !!candidate || previous?.recordingPending === 'review';
+    const recordingNavigation = !!candidate || previous?.recordingPending === 'review' ||
+      (request.kind === 'chat' && request.input.screenRecording?.startPolicy === 'on_target');
     if (chatLink && isRetiredInvocation(command)) throw Error('UNSUPPORTED_COMMAND');
     const direct = chatLink ? localOperation(command) : undefined;
     let constraints = chatConstraints(request.input.constraints, previous?.constraints);
@@ -308,6 +309,7 @@ export class RunExecution {
     if (request.kind === 'chat') {
       const conversation = job.conversation!;
       let confirmed = 0;
+      let verifiedSteps = 0;
       const capture = input.record !== false;
       const remaining = () => (conversation.remainingSteps ?? maxDemonstrationSteps) - confirmed;
       let lastViewAt = 0;
@@ -355,6 +357,7 @@ export class RunExecution {
         watched, platform + ':' + row.deviceId, platform, [...dialogue, { user: message }],
         decide ?? (async () => { throw Error('MODEL_PROFILE_UNAVAILABLE'); }), signal,
         async (step) => {
+          verifiedSteps++;
           if (!capture) return;
           this.results.confirm(row, job, step);
           confirmed++;
@@ -404,7 +407,7 @@ export class RunExecution {
           ...(resume.safe && !budget.exhausted &&
             chat.status === 'failed' && chat.reason === 'TIME_BUDGET' && !chat.stopRetry &&
             (!signal.aborted || reason(signal.reason) === 'RUN_TIMEOUT') && { autoContinuable: true }),
-          ...usage(), confirmedStepCount: confirmed,
+          ...usage(), confirmedStepCount: confirmed, verifiedStepCount: verifiedSteps,
           ...(chat.completion && { completion: chat.completion }),
           ...(chat.replans !== undefined && { replans: chat.replans }),
           ...(chat.evidence && { evidence: chat.evidence }),

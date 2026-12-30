@@ -98,7 +98,7 @@ Android 原生树不可用且页面持续变化时，只有同一窗口连续通
 
 `chat.input.constraints.mode` 可选 `observe`（只看当前屏幕）、`read`（允许导航，禁止编辑和已识别的写入）或 `operate`（按请求操作）。可用 `forbiddenEffects` 数组禁止 `send`、`publish`、`submit`、`delete`、`order`、`pay`、`transfer`。显式限制只会收紧模型判断的范围，在同一任务的断点恢复中继续生效。需要输入搜索词时使用 `operate` 并按需排除外部操作。
 
-`input.maxModelCalls` 取值 1 到 1000，默认 256 次，原轮与自动续跑共用。用完返回 `MODEL_CALL_BUDGET`，连续模型错误达到重试上限时停止。`result.modelUsage` 按 `intent`、`planning`、`perception`、`review` 统计调用尝试，`retries` 是其中的传输层重试数。验收默认与规划共用 128,000 字节的输入上限。证据过大时分批校验，再核对整体验收条件。无法完整核验时不报成功。
+`input.maxModelCalls` 取值 1 到 10000，优先于服务默认值（未配置时为 256 次）。启动前可将 `OMU_API_LIMITS` 设为 `{"defaultMaxModelCalls":2000}`。额度在受理时确定，原轮与自动续跑共用。用完返回 `MODEL_CALL_BUDGET`，连续模型错误达到重试上限时停止。`result.modelUsage` 按 `intent`、`planning`、`perception`、`review` 统计调用尝试，`retries` 是其中的传输层重试数。验收默认与规划共用 128,000 字节的输入上限。证据过大时分批校验，再核对整体验收条件。无法完整核验时不报成功。
 
 `replay` 需要目标设备的 `runs:submit`。录制以临时输入传给执行器，运行表只保存空输入和幂等摘要。原对话录制按原规则保留。重放前先校验所有步骤，执行时校验平台、应用、目标和已录制的状态。`completedSteps` 只说明步骤通过，需在录制中加入 `check` 或 `waitFor` 来验证预期终态。详见[录制与重放](cli.md#录制与重放)。
 
@@ -250,7 +250,7 @@ stateDiagram-v2
 | `POST /api/recordings/{id}/stop` | 提前停止。重复停止已结束的录屏会返回原记录。 |
 | `GET /api/recordings/{id}/file` | 下载已完成的单个 MP4。多文件录屏按 `parts` 中的序号逐个下载，从 `?part=1` 开始。已过期返回 `410`。 |
 
-如需先导航，在 `chat` 或 `agent` 的 `input.screenRecording` 中传入相同参数，省略 `deviceId`。服务仅在最后一轮任务核验成功后启动一次录屏。任务成功只表示已启动，需用 `result.screenRecording.id` 单独查询最终结果。关闭 CLI 或工作台后仍能继续录制。`durationSeconds` 为 1–14400 秒，限制整次录制的总时长，包含换片和重连等待。
+如需先导航，在 `chat` 或 `agent` 的 `input.screenRecording` 中传入相同参数，省略 `deviceId`。省略 `startPolicy` 时沿用最后一轮成功后启动的行为（`after_success`）。`before_task` 适用于 timed，在设备会话就绪后、执行任务前开始，任务结束、失败、取消、超时或达到录制上限时封装已录内容。自动续执行按轮生成文件并扣减剩余秒数。检查每轮的 `result.screenRecording`，包括失败轮次。授权丢失、安全拦截或未收到有效帧时可能没有可交付文件。`on_target` 用于 chat 的 video/live，核对目标播放器后录制。`immediate` 仅用于直接录屏命令。以下说明适用于后台录屏。任务成功只表示已启动，需用 `result.screenRecording.id` 单独查询最终结果。关闭 CLI 或工作台后仍能继续录制。`durationSeconds` 为 1–14400 秒，限制整次录制的总时长，包含换片和重连等待。
 
 如需一条命令完成导航、录制、裁剪和本地保存，请指定一个新的输出文件。
 
@@ -260,7 +260,9 @@ omu task --device <uuid> --message "打开微信视频号，静音录制第一�
 
 CLI 向 `POST /api/runs` 提交 `chat` 运行，等待录屏完成后下载成片。Android 本地导航会先核验微信页面、「发现」入口和「推荐」标签，再录制第一条视频。手机需已登录简体中文微信，令牌还需 `conversations:write` 权限。省略 `--output` 时，文件保存在运行 CLI 的电脑上，Windows 默认目录为 `~/Videos/OpenMobileUse/`，macOS 为 `~/Movies/OpenMobileUse/`。
 
-结构化参数可用 `{"mode":"video","durationSeconds":1800,"audio":false,"autoCrop":true}` 请求静音录制和自动裁剪。仅视频模式支持 `autoCrop`，对应 CLI 的 `--record-mode video --auto-crop`。状态为 `processing` 时继续查询。完成后，`parts[].crop` 的 `width`、`height` 为成片宽高（像素），`startMs`、`endMs` 为保留片段在原录像中的起止时间（毫秒）。服务需能从 `PATH` 或绝对路径 `OMU_FFMPEG_PATH` 找到带 `libx264` 的 FFmpeg。工作台托管的本机服务空闲时，可用 `npm --prefix desktop start -- --reload-build` [加载最新构建](desktop.md#从源码重载本机服务)。
+录制单条视频可省略时长。用 `--record-mode video --allow-silent`，或传入 `{"mode":"video","detectLoop":true,"audio":true,"allowSilent":true}`。服务保留 1800 秒安全上限。仅在明确授权时请求声音。降级后 `audio=false` 并返回 `audioFallback`。微信视频号隐藏进度条时，可在目标视频播放中段暂停，露出滑块，发送“录制当前视频”。服务在录制后复核滑块并回到开头，比较连续画面判断片头重现。若核验失败，检查 `parts` 并用 `?part=1` 取回已有原片，不能据此宣称完整。录制前的导航失败没有该视频的录像。
+
+结构化参数可用 `{"mode":"video","durationSeconds":1800,"audio":false,"autoCrop":true}` 请求静音录制和自动裁剪。仅视频模式支持 `autoCrop`，对应 CLI 的 `--record-mode video --auto-crop`。状态为 `processing` 时继续查询。完成后，`parts[].crop` 的 `width`、`height` 为成片宽高（像素），`startMs`、`endMs` 为保留片段在原录像中的起止时间（毫秒）。服务构建内置 FFmpeg 与 FFprobe，支持通过 `OMU_FFMPEG_PATH` 指定其他版本。工作台托管的本机服务空闲时，可用 `npm --prefix desktop start -- --reload-build` [加载最新构建](desktop.md#从源码重载本机服务)。
 
 | 模式 | 参数和停止条件 |
 | --- | --- |
@@ -272,7 +274,7 @@ CLI 向 `POST /api/runs` 提交 `chat` 运行，等待录屏完成后下载成�
 
 请核对 `completedVideos` 是否达到所需条数，并检查 `stopReason` 是 `videoEnded`、`liveEnded`、`manual` 还是 `duration`。自动监测模式达到时限仍未核实播完或下播时，返回 `failed` 和 `RECORDING_END_UNVERIFIED`。已保存的分段可通过 `parts[].downloadUrl` 下载，录制中或失败后也可用。服务重启会中断录制并清理未完成的文件。各分段保留独立的时长和大小，按 `screenshotRetentionMs` 过期，默认保留 24 小时。
 
-Android 在 Windows 和 macOS 上使用内置 scrcpy，默认要求设备内部声音，需 Android 11 及以上。录音转发期间手机外放暂停。较旧的 Android 请设置 `audio: false`。鸿蒙和 iPhone 仅支持画面，API 默认关闭声音。鸿蒙优先使用 HOScrcpy 的 H.264 视频，不可用时可回退至 HDC 截图。iPhone 需在 macOS 宿主上使用 WebDriverAgent。图像流编码需要带 `libx264` 的 FFmpeg，请放入服务的 `PATH` 或设置 `OMU_FFMPEG_PATH` 为可执行文件的绝对路径。
+Android 在 Windows 和 macOS 上使用内置 scrcpy，默认要求设备内部声音，需 Android 11 及以上。录音转发期间手机外放暂停。较旧的 Android 请设置 `audio: false`。鸿蒙和 iPhone 仅支持画面，API 默认关闭声音。鸿蒙优先使用 HOScrcpy 的 H.264 视频，不可用时可回退至 HDC 截图。iPhone 需在 macOS 宿主上使用 WebDriverAgent。图像流编码需要带 `libx264` 的 FFmpeg，默认使用内置版本。
 
 微信视频号在部分 Android 手机上只显示倒计时，不提供原生播放控件。在竖屏推荐页，服务可以通过多帧画面的进度条和标题区域核验当前视频。只有进度前移、标题和进度条位置一致时，才会尝试拖回开头。倒计时、静止画面或单独一次进度归零都不足以证明播完。屏幕录制可能包含拖动过程和识别循环所需的少量重播画面。
 
