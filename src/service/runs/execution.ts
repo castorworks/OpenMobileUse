@@ -92,8 +92,9 @@ export class RunExecution {
   ) {}
 
   async execute(
-    run: LiveRun, check: () => void, budget: ReturnType<typeof chatBudget>,
+    run: LiveRun, check: () => void,
     task?: Awaited<ReturnType<typeof parseTask>>,
+    budget = chatBudget(Number(run.request.input.maxModelCalls ?? 256)),
   ): Promise<ExecutionResult> {
     const { row, request, job, platform, signal } = run;
     let { device } = run;

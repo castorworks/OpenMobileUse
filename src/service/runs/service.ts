@@ -568,7 +568,7 @@ export class RunService {
         }
         result = await this.execution.execute({
           row, request, job, platform: target.platform, device, signal,
-        }, check, budget, task);
+        }, check, task, budget);
         reusable = result.status === 'succeeded' || result.reason === 'STALE_OBSERVATION';
         if (request.input.livePreview && result.status === 'succeeded')
           this.touches.screen(row.deviceId, undefined, result.result?.visualFallback === true);
